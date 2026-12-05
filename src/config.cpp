@@ -51,6 +51,9 @@ namespace
     const wchar_t* kClient  = L"client";
     const wchar_t* kSky     = L"sky";
     const wchar_t* kClouds  = L"clouds";
+    const wchar_t* kCloudsL1 = L"cloudsLayer1";
+    const wchar_t* kCloudsL2 = L"cloudsLayer2";
+    const wchar_t* kCloudsL3 = L"cloudsLayer3";
     const wchar_t* kWater   = L"water";
     const wchar_t* kDepth   = L"depth";
     const wchar_t* kShadow  = L"shadow";
@@ -131,6 +134,104 @@ namespace
     }
 
     float Clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+    // Reads RGB either as "r,g,b" floats (WoW-Clouds) or "0xRRGGBB" hex (ComfyAtmosphere).
+    void GetColorRGB(const wchar_t* sec, const wchar_t* key, float out[3], const wchar_t* ini)
+    {
+        wchar_t buf[96];
+        const ConfigSource src = ReadRaw(sec, key, ini, buf, 96);
+        if (src != kFromDefault)
+        {
+            float r = 0.0f, g = 0.0f, b = 0.0f;
+            if (wcschr(buf, L','))
+            {
+                if (swscanf_s(buf, L"%f , %f , %f", &r, &g, &b) == 3)
+                {
+                    out[0] = Clamp(r, 0.0f, 4.0f);
+                    out[1] = Clamp(g, 0.0f, 4.0f);
+                    out[2] = Clamp(b, 0.0f, 4.0f);
+                }
+            }
+            else
+            {
+                const DWORD hex = static_cast<DWORD>(wcstoul(buf, nullptr, 0)) & 0xFFFFFF;
+                out[0] = ((hex >> 16) & 0xFF) / 255.0f;
+                out[1] = ((hex >> 8) & 0xFF) / 255.0f;
+                out[2] = (hex & 0xFF) / 255.0f;
+            }
+        }
+        char text[48];
+        snprintf(text, sizeof(text), "%.3f,%.3f,%.3f", out[0], out[1], out[2]);
+        Note(sec, key, text, src);
+    }
+
+    void LoadCloudLayer(const wchar_t* sec, CloudLayerSettings& lc, const wchar_t* ini)
+    {
+        lc.enabled      = GetB(sec, L"enabled", lc.enabled, ini);
+        lc.scale        = Clamp(GetF(sec, L"scale",        lc.scale,        ini), 0.1f, 20.0f);
+        lc.coverage     = Clamp(GetF(sec, L"coverage",     lc.coverage,     ini), 0.0f, 1.0f);
+        lc.softness     = Clamp(GetF(sec, L"softness",     lc.softness,     ini), 0.01f, 0.5f);
+        lc.opacity      = Clamp(GetF(sec, L"opacity",      lc.opacity,      ini), 0.0f, 2.0f);
+        lc.windX        = Clamp(GetF(sec, L"windX",        lc.windX,        ini), -1.0f, 1.0f);
+        lc.windY        = Clamp(GetF(sec, L"windY",        lc.windY,        ini), -1.0f, 1.0f);
+        lc.horizonFade  = Clamp(GetF(sec, L"horizonFade",  lc.horizonFade,  ini), 0.0f, 1.0f);
+        lc.dome         = Clamp(GetF(sec, L"dome",         lc.dome,         ini), 0.0f, 2.0f);
+        lc.evolve       = Clamp(GetF(sec, L"evolve",       lc.evolve,       ini), 0.0f, 5.0f);
+        lc.detail       = Clamp(GetF(sec, L"detail",       lc.detail,       ini), 0.0f, 5.0f);
+        lc.bandSoftness = Clamp(GetF(sec, L"bandSoftness", lc.bandSoftness, ini), 0.005f, 0.5f);
+        lc.timeScale    = Clamp(GetF(sec, L"timeScale",    lc.timeScale,    ini), 0.0f, 10.0f);
+        lc.noiseSeed    = GetF(sec, L"noiseSeed", lc.noiseSeed, ini);
+        lc.rainCoverage = Clamp(GetF(sec, L"rainCoverage", lc.rainCoverage, ini), -1.0f, 2.0f);
+        lc.rainOpacity  = Clamp(GetF(sec, L"rainOpacity",  lc.rainOpacity,  ini), -1.0f, 2.0f);
+    }
+
+    float ReadSectionF(const wchar_t* sec, const wchar_t* key, float dflt, const wchar_t* ini)
+    {
+        wchar_t buf[64] = {};
+        GetPrivateProfileStringW(sec, key, L"", buf, 64, ini);
+        return buf[0] ? static_cast<float>(_wtof(buf)) : dflt;
+    }
+
+    void LoadZonePresets(CloudSettings& cl, const wchar_t* ini)
+    {
+        cl.presets.clear();
+        std::vector<wchar_t> names(16384, 0);
+        const DWORD len = GetPrivateProfileSectionNamesW(names.data(), static_cast<DWORD>(names.size()), ini);
+        if (len == 0)
+            return;
+        auto areaOwned = [&](int id) {
+            for (const auto& p : cl.presets)
+                for (int a : p.areaIds)
+                    if (a == id) return true;
+            return false;
+        };
+        for (const wchar_t* sec = names.data(); *sec; sec += wcslen(sec) + 1)
+        {
+            if (_wcsnicmp(sec, L"Preset:", 7) != 0)
+                continue;
+            CloudZonePreset pr;
+            pr.name                  = Narrow(sec + 7);
+            pr.darken                = Clamp(ReadSectionF(sec, L"Darken", 1.0f, ini), 0.0f, 4.0f);
+            pr.speedMult             = Clamp(ReadSectionF(sec, L"SpeedMult", 1.0f, ini), 0.0f, 10.0f);
+            pr.coverageAdd           = Clamp(ReadSectionF(sec, L"CoverageAdd", 0.0f, ini), -1.0f, 1.0f);
+            pr.tintMix               = Clamp(ReadSectionF(sec, L"TintMix", cl.tintMix, ini), 0.0f, 2.0f);
+            pr.weatherBlendSpeedMult = Clamp(ReadSectionF(sec, L"WeatherBlendSpeedMult", 1.0f, ini), 0.05f, 10.0f);
+
+            wchar_t idsBuf[1024] = {};
+            GetPrivateProfileStringW(sec, L"AreaIds", L"", idsBuf, 1024, ini);
+            for (const wchar_t* p = idsBuf; *p;)
+            {
+                while (*p && (*p < L'0' || *p > L'9')) ++p;
+                if (!*p) break;
+                const int id = _wtoi(p);
+                while (*p >= L'0' && *p <= L'9') ++p;
+                if (!areaOwned(id))
+                    pr.areaIds.push_back(id);
+            }
+            if (!pr.areaIds.empty())
+                cl.presets.push_back(std::move(pr));
+        }
+    }
 }
 
 bool ResolveIniPath(HMODULE self, wchar_t* out, size_t count)
@@ -214,11 +315,13 @@ void LoadSettings(const wchar_t* ini)
     s.sun.measure      = GetB(kSun, L"measure",   s.sun.measure,   ini);
     s.sun.debug        = GetI(kSun, L"debug",     s.sun.debug,     ini);
 
-    s.client.camAddr      = GetX(kClient, L"camAddr",      s.client.camAddr,      ini);
-    s.client.objMgrAddr   = GetX(kClient, L"objMgrAddr",   s.client.objMgrAddr,   ini);
-    s.client.playerPosOff = GetX(kClient, L"playerPosOff", s.client.playerPosOff, ini);
-    s.client.clockAddr    = GetX(kClient, L"clockAddr",    s.client.clockAddr,    ini);
-    s.client.mapNameAddr  = GetX(kClient, L"mapNameAddr",  s.client.mapNameAddr,  ini);
+    s.client.camAddr        = GetX(kClient, L"camAddr",        s.client.camAddr,        ini);
+    s.client.objMgrAddr     = GetX(kClient, L"objMgrAddr",     s.client.objMgrAddr,     ini);
+    s.client.playerPosOff   = GetX(kClient, L"playerPosOff",   s.client.playerPosOff,   ini);
+    s.client.clockAddr      = GetX(kClient, L"clockAddr",      s.client.clockAddr,      ini);
+    s.client.mapNameAddr    = GetX(kClient, L"mapNameAddr",    s.client.mapNameAddr,    ini);
+    s.client.areaIdAddr     = GetX(kClient, L"areaIdAddr",     s.client.areaIdAddr,     ini);
+    s.client.weatherMgrAddr = GetX(kClient, L"weatherMgrAddr", s.client.weatherMgrAddr, ini);
 
     s.sky.clouds        = GetB(kSky, L"clouds", s.sky.clouds, ini);
     s.sky.gameClouds    = GetB(kSky, L"gameClouds", s.sky.gameClouds, ini);
@@ -250,6 +353,92 @@ void LoadSettings(const wchar_t* ini)
     cl.haze       = Clamp(GetF(kClouds, L"haze",       cl.haze,       ini), 1000.0f, 1000000.0f);
     cl.testShape  = GetI(kClouds, L"testShape", cl.testShape, ini);
     cl.debug      = GetI(kClouds, L"debug", cl.debug, ini);
+
+    cl.style        = GetI(kClouds, L"style", cl.style, ini);
+    if (cl.style < 0) cl.style = 0;
+    if (cl.style > 1) cl.style = 1;
+    cl.dome         = Clamp(GetF(kClouds, L"dome", cl.dome, ini), 0.0f, 2.0f);
+    cl.celShading   = GetB(kClouds, L"celShading", cl.celShading, ini);
+    cl.bandSoftness = Clamp(GetF(kClouds, L"bandSoftness", cl.bandSoftness, ini), 0.005f, 0.5f);
+    cl.renderScale  = Clamp(GetF(kClouds, L"renderScale", cl.renderScale, ini), 0.25f, 1.0f);
+    cl.layer        = GetI(kClouds, L"layer", cl.layer, ini) != 0 ? 1 : 0;
+    cl.quadDepth    = Clamp(GetF(kClouds, L"quadDepth", cl.quadDepth, ini), 0.0f, 1.0f);
+    cl.writeAlpha   = GetB(kClouds, L"writeAlpha", cl.writeAlpha, ini);
+    cl.testMode     = GetB(kClouds, L"testMode", cl.testMode, ini);
+    cl.upAxis       = GetI(kClouds, L"upAxis", cl.upAxis, ini);
+    if (cl.upAxis < 0 || cl.upAxis > 2) cl.upAxis = 2;
+    cl.upSign       = GetF(kClouds, L"upSign", cl.upSign, ini) < 0.0f ? -1.0f : 1.0f;
+    cl.cloudPrims   = GetI(kClouds, L"cloudPrims", cl.cloudPrims, ini);
+    cl.skyColorPrims = GetI(kClouds, L"skyColorPrims", cl.skyColorPrims, ini);
+    cl.colorSource  = GetI(kClouds, L"colorSource", cl.colorSource, ini);
+    if (cl.colorSource < 0 || cl.colorSource > 6) cl.colorSource = 5;
+    cl.skySampleEvery = GetI(kClouds, L"skySampleEvery", cl.skySampleEvery, ini);
+    if (cl.skySampleEvery < 1) cl.skySampleEvery = 1;
+    cl.tintMix      = Clamp(GetF(kClouds, L"tintMix", cl.tintMix, ini), 0.0f, 2.0f);
+    cl.colorGain    = Clamp(GetF(kClouds, L"colorGain", cl.colorGain, ini), 0.0f, 4.0f);
+    cl.skyLumNight  = Clamp(GetF(kClouds, L"skyLumNight", cl.skyLumNight, ini), 0.0f, 1.0f);
+    cl.skyLumDay    = Clamp(GetF(kClouds, L"skyLumDay", cl.skyLumDay, ini), 0.01f, 1.0f);
+    cl.minLit       = Clamp(GetF(kClouds, L"minLit", cl.minLit, ini), 0.0f, 1.0f);
+    cl.nightBrightness = Clamp(GetF(kClouds, L"nightBrightness", cl.nightBrightness, ini), 0.0f, 1.0f);
+    GetColorRGB(kClouds, L"sunColor", cl.sunColor, ini);
+    GetColorRGB(kClouds, L"shadowColor", cl.shadowColor, ini);
+    cl.useDynamicSun = GetB(kClouds, L"useDynamicSun", cl.useDynamicSun, ini);
+    cl.sunAzimuth   = GetF(kClouds, L"sunAzimuth", cl.sunAzimuth, ini);
+    cl.sunElevation = Clamp(GetF(kClouds, L"sunElevation", cl.sunElevation, ini), -90.0f, 90.0f);
+    cl.thrFloor     = Clamp(GetF(kClouds, L"thrFloor", cl.thrFloor, ini), -1.0f, 0.5f);
+
+    cl.rainCoverage   = Clamp(GetF(kClouds, L"rainCoverage",   cl.rainCoverage,   ini), 0.0f, 2.0f);
+    cl.rainOpacity    = Clamp(GetF(kClouds, L"rainOpacity",    cl.rainOpacity,    ini), 0.0f, 2.0f);
+    cl.rainDarken     = Clamp(GetF(kClouds, L"rainDarken",     cl.rainDarken,     ini), 0.0f, 1.0f);
+    cl.rainBlendSpeed = Clamp(GetF(kClouds, L"rainBlendSpeed", cl.rainBlendSpeed, ini), 0.01f, 5.0f);
+    cl.dayTransparency = GetI(kClouds, L"dayTransparency", cl.dayTransparency, ini);
+    if (cl.dayTransparency < -1) cl.dayTransparency = -1;
+    if (cl.dayTransparency > 1)  cl.dayTransparency = 1;
+    cl.dayTransparencyAmount = Clamp(GetF(kClouds, L"dayTransparencyAmount", cl.dayTransparencyAmount, ini), 0.0f, 1.0f);
+
+    cl.wxUseSlots     = GetB(kClouds, L"wxUseSlots",     cl.wxUseSlots,     ini);
+    cl.wxUsePulse     = GetB(kClouds, L"wxUsePulse",     cl.wxUsePulse,     ini);
+    cl.wxIntensityMin = Clamp(GetF(kClouds, L"wxIntensityMin", cl.wxIntensityMin, ini), 0.0f, 1.0f);
+    cl.wxBaselineTau  = Clamp(GetF(kClouds, L"wxBaselineTau",  cl.wxBaselineTau,  ini), 1.0f, 600.0f);
+    cl.wxDevEnter     = Clamp(GetF(kClouds, L"wxDevEnter",     cl.wxDevEnter,     ini), 0.005f, 0.5f);
+    cl.wxDevExit      = Clamp(GetF(kClouds, L"wxDevExit",      cl.wxDevExit,      ini), 0.001f, 0.5f);
+    cl.wxConfirmSec   = Clamp(GetF(kClouds, L"wxConfirmSec",   cl.wxConfirmSec,   ini), 0.0f, 30.0f);
+    cl.wxJumpRate     = Clamp(GetF(kClouds, L"wxJumpRate",     cl.wxJumpRate,     ini), 0.01f, 2.0f);
+    cl.wxJumpWindow   = Clamp(GetF(kClouds, L"wxJumpWindow",   cl.wxJumpWindow,   ini), 0.05f, 5.0f);
+    cl.wxLog          = GetB(kClouds, L"wxLog",          cl.wxLog,          ini);
+
+    cl.zonePresets    = GetB(kClouds, L"zonePresets",    cl.zonePresets,    ini);
+    cl.zoneBlendSpeed = Clamp(GetF(kClouds, L"zoneBlendSpeed", cl.zoneBlendSpeed, ini), 0.005f, 5.0f);
+    cl.zoneDarkenBlendSpeed   = Clamp(GetF(kClouds, L"zoneDarkenBlendSpeed",   cl.zoneBlendSpeed, ini), 0.005f, 5.0f);
+    cl.zoneSpeedBlendSpeed    = Clamp(GetF(kClouds, L"zoneSpeedBlendSpeed",    cl.zoneBlendSpeed, ini), 0.005f, 5.0f);
+    cl.zoneCoverageBlendSpeed = Clamp(GetF(kClouds, L"zoneCoverageBlendSpeed", cl.zoneBlendSpeed, ini), 0.005f, 5.0f);
+    cl.zoneTintMixBlendSpeed  = Clamp(GetF(kClouds, L"zoneTintMixBlendSpeed",  cl.zoneBlendSpeed, ini), 0.005f, 5.0f);
+    cl.zoneWeatherBlendSpeedMultBlendSpeed = Clamp(GetF(kClouds, L"zoneWeatherBlendSpeedMultBlendSpeed", cl.zoneBlendSpeed, ini), 0.005f, 5.0f);
+    cl.areaLog        = GetB(kClouds, L"areaLog",   cl.areaLog,   ini);
+    cl.presetLog      = GetB(kClouds, L"presetLog", cl.presetLog, ini);
+
+    cl.layer1.enabled = true;
+    LoadCloudLayer(kCloudsL1, cl.layer1, ini);
+
+    cl.layer2.enabled   = false;
+    cl.layer2.scale     = 2.2f;
+    cl.layer2.coverage  = 0.35f;
+    cl.layer2.opacity   = 0.90f;
+    cl.layer2.windX     = 0.045f;
+    cl.layer2.windY     = 0.018f;
+    cl.layer2.noiseSeed = 41.0f;
+    LoadCloudLayer(kCloudsL2, cl.layer2, ini);
+
+    cl.layer3.enabled   = false;
+    cl.layer3.scale     = 3.2f;
+    cl.layer3.coverage  = 0.20f;
+    cl.layer3.opacity   = 0.85f;
+    cl.layer3.windX     = 0.065f;
+    cl.layer3.windY     = 0.026f;
+    cl.layer3.noiseSeed = 97.0f;
+    LoadCloudLayer(kCloudsL3, cl.layer3, ini);
+
+    LoadZonePresets(cl, ini);
     s.water.enabled     = GetB(kWater, L"enabled", s.water.enabled, ini);
     s.water.foam        = Clamp(GetF(kWater, L"foam",      s.water.foam,      ini), 0.0f, 1.0f);
     s.water.foamWidth   = Clamp(GetF(kWater, L"foamWidth", s.water.foamWidth, ini), 0.1f, 10.0f);

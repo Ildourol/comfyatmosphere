@@ -1,8 +1,15 @@
-// Our clouds: a soft layer in the sky, and now and then a cloud with a shape. See clouds.cpp.
+// Our clouds: soft layers in the sky (ComfyAtmosphere cumulus + shaped clouds, and WoW-Clouds BotW 3-tone procedural layers). See clouds.cpp.
 #pragma once
 
 #include <d3d9.h>
 
-bool CloudsDraw(IDirect3DDevice9* dev);   // in the sky, where the game's cloud layer is drawn; true if drawn
-void CloudsReset();                       // before Reset: drop every D3DPOOL_DEFAULT object
-void CloudsProbe();                       // log the next draw
+bool CloudsDraw(IDirect3DDevice9* dev, bool atSky = true);  // in the sky (atSky=true), or end-of-world depth-tested fallback (atSky=false)
+void CloudsFrameEnd();                                      // once per frame at Present: weather, zone presets, and animation time
+void CloudsReset();                                         // before Reset / device change / detach: drop D3DPOOL_DEFAULT and device objects
+void CloudsProbe();                                         // log the next draw
+
+// Sky-phase hooks for WoW-Clouds color sampling (called from comfyatmos.cpp).
+bool CloudsWantSkyGradientSample();
+void CloudsNoteSkyGradient(const float rgb[3]);
+bool CloudsWantCloudColorSample(int& colorSource);
+void CloudsNoteCloudColor(const float rgb[3]);

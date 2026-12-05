@@ -111,6 +111,10 @@ namespace
                 kVolumeBlur, kVolumeOcclusion, kVolumeSmooth, kVolumeLeafShade,
                 kShadowMidEvery, kShadowTerrainLeaves, kShadowHorizonDepth,
                 kAaMode, kAaQuality, kAaSharpen,
+                kCloudStyle, kCloudDome, kCloudCelShading, kCloudBandSoftness, kCloudRenderScale,
+                kCloudZonePresets, kCloudDayTrans, kCloudRainDarken, kCloudTintMix,
+                kCloudEvolve, kCloudDetail,
+                kCloudLayer2, kCloudLayer2Cover, kCloudLayer3, kCloudLayer3Cover,
                 kKnobs };
 
     const char* const kNames[kKnobs] = {
@@ -309,6 +313,22 @@ namespace
         "comfyAA",
         "comfyAAQuality",
         "comfySharpen",
+        // WoW-Clouds BotW procedural & multi-layer controls
+        "comfyCloudStyle",
+        "comfyCloudDome",
+        "comfyCloudCelShading",
+        "comfyCloudBandSoftness",
+        "comfyCloudRenderScale",
+        "comfyCloudZonePresets",
+        "comfyCloudDayTrans",
+        "comfyCloudRainDarken",
+        "comfyCloudTintMix",
+        "comfyCloudEvolve",
+        "comfyCloudDetail",
+        "comfyCloudLayer2",
+        "comfyCloudLayer2Cover",
+        "comfyCloudLayer3",
+        "comfyCloudLayer3Cover",
     };
 
     // The Debug View slider: one number for every effect's debug view, so a view is one move in the
@@ -625,6 +645,26 @@ namespace
         case kAaMode:              snprintf(out, cap, "%d", s.aa.mode); break;
         case kAaQuality:           snprintf(out, cap, "%d", s.aa.quality); break;
         case kAaSharpen:           snprintf(out, cap, "%.0f", s.aa.sharpen * 100.0f); break;
+        case kCloudStyle:          snprintf(out, cap, "%d", s.clouds.style); break;
+        case kCloudDome:           snprintf(out, cap, "%.0f", s.clouds.dome * 100.0f); break;
+        case kCloudCelShading:     snprintf(out, cap, "%d", s.clouds.celShading ? 1 : 0); break;
+        case kCloudBandSoftness:   snprintf(out, cap, "%.0f", s.clouds.bandSoftness * 100.0f); break;
+        case kCloudRenderScale:    snprintf(out, cap, "%.0f", s.clouds.renderScale * 100.0f); break;
+        case kCloudZonePresets:    snprintf(out, cap, "%d", s.clouds.zonePresets ? 1 : 0); break;
+        case kCloudDayTrans:
+        {
+            const bool on = (s.clouds.dayTransparency < 0) ? (s.clouds.style == 1) : (s.clouds.dayTransparency != 0);
+            snprintf(out, cap, "%.0f", on ? s.clouds.dayTransparencyAmount * 100.0f : 0.0f);
+            break;
+        }
+        case kCloudRainDarken:     snprintf(out, cap, "%.0f", s.clouds.rainDarken * 100.0f); break;
+        case kCloudTintMix:        snprintf(out, cap, "%.0f", s.clouds.tintMix * 100.0f); break;
+        case kCloudEvolve:         snprintf(out, cap, "%.0f", s.clouds.layer1.evolve * 100.0f); break;
+        case kCloudDetail:         snprintf(out, cap, "%.0f", s.clouds.layer1.detail * 100.0f); break;
+        case kCloudLayer2:         snprintf(out, cap, "%d", s.clouds.layer2.enabled ? 1 : 0); break;
+        case kCloudLayer2Cover:    snprintf(out, cap, "%.0f", s.clouds.layer2.coverage * 100.0f); break;
+        case kCloudLayer3:         snprintf(out, cap, "%d", s.clouds.layer3.enabled ? 1 : 0); break;
+        case kCloudLayer3Cover:    snprintf(out, cap, "%.0f", s.clouds.layer3.coverage * 100.0f); break;
         }
     }
 
@@ -718,7 +758,12 @@ namespace
         if (c[kFoliageEdge].seen)    s.sunShadows.foliageEdge = Clamp(c[kFoliageEdge].value * 0.01f, 0.0f, 0.5f);
         if (c[kFoliageSlack].seen)   s.sunShadows.foliageSlack = Clamp(c[kFoliageSlack].value * 0.1f, 0.0f, 10.0f);
         if (c[kFoliageUnits].seen)   s.sunShadows.foliageUnits = Clamp(c[kFoliageUnits].value * 0.01f, 0.0f, 1.0f);
-        if (c[kCloudCover].seen)     s.clouds.cover = Clamp(c[kCloudCover].value * 0.01f, 0.0f, 1.0f);
+        if (c[kCloudCover].seen)
+        {
+            s.clouds.cover = Clamp(c[kCloudCover].value * 0.01f, 0.0f, 1.0f);
+            if (c[kCloudCover].changeSeq > 0)
+                s.clouds.layer1.coverage = s.clouds.cover;
+        }
         if (c[kCloudShapes].seen)    s.clouds.shapes = Clamp(c[kCloudShapes].value, 0.0f, 100.0f);
         if (c[kCloudSoftness].seen)  s.clouds.softness = Clamp(c[kCloudSoftness].value * 0.01f, 0.05f, 1.0f);
         if (c[kCloudBillows].seen)   s.clouds.erode = Clamp(c[kCloudBillows].value * 0.01f, 0.0f, 1.0f);
@@ -849,6 +894,36 @@ namespace
         if (c[kAaMode].seen)              s.aa.mode = static_cast<int>(Clamp(c[kAaMode].value, 0.0f, 2.0f) + 0.5f);
         if (c[kAaQuality].seen)           s.aa.quality = static_cast<int>(Clamp(c[kAaQuality].value, 1.0f, 3.0f) + 0.5f);
         if (c[kAaSharpen].seen)           s.aa.sharpen = Clamp(c[kAaSharpen].value * 0.01f, 0.0f, 1.0f);
+        if (c[kCloudStyle].seen)          s.clouds.style = static_cast<int>(Clamp(c[kCloudStyle].value, 0.0f, 1.0f) + 0.5f);
+        if (c[kCloudDome].seen)
+        {
+            s.clouds.dome = Clamp(c[kCloudDome].value * 0.01f, 0.0f, 2.0f);
+            if (c[kCloudDome].changeSeq > 0)
+                s.clouds.layer1.dome = s.clouds.dome;
+        }
+        if (c[kCloudCelShading].seen)     s.clouds.celShading = (c[kCloudCelShading].value != 0.0f);
+        if (c[kCloudBandSoftness].seen)
+        {
+            s.clouds.bandSoftness = Clamp(c[kCloudBandSoftness].value * 0.01f, 0.005f, 0.5f);
+            if (c[kCloudBandSoftness].changeSeq > 0)
+                s.clouds.layer1.bandSoftness = s.clouds.bandSoftness;
+        }
+        if (c[kCloudRenderScale].seen)    s.clouds.renderScale = Clamp(c[kCloudRenderScale].value * 0.01f, 0.25f, 1.0f);
+        if (c[kCloudZonePresets].seen)    s.clouds.zonePresets = (c[kCloudZonePresets].value != 0.0f);
+        if (c[kCloudDayTrans].seen && c[kCloudDayTrans].changeSeq > 0)
+        {
+            const float amt = Clamp(c[kCloudDayTrans].value * 0.01f, 0.0f, 1.0f);
+            s.clouds.dayTransparency = (amt > 0.0f) ? 1 : 0;
+            s.clouds.dayTransparencyAmount = amt;
+        }
+        if (c[kCloudRainDarken].seen)     s.clouds.rainDarken = Clamp(c[kCloudRainDarken].value * 0.01f, 0.0f, 1.0f);
+        if (c[kCloudTintMix].seen)        s.clouds.tintMix = Clamp(c[kCloudTintMix].value * 0.01f, 0.0f, 2.0f);
+        if (c[kCloudEvolve].seen)         s.clouds.layer1.evolve = Clamp(c[kCloudEvolve].value * 0.01f, 0.0f, 5.0f);
+        if (c[kCloudDetail].seen)         s.clouds.layer1.detail = Clamp(c[kCloudDetail].value * 0.01f, 0.0f, 5.0f);
+        if (c[kCloudLayer2].seen)         s.clouds.layer2.enabled = (c[kCloudLayer2].value != 0.0f);
+        if (c[kCloudLayer2Cover].seen)    s.clouds.layer2.coverage = Clamp(c[kCloudLayer2Cover].value * 0.01f, 0.0f, 1.0f);
+        if (c[kCloudLayer3].seen)         s.clouds.layer3.enabled = (c[kCloudLayer3].value != 0.0f);
+        if (c[kCloudLayer3Cover].seen)    s.clouds.layer3.coverage = Clamp(c[kCloudLayer3Cover].value * 0.01f, 0.0f, 1.0f);
 
         // The Atmosphere Effects box: off, every effect is off, whatever its own box says. The depth
         // buffer and the shadow map go too, since nothing reads them.

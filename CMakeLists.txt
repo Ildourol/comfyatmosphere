@@ -50,6 +50,7 @@ add_library(comfyatmos SHARED
     src/clouds.cpp
     src/cloudshapes.cpp
     src/weather.cpp
+    src/textprotection.cpp
 )
 
 # version.h: comfyatmos's version from git, for the client report (cmake/version.cmake).

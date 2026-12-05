@@ -53,6 +53,7 @@
 #include "memtrace.h"
 #include "volume.h"
 #include "water.h"
+#include "textprotection.h"
 
 #include <algorithm>
 #include <cmath>
@@ -415,9 +416,11 @@ namespace
     void*    g_vshader    = nullptr;
     uint32_t g_frameDraws = 0;       // every draw this frame, probe or not; see hkSetTransform
     D3DMATRIX g_world     = {};      // last world/view/projection, unfiltered, for the probe's sky dump
-    bool      g_skyPhase  = true;    // until the frame's first depth-writing draw (see IsCloudDraw)
-    bool      g_skySunSeen = false;  // this frame's sky drew a sun or moon sprite (NoteSkySun)
-    bool      g_cloudsDone = false;  // this frame's sky has had our clouds, or the game's (IsCloudDraw)
+    bool      g_skyPhase   = true;    // until the frame's first depth-writing draw (see IsCloudDraw)
+    bool      g_skySunSeen = false;   // this frame's sky drew a sun or moon sprite (NoteSkySun)
+    bool      g_skyGradSeen = false;  // sky gradient dome seen (tolerates early weapon-swap depth writes before sky)
+    int       g_skyEarlyZ  = 0;
+    bool      g_cloudsDone = false;   // this frame's sky has had our clouds, or the game's (IsCloudDraw)
     D3DMATRIX g_viewAll   = {};
     D3DMATRIX g_projAll   = {};
 
@@ -774,6 +777,11 @@ namespace
             g_orderRun = g_orderIndex = g_orderFirstB = g_orderOAfterB = 0;
         }
         WaterWorldEnded(dev);                   // the water's textures off, before the mask is built into one
+        if (g_cfg.clouds.layer == 0 && !g_cloudsDone && g_cfg.master && g_cfg.sky.clouds && !g_cfg.sky.gameClouds)
+        {
+            if (CloudsDraw(dev, false))
+                g_cloudsDone = true;
+        }
         BenchSectionBegin(dev, kBenchMask);
         BodyMarkWorldEnded(dev);               // the body mask, from the stencil, before anything is rebound
         DepthWorldEnded(dev, VolumeActive());   // a multisampled depth buffer is resolved only for the pass
@@ -884,6 +892,7 @@ namespace
             Log("  [draw %4u] SATURATION     x %.2f", g_probe.draws, GradeSaturationNow());
         // The sun's dots last, over everything ([sun] debug, sundot.cpp).
         SunDotDraw(dev);
+        TextProtectionComposite(dev);
         if (haveVp)
             dev->lpVtbl->SetViewport(dev, &oldVp);
         g_inPass = false;
@@ -1298,8 +1307,10 @@ namespace
         GradeReset();
         AaReset();
         SunDotReset();
+        CloudsReset();
         BeaconReset();
         GrassReset();
+        TextProtectionReset();
         MapTerrainDetach();
         VolumeDetach();
         ShaderCacheDetach();
@@ -1320,6 +1331,7 @@ namespace
             return present(dev, src, dst, wnd, dirty);
         }
         TimeScanTick();
+        TextProtectionBeginFrame(dev);
         TimeApply("Present");
         CheckDevice(dev);
         StartupFrame(g_raysDone || g_raysArmed || g_worldEnded);   // the start-up measurement (2026-10-06)
@@ -1421,14 +1433,17 @@ namespace
         GrassFrameEnd();
         LightsFrame();
         WeatherFrameEnd();
+        CloudsFrameEnd();
         MistFileReady();   // the rain mist's texture asked of the loader until it is read
         SplashFileReady(); // and the rain splash's
         g_frameDraws = 0;
         g_lastPersp  = false;
         g_worldEnded = false;
         g_fogTallyN  = 0;   // a frame with no world end counts again from nothing
-        g_skyPhase  = true;
+        g_skyPhase   = true;
         g_skySunSeen = false;
+        g_skyGradSeen = false;
+        g_skyEarlyZ  = 0;
         g_cloudsDone = false;
         SunFrameStart();
 
@@ -1562,6 +1577,7 @@ namespace
         ForgetMistTextures();
         BeaconReset();
         GrassReset();
+        TextProtectionReset();
         const HRESULT hr = g_oReset(dev, pp);
         if (SUCCEEDED(hr))
         {
@@ -2743,6 +2759,9 @@ namespace
         if (!g_inPass && g_vshader)
             WaterNoteRain(dev, pc);   // the game's rain, for the rings on the water (2026-10-05)
         MaybeFireRays(dev);
+        if (!g_inPass && !g_skyPhase && !g_worldEnded && WorldBegun() &&
+            TextProtectionTryCaptureDraw(dev, true, false, false, prim, 0, 0, 0, sv, pc, nullptr, 0, nullptr, D3DFMT_UNKNOWN))
+            return S_OK;
         CountDraw(dev, "DrawPrimitive", prim, pc, false, sv, VertsForPrims(prim, pc));
         if (!g_inPass && !g_skyPhase && !g_worldEnded)
             BodyMarkDraw(dev);
@@ -2782,41 +2801,200 @@ namespace
         return g_cfg.master && g_cfg.sky.clouds && !g_cfg.sky.gameClouds;
     }
 
-    bool IsCloudDraw(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT nv)
+    int FvfDiffuseOffset(DWORD fvf)
+    {
+        int off = 0;
+        const DWORD pos = fvf & D3DFVF_POSITION_MASK;
+        if (pos == D3DFVF_XYZ) off = 12;
+        else if (pos == D3DFVF_XYZRHW) off = 16;
+        else return -1;
+        if (fvf & D3DFVF_NORMAL) off += 12;
+        if (fvf & D3DFVF_PSIZE)  off += 4;
+        if (!(fvf & D3DFVF_DIFFUSE)) return -1;
+        return off;
+    }
+
+    int SkyColorOffset(IDirect3DDevice9* dev, DWORD& outFvf)
+    {
+        auto* d = dev->lpVtbl;
+        outFvf = 0;
+        d->GetFVF(dev, &outFvf);
+        if (outFvf)
+            return FvfDiffuseOffset(outFvf);
+        IDirect3DVertexDeclaration9* decl = nullptr;
+        if (FAILED(d->GetVertexDeclaration(dev, &decl)) || !decl)
+            return -1;
+        D3DVERTEXELEMENT9 el[MAXD3DDECLLENGTH + 1] = {};
+        UINT n = MAXD3DDECLLENGTH + 1;
+        int off = -1;
+        if (SUCCEEDED(decl->lpVtbl->GetDeclaration(decl, el, &n)))
+        {
+            for (UINT i = 0; i < n; ++i)
+            {
+                if (el[i].Stream == 0xFF) break;
+                if (el[i].Stream == 0 && el[i].Usage == D3DDECLUSAGE_COLOR && el[i].UsageIndex == 0 &&
+                    el[i].Type == D3DDECLTYPE_D3DCOLOR)
+                {
+                    off = el[i].Offset;
+                    break;
+                }
+            }
+        }
+        decl->lpVtbl->Release(decl);
+        return off;
+    }
+
+    bool ReadSkyDrawColor(IDirect3DDevice9* dev, UINT first, UINT nv, float rgb[3])
+    {
+        DWORD fvf = 0;
+        const int off = SkyColorOffset(dev, fvf);
+        if (off < 0)
+            return false;
+        IDirect3DVertexBuffer9* vb = nullptr;
+        UINT vbOff = 0, stride = 0;
+        if (FAILED(dev->lpVtbl->GetStreamSource(dev, 0, &vb, &vbOff, &stride)) || !vb || stride < static_cast<UINT>(off) + 4)
+        {
+            if (vb) vb->lpVtbl->Release(vb);
+            return false;
+        }
+        D3DVERTEXBUFFER_DESC vd = {};
+        bool ok = false;
+        if (SUCCEEDED(vb->lpVtbl->GetDesc(vb, &vd)))
+        {
+            UINT count = nv ? nv : 1;
+            const UINT start = vbOff + first * stride;
+            if (start + stride <= vd.Size)
+            {
+                if (start + count * stride > vd.Size)
+                    count = (vd.Size - start) / stride;
+                void* p = nullptr;
+                if (SUCCEEDED(vb->lpVtbl->Lock(vb, start, count * stride, &p, D3DLOCK_READONLY)) && p)
+                {
+                    const uint8_t* base = static_cast<const uint8_t*>(p);
+                    float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+                    const UINT step = count > 48 ? count / 48 : 1;
+                    UINT used = 0;
+                    for (UINT i = 0; i < count; i += step, ++used)
+                    {
+                        DWORD c = 0;
+                        memcpy(&c, base + i * stride + off, 4);
+                        sr += static_cast<float>((c >> 16) & 0xFF);
+                        sg += static_cast<float>((c >> 8) & 0xFF);
+                        sb += static_cast<float>(c & 0xFF);
+                    }
+                    vb->lpVtbl->Unlock(vb);
+                    const float k = 1.0f / (255.0f * static_cast<float>(used ? used : 1));
+                    rgb[0] = sr * k;
+                    rgb[1] = sg * k;
+                    rgb[2] = sb * k;
+                    ok = true;
+                }
+            }
+        }
+        vb->lpVtbl->Release(vb);
+        return ok;
+    }
+
+    bool IsCloudDraw(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT pc, UINT first, UINT nv)
     {
         if (!g_skyPhase || g_inPass || SmallViewport(dev))   // the portrait: the sky has not been drawn yet
             return false;
         DWORD zwrite = 1;
         dev->lpVtbl->GetRenderState(dev, D3DRS_ZWRITEENABLE, &zwrite);
+        if (zwrite && !g_skyGradSeen && g_skyEarlyZ < 64)
+        {
+            // Sheathing/unsheathing a weapon can trigger an early depth-writing draw before the sky gradient.
+            ++g_skyEarlyZ;
+            return false;
+        }
         if (zwrite || g_frameDraws >= 48)      // 16 until the night sky's dozen extra draws (see NoteSkySun)
         {
             g_skyPhase = false;
-            // A sky with no cloud layer (clouds.cpp): ours at its end, before the world.
-            if (!g_cloudsDone && g_skySunSeen && CloudsWanted())
+            // A sky with no cloud layer (clouds.cpp): ours at its end, before the world (when layer == 1).
+            if (!g_cloudsDone && g_cfg.clouds.layer == 1 && (g_skySunSeen || g_skyGradSeen) && CloudsWanted())
             {
                 g_inPass = true;
-                // The sky without our clouds, for [rays] skyOnly, as at the game's cloud draw. Until 2026-10-10
-                // this path kept none, and the rays cast from the finished frame: our white clouds cast too.
                 RaysBeforeClouds(dev);
-                CloudsDraw(dev);
+                CloudsDraw(dev, true);
                 g_inPass = false;
                 if (g_probe.active)
                     Log("  [draw %4u] CLOUDS         ours, at the end of the sky (no cloud layer drawn)", g_probe.draws);
+                g_cloudsDone = true;
             }
-            g_cloudsDone = true;
+            else if (g_cfg.clouds.layer == 1)
+            {
+                g_cloudsDone = true;
+            }
             return false;
         }
-        if (prim != D3DPT_TRIANGLESTRIP || nv <= 8)
+
+        IDirect3DBaseTexture9* tex = nullptr;
+        dev->lpVtbl->GetTexture(dev, 0, &tex);
+
+        // Sky gradient dome (untextured vertex-colored mesh): marks sky gradient seen and captures color.
+        const CloudSettings& cl = g_cfg.clouds;
+        const bool isSkyCol = !tex && ((cl.skyColorPrims > 0) ? (pc == static_cast<UINT>(cl.skyColorPrims)) : (nv > 8));
+        if (isSkyCol)
+        {
+            DWORD fvf = 0;
+            const int off = SkyColorOffset(dev, fvf);
+            if (off >= 0)
+            {
+                g_skyGradSeen = true;
+                if (CloudsWantSkyGradientSample())
+                {
+                    float rgb[3];
+                    if (ReadSkyDrawColor(dev, first, nv, rgb))
+                        CloudsNoteSkyGradient(rgb);
+                }
+            }
+        }
+
+        const bool isCloudGeom = cl.cloudPrims > 0
+            ? (pc == static_cast<UINT>(cl.cloudPrims) && tex != nullptr)
+            : (prim == D3DPT_TRIANGLESTRIP && nv > 8 && tex != nullptr);
+        if (!isCloudGeom)
+        {
+            if (tex) tex->lpVtbl->Release(tex);
             return false;
+        }
+        if (tex) tex->lpVtbl->Release(tex);
+
         DWORD blend = 0;
         dev->lpVtbl->GetRenderState(dev, D3DRS_ALPHABLENDENABLE, &blend);
         if (!blend)
             return false;
-        IDirect3DBaseTexture9* tex = nullptr;
-        dev->lpVtbl->GetTexture(dev, 0, &tex);
-        if (!tex)
-            return false;                          // the untextured dome is the sky colour: keep it
-        tex->lpVtbl->Release(tex);
+
+        int colorSrc = 0;
+        if (CloudsWantCloudColorSample(colorSrc))
+        {
+            float rgb[3] = {};
+            if (colorSrc == 2)
+            {
+                if (ReadSkyDrawColor(dev, first, nv, rgb))
+                    CloudsNoteCloudColor(rgb);
+            }
+            else if (colorSrc == 3)
+            {
+                DWORD tf = 0;
+                dev->lpVtbl->GetRenderState(dev, D3DRS_TEXTUREFACTOR, &tf);
+                rgb[0] = ((tf >> 16) & 0xFF) / 255.0f;
+                rgb[1] = ((tf >> 8) & 0xFF) / 255.0f;
+                rgb[2] = (tf & 0xFF) / 255.0f;
+                CloudsNoteCloudColor(rgb);
+            }
+            else if (colorSrc == 4)
+            {
+                D3DMATERIAL9 mat = {};
+                if (SUCCEEDED(dev->lpVtbl->GetMaterial(dev, &mat)))
+                {
+                    rgb[0] = mat.Diffuse.r;
+                    rgb[1] = mat.Diffuse.g;
+                    rgb[2] = mat.Diffuse.b;
+                    CloudsNoteCloudColor(rgb);
+                }
+            }
+        }
         return true;
     }
 
@@ -3033,8 +3211,8 @@ namespace
                 WaterNoteHull(dev, g_world);   // a ship's hull, for its wake (2026-10-06)
         }
         NoteSkySun(dev, prim, pc, nv);
-        const bool cloud = IsCloudDraw(dev, prim, nv);
-        if (cloud)
+        const bool cloud = IsCloudDraw(dev, prim, pc, static_cast<UINT>(bvi) + mvi, nv);
+        if (cloud && g_cfg.clouds.layer == 1)
         {
             g_inPass = true;
             RaysBeforeClouds(dev);           // [rays] skyOnly: the rays cast from the sky without its clouds
@@ -3044,15 +3222,15 @@ namespace
         // Ours in place of the game's layer ([sky] clouds), or none. [sky] gameClouds, or everything off: the game's.
         if (cloud && g_cfg.master && !g_cfg.sky.gameClouds)
         {
-            if (CloudsWanted())
+            if (g_cfg.clouds.layer == 1 && CloudsWanted())
             {
                 g_inPass = true;
-                CloudsDraw(dev);
+                CloudsDraw(dev, true);
                 g_inPass = false;
             }
             if (g_probe.active)
                 Log("  [draw %4u] CLOUDS         the game's skipped (%u vertices), %s", g_probe.draws, nv,
-                    CloudsWanted() ? "ours drawn" : "none drawn");
+                    CloudsWanted() ? (g_cfg.clouds.layer == 1 ? "ours drawn" : "deferred to world end") : "none drawn");
             CountDraw(dev, "DrawIndexed", prim, pc, true, static_cast<UINT>(bvi) + mvi, nv);
             return S_OK;
         }
@@ -3061,6 +3239,9 @@ namespace
             RecordDraw(dev, true, prim, bvi, mvi, nv, si, pc);
         NoteLampDraw(dev, true, static_cast<UINT>(bvi) + mvi, nv);
         MaybeFireRays(dev);
+        if (!g_inPass && !g_skyPhase && !g_worldEnded && WorldBegun() &&
+            TextProtectionTryCaptureDraw(dev, true, true, false, prim, bvi, mvi, nv, si, pc, nullptr, 0, nullptr, D3DFMT_UNKNOWN))
+            return S_OK;
         CountDraw(dev, "DrawIndexed", prim, pc, true, static_cast<UINT>(bvi) + mvi, nv);
         if (!g_inPass && !g_skyPhase && !g_worldEnded)
             BodyMarkDraw(dev);   // the stencil mark of a body (bodymask.cpp)
@@ -3173,6 +3354,9 @@ namespace
             WaterProbeTexture(dev, "UP", VertsForPrims(prim, pc), pc, g_frameDraws, false);
         NoteLampDraw(dev, false, 0, VertsForPrims(prim, pc), data, stride);
         MaybeFireRays(dev);
+        if (!g_inPass && !g_skyPhase && !g_worldEnded && WorldBegun() &&
+            TextProtectionTryCaptureDraw(dev, true, false, true, prim, 0, 0, 0, 0, pc, data, stride, nullptr, D3DFMT_UNKNOWN))
+            return S_OK;
         CountDraw(dev, "DrawPrimitiveUP", prim, pc, false, 0, VertsForPrims(prim, pc), data);
         return g_oDrawPrimUP(dev, prim, pc, data, stride);
     }
@@ -3187,6 +3371,9 @@ namespace
             WaterProbeTexture(dev, "IndexedUP", nv, pc, g_frameDraws, false);
         NoteLampDraw(dev, true, mvi, nv, data, stride);
         MaybeFireRays(dev);
+        if (!g_inPass && !g_skyPhase && !g_worldEnded && WorldBegun() &&
+            TextProtectionTryCaptureDraw(dev, true, true, true, prim, 0, mvi, nv, 0, pc, data, stride, idx, fmt))
+            return S_OK;
         CountDraw(dev, "DrawIndexedUP", prim, pc, true, 0, nv, data);
         return g_oDrawIdxPrimUP(dev, prim, mvi, nv, pc, idx, fmt, data, stride);
     }

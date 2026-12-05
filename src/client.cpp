@@ -374,3 +374,42 @@ bool ClientHour(float& hour)
         hour = f * 24.0f;
         return true;
     }
+
+int ClientAreaId()
+    {
+        const ClientSettings& b = g_cfg.client;
+        DWORD id = 0;
+        if (!b.areaIdAddr || !SafeCopy(static_cast<uintptr_t>(b.areaIdAddr + Slide()), &id, 4))
+            return -1;
+        return static_cast<int>(id);
+    }
+
+int ClientWeatherSlots()
+    {
+        const ClientSettings& b = g_cfg.client;
+        DWORD mgr = 0;
+        if (!b.weatherMgrAddr || !SafeCopy(static_cast<uintptr_t>(b.weatherMgrAddr + Slide()), &mgr, 4) || !mgr)
+            return -1;
+        DWORD rainSlot = 0, snowSlot = 0, sandSlot = 0;
+        if (!SafeCopy(mgr + 0x28, &rainSlot, 4) || !SafeCopy(mgr + 0x2C, &snowSlot, 4) ||
+            !SafeCopy(mgr + 0x30, &sandSlot, 4))
+            return -1;
+        if (rainSlot != 0) return 1;
+        if (snowSlot != 0) return 2;
+        if (sandSlot != 0) return 3;
+        return 0;
+    }
+
+int ClientWeatherPulse()
+    {
+        const ClientSettings& b = g_cfg.client;
+        DWORD mgr = 0;
+        if (!b.weatherMgrAddr || !SafeCopy(static_cast<uintptr_t>(b.weatherMgrAddr + Slide()), &mgr, 4))
+            return -3;
+        if (!mgr)
+            return -2;
+        DWORD pulse = 0xFFFFFFFFu;
+        if (!SafeCopy(mgr + 0x20, &pulse, 4))
+            return -3;
+        return static_cast<int>(pulse);
+    }

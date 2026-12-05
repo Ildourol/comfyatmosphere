@@ -1,4 +1,6 @@
-// clouds: our clouds, and now and then one with a shape (2026-10-08).
+// clouds: our clouds, and now and then one with a shape (2026-10-08), plus the ported WoW-Clouds
+// Breath-of-the-Wild 3-tone procedural multi-layer renderer, dome curvature, sky-gradient tinting,
+// daytime transparency, RenderScale downsampling, and AreaId zone presets.
 //
 // The game's clouds are one textured strip that scrolls across the sky dome: one picture that tiles and moves as a
 // sheet, so it cannot hold a shape. This pass is drawn in its place (comfyatmos.cpp, at the game's cloud draw, which
@@ -7,32 +9,16 @@
 // take the darker of the sky before the clouds and the finished frame). Where a frame draws no cloud layer, the pass
 // is drawn at the end of the sky instead.
 //
-// One layer (2026-10-10, the owner: one layer, the low clouds removed). Each pixel's line of sight meets a flat
-// base [clouds] layerHeight yards over the camera, where four reads of one tiling noise texture give three sizes of
-// billow and one of cover, each moving with the wind at its own speed. [clouds] layerSoftness reads coarser levels of
-// the noise, so the layer is big soft masses. Every read is tex2Dgrad, with the gradients taken before the branch
-// that skips the pixels under the horizon. From 2026-10-08 to 2026-10-10 there were also low clouds: a sheet each,
-// facing the camera, in front of this layer, which was then thin. Two kinds of cloud, lit two ways, came out a mix of
-// white and grey.
+// Style 0 (ComfyAtmosphere): One tiling noise texture read four ways via tex2Dgrad for cumulus billows + up to 8
+// camera-facing shaped cloud silhouettes (cloudshapes.cpp) integrated into the layer, with optional dome curvature
+// and 3-tone cel shading.
 //
-// The shapes (a kodo, a turtle) are in the layer. The layer's shader takes the eight nearest, each a sheet facing
-// the camera at layerHeight: a line of sight meets the sheet, the silhouette's distance field (cloudshapes.cpp)
-// gives the outline, the layer's own billows at that pixel eat its edge ([clouds] erode), the layer thins round it
-// ([clouds] clearing), and the two are joined and shaded alike. A kodo overhead is the kodo you see lying in the grass.
+// Style 1 (WoW-Clouds BotW): Procedural 5-octave rotating FBM (fbm5) + 3-octave sun-offset shading (fbm3) with
+// 3-tone cel-shaded bands, dome curvature, non-linear overcast threshold (thrFloor), daytime clear-weather
+// transparency, optional shaped clouds on Layer 1, and up to 3 independent parallax depth layers.
 //
-// Where they are. The sky is the same for every player at one place: the clock is the real one (UTC, which every
-// computer keeps to within seconds), not the game's, which comfytime sets for each player. The layer's place is the
-// wind times that clock. The shapes come from patches on each map, a grid fixed in the air that the wind carries as it
-// carries the layer, each patch rolling [clouds] shapes percent once for a shape. The wind brings them in from the far
-// edge of the sky; they cross and leave at the other side.
-//
-// The colours follow the sun: white by day, warm as the sun sets, grey-blue at night (Night Darkness then darkens
-// it with the sky). The shade takes some of the game's fog colour, which the game sets for the zone and the hour.
-// In rain the clouds swell into each other until they cover the sky, thickest and darkest where they meet, and no
-// shape forms. The clouds follow the rain over about 12 seconds (the overcast), not at once as the water does.
-//
-// The draw is ps_3_0 with a vs_3_0, blended premultiplied (ONE, INVSRCALPHA): alpha is lowered in the shade, so some
-// of the sky's colour shows through it. [clouds] debug 1 (Debug View 31) shows the shapes red and the layer blue.
+// The draw is ps_3_0 with a vs_3_0. Style 0 blends premultiplied (ONE, INVSRCALPHA); Style 1 / extra layers blend
+// standard alpha (SRCALPHA, INVSRCALPHA). [clouds] debug 1 (Debug View 31) shows the shapes red and the layer blue.
 
 #define CINTERFACE
 #define WIN32_LEAN_AND_MEAN
@@ -62,18 +48,18 @@
 namespace
 {
     const char* kVsHlsl = R"HLSL(
-float4 gHalf : register(c0);   // D3D9 half-pixel offset, in clip units
+float4 gHalf : register(c0);   // xy = D3D9 half-pixel offset in clip units, z = quad depth (0 atSky, quadDepth fallback)
 struct O { float4 pos : POSITION; float2 uv : TEXCOORD0; };
 O main(float3 pos : POSITION, float2 uv : TEXCOORD0)
 {
     O o;
-    o.pos = float4(pos.xy + gHalf.xy, 0.0, 1.0);
+    o.pos = float4(pos.xy + gHalf.xy, gHalf.z, 1.0);
     o.uv  = uv;
     return o;
 }
 )HLSL";
 
-    // The layer, full screen.
+    // Style 0: ComfyAtmosphere cumulus + shaped-clouds pixel shader (with optional dome curvature & 3-tone cel shading).
     const char* kPsHlsl = R"HLSL(
 sampler2D sNoise  : register(s0);   // tiling noise: r, g billows at two sizes, b round puffs, a the cover
 float4 gInv0  : register(c0);       // rows of inverse(view-projection): clip -> camera-relative world
@@ -90,17 +76,13 @@ float4 gL1    : register(c9);
 float4 gL2    : register(c10);
 float4 gL3    : register(c11);      // the cover's layer
 float4 gHaze  : register(c12);      // rgb the horizon's colour, w 1 / the yards at which clouds fade into it
-float4 gMisc  : register(c13);      // x the horizon's sine, y layerSoftness, z Cloud Puffiness
-// The shapes in the layer (2026-10-10), eight at most (four until 2026-10-11), four rows each:
-// the way to its centre (a unit vector) and its distance over its half-width; its right (turned for one that faces
-// left) and how formed; its up; the atlas cell's corner, how much the billows bite and the cutout's width.
-// An unused one is formed 0.
-float4 gS[32] : register(c14);
+float4 gMisc  : register(c13);      // x the horizon's sine, y layerSoftness, z Cloud Puffiness, w dome curvature
+float4 gS[32] : register(c14);      // up to 8 shapes, 4 rows each
 float4 gQ     : register(c46);      // x a shape's edge, y Cloud Clearing, z a shape's opacity, w overcast (rain)
+float4 gCel   : register(c47);      // x > 0.5: 3-tone BotW cel shading, y: bandSoftness
 
 struct I { float2 uv : TEXCOORD0; };
-sampler2D sShapes : register(s1);   // the silhouettes' fields (cloudshapes.cpp): r the field, 0.5 at the edge;
-                                    // a the cutout round each shape: an oval with puffs, as a distance
+sampler2D sShapes : register(s1);
 
 float4 Read(float2 p, float2 gx, float2 gy, float4 l)
 {
@@ -111,17 +93,16 @@ float4 main(I i) : COLOR
 {
     float4 h = (i.uv.x * 2.0 - 1.0) * gInv0 + (1.0 - i.uv.y * 2.0) * gInv1 + 0.5 * gInv2 + gInv3;
     float3 d = normalize(h.xyz / h.w);
-    float  t = gP.x / max(d.z, 0.01);
-    float2 p = d.xy * t;               // yards across the base from under the camera
-    // [clouds] layerSoftness (2026-10-10, the owner: softer, big blurred masses, not torn bits): the reads take
-    // coarser levels of the noise, gP.z times the pixel's own, which leaves out the fine billows.
+    float  denom = gMisc.w > 0.0001 ? max(d.z + gMisc.w, 0.05) : max(d.z, 0.01);
+    float  t = gP.x / denom;
+    float2 p = d.xy * t;
     float2 gx = ddx(p) * gP.z, gy = ddy(p) * gP.z;
 
     float fade = smoothstep(0.0, gMisc.x, d.z);
     [branch] if (fade <= 0.0)
-        return float4(0.0, 0.0, 0.0, 0.0);   // under the horizon: the ground is drawn over it
+        return float4(0.0, 0.0, 0.0, 0.0);
     if (gP.w > 1.5)
-        return float4(1.0, 1.0, 1.0, 1.0);   // [clouds] debug 2: the whole sky flat white, for what is drawn over it
+        return float4(1.0, 1.0, 1.0, 1.0);
 
     float soft = gMisc.y;
     float4 t0 = Read(p, gx, gy, gL0);
@@ -129,104 +110,294 @@ float4 main(I i) : COLOR
     float b = Read(p, gx, gy, gL1).g;
     float c = Read(p, gx, gy, gL2).b;
     float big = Read(p, gx, gy, gL3).a;
-    // Over 1 in rain (2026-10-12): the clouds swell past full cover and grow thick where they meet.
     float cover = max(0.0, gSun.w + (big - 0.5) * 0.6);
-    // Soft: the smallest billows out, the contrast the coarser levels lose put back (so the cover holds), and a
-    // wider edge.
     float k = 1.0 + soft * 0.6;
-    // Cumulus (Cloud Puffiness, 2026-10-11): the big billows say where the clouds are, the round puffs (b, read
-    // with them at their size, so about 520 and 260 yards at Cloud Scale 2600) give them round, lumpy edges and tops.
     float fOld = lerp(a * 0.55 + b * 0.30 + c * 0.15, a * 0.65 + b * 0.35, soft);
     float f = 0.5 + (lerp(fOld, a * 0.45 + t0.b * 0.55, gMisc.z) - 0.5) * k;
     float edge = gP.y * (1.0 + soft * 3.0);
-    float dens = saturate((f - (1.0 - cover)) / edge) * step(0.0001, gSun.w);   // Cloud Cover 0: shapes alone
+    float dens = saturate((f - (1.0 - cover)) / edge) * step(0.0001, gSun.w);
 
-    // The shapes (2026-10-10, the owner: blend them in; until then they were sheets among the low clouds). Each is
-    // a sheet facing the camera, met by this line of sight, with its outline from the field. The layer's own
-    // billows at this pixel eat the edge, and the layer thins round it by Cloud Clearing, so the outline shows.
     float shapeA = 0.0, near = 0.0, shapeThick = 0.0;
-    // The layer's lumps carried into a shape (2026-10-11, the owner: a shape "just got stamped into the clouds map"):
-    // thin where the layer's billows are low, thick and shaded where they are high, as the layer round it is.
     float lump = smoothstep(0.2, 0.8, f);
-    [unroll] for (int n = 0; n < 8; ++n)   // unrolled: a loop indexed the constants by a chain of compares
+    [unroll] for (int n = 0; n < 8; ++n)
     {
         float4 s0 = gS[n * 4], s1 = gS[n * 4 + 1], s2 = gS[n * 4 + 2], s3 = gS[n * 4 + 3];
-        // The sheet faces the camera, so its right and up are square to the way to its centre: where this line of
-        // sight meets it is d x (distance / dn), and on the sheet (d . right, d . up) times that over the half-width.
         float  dn = dot(d, s0.xyz);
         float2 s  = float2(dot(d, s1.xyz), dot(d, s2.xyz)) * (s0.w / max(dn, 0.05));
         float2 cuv = clamp(s3.xy + (float2(s.x, -s.y) * 0.5 + 0.5) * 0.25, s3.xy + 0.002, s3.xy + 0.248);
         float  sd = tex2Dlod(sShapes, float4(cuv, 0.0, 0.5)).r;
-        float  e0 = (sd - 0.5) * 0.75;   // sheet units from the outline, + inside: 0.375 reach either way
+        float  e0 = (sd - 0.5) * 0.75;
         float  e  = e0 + (f - 0.5) * s3.z;
         float  w  = s1.w * step(0.05, dn);
         shapeA = 1.0 - (1.0 - shapeA) * (1.0 - saturate(e / gQ.x) * w * lerp(0.55, 1.0, lump));
         shapeThick = max(shapeThick, saturate(e / (gQ.x * 3.0)) * w * lump);
-        // The cutout (2026-10-11, the owner: "draw a circle around the shape, then circles around the edge of that
-        // circle in various sizes"): a, made by cloudshapes.cpp, is the distance in from an oval round the shape with
-        // puffs on its rim; 1 in a is 1 in sheet units (32 cell texels each way). s3.w (Cloud Shape Cutout Width)
-        // grows or shrinks it, and the layer's own billows push the rim a little. Tries before this followed the
-        // shape's own outline, grown or blurred, and read as a stamp of it (the owner's screenshots of a fish, a cat).
         float  cut = tex2Dlod(sShapes, float4(cuv, 0.0, 0.0)).a - 0.5;
-        // The rim fades on an S-curve from just outside the cutout's edge to 0.35 of the half-width inside it, so the
-        // clouds thin all the way in (2026-10-11, the owner: "much smoother", and "it should start inside the cutout";
-        // until then a straight ramp 0.06 wide, then a curve centred on the edge).
         near = max(near, w * smoothstep(-0.05, 0.35, cut + s3.w + (f - 0.5) * 0.12));
     }
     dens *= 1.0 - gQ.y * near;
-    // Rain (2026-10-12, the owner: the clouds should thicken and flow together, not lie on a dark background): the
-    // cover passes 1 (gSun.w), so each cloud swells into its neighbours and the gaps close last. From 2026-10-10
-    // the density and the thickness were set flat in rain, and the layer read as grey laid behind the clouds.
 
-    // Toward the sun across the base: the cloud the light comes through.
     float2 toSun = gSun.xy * 350.0;
     float4 t2 = Read(p + toSun, gx, gy, gL0);
     float a2 = t2.r, b2 = Read(p + toSun, gx, gy, gL1).g;
     float f2 = 0.5 + (lerp(lerp(a2 * 0.55 + b2 * 0.30 + 0.075, a2 * 0.65 + b2 * 0.35, soft), a2 * 0.45 + t2.b * 0.55,
                             gMisc.z) - 0.5) * k;
     float o = saturate((f2 - (1.0 - cover)) / edge);
-    // The thick middle darker: grey bellies and bright thin parts, more so when soft.
-    // A shape is shaded as the layer is: its thick middle as the layer's.
     float thick = max(saturate((f - (1.0 - cover)) / (edge * 3.0)) * step(0.0001, gSun.w), shapeThick);
     float L = (1.0 - lerp(0.35, 0.5, soft) * thick) * (1.0 - 0.40 * o);
 
-    float3 col = lerp(gShade.rgb, gLit.rgb, L);
+    float bw = max(gCel.y, fwidth(L) * 1.25);
+    float3 col;
+    if (gCel.x > 0.5)
+    {
+        float3 mid = lerp(gShade.rgb, gLit.rgb, 0.55);
+        col = lerp(gShade.rgb, mid, smoothstep(0.42 - bw, 0.42 + bw, L));
+        col = lerp(col, gLit.rgb, smoothstep(0.65 - bw, 0.65 + bw, L));
+    }
+    else
+    {
+        col = lerp(gShade.rgb, gLit.rgb, L);
+    }
+
     float fwd = pow(saturate(dot(d, gSun.xyz)), 8.0);
-    col += gLit.rgb * fwd * (1.0 - max(dens, shapeA)) * 0.8;  // thin edges toward the sun glow
+    col += gLit.rgb * fwd * (1.0 - max(dens, shapeA)) * 0.8;
     float hz = saturate(t * gHaze.w);
     hz *= hz;
     col = lerp(col, gHaze.rgb, hz * 0.8);
-    // A rain cloud is dark, darkest where it is thickest (2026-10-12, the owner: darker). After the haze: the horizon's
-    // colour is a light grey in rain, and the deck read paler than the sky behind it.
     col *= 1.0 - gQ.w * (0.3 + 0.3 * thick);
-    // The layer and the shapes joined, each with its own opacity.
     float alpha = (1.0 - (1.0 - dens * gLit.w) * (1.0 - shapeA * gQ.z)) * fade * (1.0 - hz * 0.5);
 
     if (gP.w > 0.0)
         return float4(shapeA * fade, 0.0, dens * fade, 1.0);
-    // The shade lets some sky through; a rain cloud does not.
     return float4(col * alpha, alpha * (1.0 - gShade.w * (1.0 - gQ.w * 0.8) * (1.0 - L)));
 }
 )HLSL";
 
-    constexpr int    kNoise    = 256;      // the noise texture's size a side
-    constexpr float  kShapeRange = 15000.0f;   // yards round the camera that shapes are seen to: low over the horizon
-    constexpr int    kShapesInLayer = 8;    // shapes the layer's shader takes (gS); 4 until 2026-10-11
+    // Style 1 / Extra Layers: Ported WoW-Clouds procedural BotW 3-tone pixel shader.
+    // Compiled both without WITH_SHAPES ("clouds_wow_ps") and with WITH_SHAPES=1 ("clouds_wow_shaped_ps").
+    const char* kWowPsHlsl = R"HLSL(
+float4 gInv0 : register(c0);   // rows of inverse(view-projection): clip -> camera-relative world
+float4 gInv1 : register(c1);
+float4 gInv2 : register(c2);
+float4 gInv3 : register(c3);
+float4 P0    : register(c4);   // x=time, y=scale, z=threshold, w=edge softness
+float4 P1    : register(c5);   // x=windX, y=windY, z=opacity, w=horizon fade
+float4 P2    : register(c6);   // xy=sun offset (noise space), z=testMode, w=dome
+float4 P3    : register(c7);   // world "up" vector
+float4 P4    : register(c8);   // axis 1 of cloud plane
+float4 P5    : register(c9);   // axis 2 of cloud plane
+float4 P6    : register(c10);  // rgb=illuminated color, w=debug mode (1=shapes/layer, 2=flat white)
+float4 P7    : register(c11);  // rgb=shadow color
+float4 P8    : register(c12);  // x=evolve, y=detail, z=band softness
+float4 P9    : register(c13);  // xy=per-layer noise offset (NoiseSeed)
 
-    IDirect3DVertexShader9* g_vs = nullptr;
-    IDirect3DPixelShader9*  g_ps = nullptr;
-    IDirect3DTexture9*      g_noise = nullptr;
-    IDirect3DTexture9*      g_atlas = nullptr;   // made when the loader is done
-    IDirect3DStateBlock9*   g_sb = nullptr;
-    bool                    g_failed = false;     // off until the next Reset
-    bool                    g_probe = false;
+#ifdef WITH_SHAPES
+float4 gS[32] : register(c14);
+float4 gQ     : register(c46); // x=shape edge, y=clearing, z=shape opacity, w=rain
+sampler2D sShapes : register(s1);
+#endif
+
+struct I { float2 uv : TEXCOORD0; };
+
+float hash12(float2 p)
+{
+    float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float vnoise(float2 p)
+{
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash12(i);
+    float b = hash12(i + float2(1.0, 0.0));
+    float c = hash12(i + float2(0.0, 1.0));
+    float d = hash12(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+float2 rot(float2 p)
+{
+    return float2(0.8 * p.x - 0.6 * p.y, 0.6 * p.x + 0.8 * p.y) * 2.03 + 17.1;
+}
+
+float fbm5(float2 p, float t, float ev, float dt)
+{
+    float k = t * ev;
+    float s = 0.5 * vnoise(p);
+    float2 q = rot(p) + float2(0.7, -0.4) * k;
+    s += 0.25 * vnoise(q);
+    q = rot(q) + float2(-1.1, 0.9) * k;
+    s += 0.125 * vnoise(q);
+    q = rot(q) + float2(1.6, 1.3) * k;
+    s += 0.0625 * dt * vnoise(q);
+    q = rot(q) + float2(-2.1, 1.7) * k;
+    s += 0.03125 * dt * vnoise(q);
+    return s / (0.875 + 0.09375 * dt);
+}
+
+float fbm3(float2 p, float t, float ev)
+{
+    float k = t * ev;
+    float s = 0.5 * vnoise(p);
+    float2 q = rot(p) + float2(0.7, -0.4) * k;
+    s += 0.25 * vnoise(q);
+    q = rot(q) + float2(-1.1, 0.9) * k;
+    s += 0.125 * vnoise(q);
+    return s / 0.875;
+}
+
+float4 main(I i) : COLOR
+{
+    if (P2.z > 0.5) return float4(1.0, 0.0, 1.0, 0.7);
+    if (P6.w > 1.5) return float4(1.0, 1.0, 1.0, 1.0);
+
+    float4 hv = (i.uv.x * 2.0 - 1.0) * gInv0 + (1.0 - i.uv.y * 2.0) * gInv1 + 0.5 * gInv2 + gInv3;
+    float3 d = normalize(hv.xyz / hv.w);
+    float  h = dot(d, P3.xyz);
+    float  horizon = smoothstep(0.02, 0.02 + max(P1.w, 0.01), h);
+
+    float2 uv = float2(dot(d, P4.xyz), dot(d, P5.xyz)) / max(h + P2.w, 0.05);
+    float2 p  = uv * P0.y + float2(P1.x, P1.y) * P0.x + P9.xy;
+
+    float n   = fbm5(p, P0.x, P8.x, P8.y);
+    float thr = P0.z;
+    float w   = max(P0.w, fwidth(n) * 1.25);
+    float cov = smoothstep(thr, thr + w, n);
+    float thick = saturate((n - thr) / 0.22);
+
+#ifdef WITH_SHAPES
+    float shapeA = 0.0, near = 0.0, shapeThick = 0.0;
+    float lump = smoothstep(0.2, 0.8, n);
+    [unroll] for (int k = 0; k < 8; ++k)
+    {
+        float4 s0 = gS[k * 4], s1 = gS[k * 4 + 1], s2 = gS[k * 4 + 2], s3 = gS[k * 4 + 3];
+        float  dn = dot(d, s0.xyz);
+        float2 s  = float2(dot(d, s1.xyz), dot(d, s2.xyz)) * (s0.w / max(dn, 0.05));
+        float2 cuv = clamp(s3.xy + (float2(s.x, -s.y) * 0.5 + 0.5) * 0.25, s3.xy + 0.002, s3.xy + 0.248);
+        float  sd = tex2Dlod(sShapes, float4(cuv, 0.0, 0.5)).r;
+        float  e0 = (sd - 0.5) * 0.75;
+        float  e  = e0 + (n - 0.5) * s3.z;
+        float  sw = s1.w * step(0.05, dn);
+        shapeA = 1.0 - (1.0 - shapeA) * (1.0 - saturate(e / gQ.x) * sw * lerp(0.55, 1.0, lump));
+        shapeThick = max(shapeThick, saturate(e / (gQ.x * 3.0)) * sw * lump);
+        float  cut = tex2Dlod(sShapes, float4(cuv, 0.0, 0.0)).a - 0.5;
+        near = max(near, sw * smoothstep(-0.05, 0.35, cut + s3.w + (n - 0.5) * 0.12));
+    }
+    cov *= 1.0 - gQ.y * near;
+    thick = max(thick, shapeThick);
+#endif
+
+    float n3 = fbm3(p, P0.x, P8.x);
+    float n2 = fbm3(p + P2.xy, P0.x, P8.x);
+    float shade = saturate(0.5 + (n3 - n2) * 4.5);
+    float light = saturate(shade * 0.7 + (1.0 - thick) * 0.45);
+
+    float bw  = max(P8.z, fwidth(light) * 1.25);
+    float3 mid = lerp(P7.rgb, P6.rgb, 0.55);
+    float3 col = lerp(P7.rgb, mid, smoothstep(0.42 - bw, 0.42 + bw, light));
+    col = lerp(col, P6.rgb, smoothstep(0.65 - bw, 0.65 + bw, light));
+
+#ifdef WITH_SHAPES
+    if (P6.w > 0.5)
+        return float4(shapeA * horizon, 0.0, cov * horizon, 1.0);
+    float a = (1.0 - (1.0 - cov * P1.z) * (1.0 - shapeA * gQ.z)) * horizon;
+#else
+    if (P6.w > 0.5)
+        return float4(0.0, 0.0, cov * horizon, 1.0);
+    float a = cov * P1.z * horizon;
+#endif
+    return float4(col, a);
+}
+)HLSL";
+
+    constexpr int   kNoise         = 256;
+    constexpr float kShapeRange    = 15000.0f;
+    constexpr int   kShapesInLayer = 8;
+
+    IDirect3DVertexShader9* g_vs          = nullptr;
+    IDirect3DPixelShader9*  g_ps          = nullptr;
+    IDirect3DPixelShader9*  g_psWow       = nullptr;
+    IDirect3DPixelShader9*  g_psWowShaped = nullptr;
+    IDirect3DTexture9*      g_noise       = nullptr;
+    IDirect3DTexture9*      g_atlas       = nullptr;
+    IDirect3DStateBlock9*   g_sb          = nullptr;
+    bool                    g_failed      = false;
+    bool                    g_probe       = false;
+
+    // RenderScale offscreen buffer
+    IDirect3DSurface9*      g_cloudRT     = nullptr;
+    UINT                    g_cloudRTW    = 0, g_cloudRTH = 0;
+    D3DFORMAT               g_cloudRTFmt  = D3DFMT_UNKNOWN;
+
+    // Screen sky sampling fallback buffers (ColorSource 1 or fallback)
+    IDirect3DSurface9*      g_smallRT     = nullptr;
+    IDirect3DSurface9*      g_sysSurf     = nullptr;
+    D3DFORMAT               g_smallFmt    = D3DFMT_UNKNOWN;
+    bool                    g_skyValid    = false;
+    bool                    g_sampleFailed = false;
+    float                   g_skyColor[3] = {};
+    DWORD                   g_lastSampleFrame = 0;
+
+    // Sky-phase vertex/cloud color sampling
+    bool                    g_skyVValid      = false;
+    float                   g_skyVColor[3]   = {};
+    DWORD                   g_lastSkyVFrame  = ~0u;
+    bool                    g_cloudColorValid = false;
+    float                   g_cloudColor[3]   = {};
+    DWORD                   g_lastCloudCFrame = ~0u;
+
+    // Frame & animation state
+    DWORD                   g_frame        = 0;
+    double                  g_lastFrameAt  = -1.0;
+    double                  g_animTime     = 0.0;
+    double                  g_animTimeRaw  = 0.0;
+    double                  g_style0Offset = 0.0;   // extra wind offset when zoneSpeedMult != 1 in style 0
+    float                   g_overcast     = 0.0f;  // style 0 exponential weather blend
+    double                  g_overcastLast = 0.0;
+    float                   g_rainBlend    = 0.0f;  // style 1 linear weather blend
+    float                   g_dayness      = 0.0f;
+
+    // Smoothed zone preset state
+    float                   g_zoneDarken              = 1.0f;
+    float                   g_zoneSpeedMult           = 1.0f;
+    float                   g_zoneCoverageAdd         = 0.0f;
+    float                   g_zoneTintMix             = 0.40f;
+    float                   g_zoneWeatherBlendSpeedMult = 1.0f;
+    bool                    g_zoneTintInit            = false;
+    int                     g_lastAreaId              = -1;
+    int                     g_lastPresetIdx           = -1;
 
     template <typename T> void SafeRelease(T*& p)
     {
         if (p) { p->lpVtbl->Release(p); p = nullptr; }
     }
 
-    // --- numbers -----------------------------------------------------------------------------------
+    void ReleaseSampleBuffers()
+    {
+        SafeRelease(g_smallRT);
+        SafeRelease(g_sysSurf);
+        g_smallFmt = D3DFMT_UNKNOWN;
+    }
+
+    void ReleaseCloudRT()
+    {
+        SafeRelease(g_cloudRT);
+        g_cloudRTW = g_cloudRTH = 0;
+        g_cloudRTFmt = D3DFMT_UNKNOWN;
+    }
+
+    bool EnsureCloudRT(IDirect3DDevice9* dev, UINT w, UINT h, D3DFORMAT fmt)
+    {
+        if (g_cloudRT && g_cloudRTW == w && g_cloudRTH == h && g_cloudRTFmt == fmt)
+            return true;
+        ReleaseCloudRT();
+        if (FAILED(dev->lpVtbl->CreateRenderTarget(dev, w, h, fmt, D3DMULTISAMPLE_NONE, 0, FALSE, &g_cloudRT, nullptr)))
+            return false;
+        g_cloudRTW = w; g_cloudRTH = h; g_cloudRTFmt = fmt;
+        return true;
+    }
 
     uint32_t Mix(uint32_t a)
     {
@@ -248,13 +419,12 @@ float4 main(I i) : COLOR
         return t * t * (3.0f - 2.0f * t);
     }
 
-    // Seconds since 1970, UTC: the same on every computer whose clock is set.
     double UtcSeconds()
     {
         FILETIME ft;
         GetSystemTimeAsFileTime(&ft);
         ULARGE_INTEGER u;
-        u.LowPart = ft.dwLowDateTime;
+        u.LowPart  = ft.dwLowDateTime;
         u.HighPart = ft.dwHighDateTime;
         return static_cast<double>(u.QuadPart - 116444736000000000ULL) * 1e-7;
     }
@@ -300,9 +470,8 @@ float4 main(I i) : COLOR
         return true;
     }
 
-    // --- the noise texture -------------------------------------------------------------------------
+    // --- the noise texture (for style 0) ---------------------------------------------------------
 
-    // Gradient noise that tiles every `period` lattice cells.
     float Perlin(float x, float y, int period, uint32_t seed)
     {
         const int x0 = static_cast<int>(floorf(x)), y0 = static_cast<int>(floorf(y));
@@ -321,7 +490,6 @@ float4 main(I i) : COLOR
         return nx0 + (nx1 - nx0) * v;
     }
 
-    // A sum of octaves; billow: each octave folded (1 - |n|), which gives round, puffed shapes.
     float Fbm(float x, float y, int freq, int octaves, uint32_t seed, bool billow)
     {
         float sum = 0.0f, amp = 1.0f;
@@ -337,9 +505,6 @@ float4 main(I i) : COLOR
         return sum;
     }
 
-    // Round puffs that tile every `period` cells (2026-10-11, the owner: the clouds read as cirrus or stratus, "more
-    // like cumulus, round and puffy"): cellular noise, one point a cell, and over each point a dome, sqrt(1 - d^2) of
-    // the distance d to the nearest point in cells, so each puff is round on top.
     float Puffs(float x, float y, int period, uint32_t seed)
     {
         const float px = x * period, py = y * period;
@@ -357,7 +522,6 @@ float4 main(I i) : COLOR
         return sqrtf(std::max(0.0f, 1.0f - best));
     }
 
-    // Each channel equalised to an even spread over 0..1, so [clouds] cover reads as the share of sky covered.
     void Equalise(std::vector<float>& v)
     {
         std::vector<int> idx(v.size());
@@ -369,10 +533,8 @@ float4 main(I i) : COLOR
         v.swap(out);
     }
 
-    // The noise's levels as B, G, R, A bytes, built on a thread of its own: about 400 ms, a freeze on the game's
-    // thread at the first frame in the world. Until it is done the pass draws nothing.
     std::vector<std::vector<unsigned char>> g_noiseLevels;
-    std::atomic<int> g_noiseState{ 0 };   // 0 not started, 1 building, 2 done
+    std::atomic<int> g_noiseState{ 0 };
 
     DWORD WINAPI BuildNoise(void*)
     {
@@ -388,19 +550,16 @@ float4 main(I i) : COLOR
                 for (int x = 0; x < n; ++x)
                 {
                     const float u = (x + 0.5f) / n, v = (y + 0.5f) / n;
-                    // b: the round puffs, two sizes (until 2026-10-11 small billows, Fbm at 8).
                     cur[c][y * n + x] = c == 2 ? Puffs(u, v, 8, 37u) * 0.65f + Puffs(u, v, 16, 41u) * 0.35f
                                                : Fbm(u, v, spec[c].freq, spec[c].octaves, spec[c].seed, spec[c].billow);
                 }
             Equalise(cur[c]);
         }
-        // Level 0 from the channels, each next level the mean of four texels of the one before.
         for (int size = n; size >= 1; size /= 2)
         {
             std::vector<unsigned char> level(static_cast<size_t>(size) * size * 4);
             for (int i = 0; i < size * size; ++i)
             {
-                // A8R8G8B8 is B, G, R, A in memory.
                 level[i * 4 + 2] = static_cast<unsigned char>(cur[0][i] * 255.0f + 0.5f);
                 level[i * 4 + 1] = static_cast<unsigned char>(cur[1][i] * 255.0f + 0.5f);
                 level[i * 4 + 0] = static_cast<unsigned char>(cur[2][i] * 255.0f + 0.5f);
@@ -424,7 +583,6 @@ float4 main(I i) : COLOR
         return 0;
     }
 
-    // Starts the build once; uploads it when done. False until there is a texture.
     bool MakeNoise(IDirect3DDevice9* dev)
     {
         int expected = 0;
@@ -456,8 +614,6 @@ float4 main(I i) : COLOR
         return true;
     }
 
-    // The silhouettes' fields (r, as L) and their fluffy blobs (a, as A), as the loader left them: A8L8, two bytes
-    // a texel (L8, the field alone, until 2026-10-11). Five levels: a sixth would mix neighbouring cells.
     bool MakeAtlas(IDirect3DDevice9* dev)
     {
         const unsigned char* src = CloudShapesAtlas();
@@ -500,12 +656,12 @@ float4 main(I i) : COLOR
         return true;
     }
 
-    OgBlob* Compile(const char* src, const char* name, const char* profile)
+    OgBlob* Compile(const char* src, const char* name, const char* profile, const void* defines = nullptr)
     {
         auto compile = reinterpret_cast<PFN_D3DCompile>(CompilerProc("D3DCompile"));
         OgBlob* code = nullptr;
         OgBlob* errs = nullptr;
-        if (!compile || FAILED(compile(src, strlen(src), name, nullptr, nullptr, "main", profile, 0, 0, &code, &errs)) || !code)
+        if (!compile || FAILED(compile(src, strlen(src), name, defines, nullptr, "main", profile, 0, 0, &code, &errs)) || !code)
         {
             Log("clouds: %s failed to compile: %s", name,
                 errs ? static_cast<const char*>(errs->lpVtbl->GetBufferPointer(errs)) : "(no compiler)");
@@ -515,7 +671,6 @@ float4 main(I i) : COLOR
         if (errs) errs->lpVtbl->Release(errs);
         return code;
     }
-
 
     IDirect3DVertexShader9* MakeVS(IDirect3DDevice9* dev, const char* src, const char* name)
     {
@@ -529,10 +684,10 @@ float4 main(I i) : COLOR
         return out;
     }
 
-    IDirect3DPixelShader9* MakePS(IDirect3DDevice9* dev, const char* src, const char* name)
+    IDirect3DPixelShader9* MakePS(IDirect3DDevice9* dev, const char* src, const char* name, const void* defines = nullptr)
     {
         IDirect3DPixelShader9* out = nullptr;
-        if (OgBlob* code = Compile(src, name, "ps_3_0"))
+        if (OgBlob* code = Compile(src, name, "ps_3_0", defines))
         {
             if (FAILED(dev->lpVtbl->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &out)))
                 out = nullptr;
@@ -543,22 +698,212 @@ float4 main(I i) : COLOR
 
     bool MakeShaders(IDirect3DDevice9* dev)
     {
-        if (!g_vs)      g_vs      = MakeVS(dev, kVsHlsl, "clouds_vs");
-        if (!g_ps)      g_ps      = MakePS(dev, kPsHlsl, "clouds_ps");
-        return g_vs && g_ps;
+        static const char* const kShapedDefs[] = { "WITH_SHAPES", "1", nullptr, nullptr };
+        if (!g_vs)          g_vs          = MakeVS(dev, kVsHlsl, "clouds_vs");
+        if (!g_ps)          g_ps          = MakePS(dev, kPsHlsl, "clouds_ps");
+        if (!g_psWow)       g_psWow       = MakePS(dev, kWowPsHlsl, "clouds_wow_ps");
+        if (!g_psWowShaped) g_psWowShaped = MakePS(dev, kWowPsHlsl, "clouds_wow_shaped_ps", kShapedDefs);
+        return g_vs && g_ps && g_psWow && g_psWowShaped;
     }
 
-    // --- the clouds --------------------------------------------------------------------------------
+    // --- sky sampling & color computation -------------------------------------------------------
+
+    bool NeedScreenSample(const CloudSettings& cl)
+    {
+        if (cl.colorSource == 0 || cl.colorSource == 6) return false;
+        if (cl.colorSource == 1) return true;
+        if (cl.colorSource <= 4) return !g_cloudColorValid;
+        return !g_skyVValid;
+    }
+
+    void SampleSky(IDirect3DDevice9* dev, IDirect3DSurface9* rt, const D3DSURFACE_DESC& rd, const D3DMATRIX& view)
+    {
+        const CloudSettings& cl = g_cfg.clouds;
+        if (g_sampleFailed) return;
+        if (g_skyValid && g_frame - g_lastSampleFrame < static_cast<DWORD>(cl.skySampleEvery)) return;
+        const float fwdUp = (cl.upAxis == 0 ? view.m[0][2] : (cl.upAxis == 1 ? view.m[1][2] : view.m[2][2])) * cl.upSign;
+        if (fwdUp < 0.0f) return;
+        if (rd.MultiSampleType != D3DMULTISAMPLE_NONE || (rd.Format != D3DFMT_A8R8G8B8 && rd.Format != D3DFMT_X8R8G8B8))
+        {
+            g_sampleFailed = true;
+            return;
+        }
+        auto* d = dev->lpVtbl;
+        if (!g_smallRT || g_smallFmt != rd.Format)
+        {
+            ReleaseSampleBuffers();
+            if (FAILED(d->CreateRenderTarget(dev, 8, 8, rd.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &g_smallRT, nullptr)) ||
+                FAILED(d->CreateOffscreenPlainSurface(dev, 8, 8, rd.Format, D3DPOOL_SYSTEMMEM, &g_sysSurf, nullptr)))
+            {
+                ReleaseSampleBuffers();
+                g_sampleFailed = true;
+                return;
+            }
+            g_smallFmt = rd.Format;
+        }
+        RECT src;
+        src.left   = static_cast<LONG>(rd.Width * 0.2f);
+        src.right  = static_cast<LONG>(rd.Width * 0.8f);
+        src.top    = 0;
+        src.bottom = static_cast<LONG>(rd.Height * 0.18f);
+        D3DLOCKED_RECT lr = {};
+        if (FAILED(d->StretchRect(dev, rt, &src, g_smallRT, nullptr, D3DTEXF_LINEAR)) ||
+            FAILED(d->GetRenderTargetData(dev, g_smallRT, g_sysSurf)) ||
+            FAILED(g_sysSurf->lpVtbl->LockRect(g_sysSurf, &lr, nullptr, D3DLOCK_READONLY)))
+        {
+            g_sampleFailed = true;
+            return;
+        }
+        float sum[3] = { 0.0f, 0.0f, 0.0f };
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x)
+            {
+                const BYTE* px = static_cast<const BYTE*>(lr.pBits) + y * lr.Pitch + x * 4;
+                sum[0] += px[2]; sum[1] += px[1]; sum[2] += px[0];
+            }
+        g_sysSurf->lpVtbl->UnlockRect(g_sysSurf);
+        float c[3];
+        for (int i = 0; i < 3; ++i) c[i] = sum[i] / (64.0f * 255.0f);
+        for (int i = 0; i < 3; ++i) g_skyColor[i] = g_skyValid ? g_skyColor[i] + (c[i] - g_skyColor[i]) * 0.3f : c[i];
+        g_skyValid = true;
+        g_lastSampleFrame = g_frame;
+    }
+
+    void Lerp3(const float a[3], const float b[3], float t, float out[3])
+    {
+        for (int i = 0; i < 3; ++i)
+            out[i] = a[i] + (b[i] - a[i]) * t;
+    }
+
+    // ComfyAtmosphere clock + sun + WorldFogColor lighting.
+    void ComputeClassicColors(const CloudSettings& cl, const float sun[3], float rain, float lit[3], float sh[3], float fog[3])
+    {
+        float hour = 12.0f;
+        const float night = ClientHour(hour) ? NightWeight(hour) : Smooth(0.05f, -0.15f, sun[2]);
+        const float warm = (1.0f - night) * Smooth(0.35f, 0.03f, sun[2]);
+        const float dayLit[3]    = { 1.00f, 0.985f, 0.95f };
+        const float sunsetLit[3] = { 1.00f, 0.70f, 0.48f };
+        const float nightLit[3]  = { 0.30f, 0.34f, 0.45f };
+        float tmp[3];
+        Lerp3(dayLit, sunsetLit, warm, tmp);
+        Lerp3(tmp, nightLit, night, lit);
+        const float dk = cl.zonePresets ? g_zoneDarken : 1.0f;
+        const float dim = cl.brightness * (1.0f - 0.5f * rain) * dk;
+        for (int i = 0; i < 3; ++i) lit[i] *= dim;
+
+        DWORD fogCol = 0;
+        fog[0] = lit[0] * 0.75f; fog[1] = lit[1] * 0.78f; fog[2] = lit[2] * 0.85f;
+        if (WorldFogColor(fogCol))
+        {
+            fog[0] = ((fogCol >> 16) & 0xFF) / 255.0f;
+            fog[1] = ((fogCol >> 8) & 0xFF) / 255.0f;
+            fog[2] = (fogCol & 0xFF) / 255.0f;
+        }
+        const float cool[3] = { 0.92f, 0.95f, 1.05f }, pink[3] = { 0.10f, 0.02f, 0.06f };
+        for (int i = 0; i < 3; ++i)
+            sh[i] = (lit[i] * 0.52f * cool[i]) * 0.65f + fog[i] * 0.85f * 0.35f + pink[i] * warm;
+    }
+
+    // WoW-Clouds sky-gradient / screen / original-cloud / DBC color tinting.
+    void ComputeWowColors(const CloudSettings& cl, const float sun[3], float rain, float lit[3], float sh[3])
+    {
+        if (cl.colorSource == 6)
+        {
+            float fog[3];
+            ComputeClassicColors(cl, sun, rain, lit, sh, fog);
+            const float dk = 1.0f - (1.0f - cl.rainDarken) * rain;
+            for (int i = 0; i < 3; ++i) { lit[i] *= dk; sh[i] *= dk; }
+            return;
+        }
+
+        for (int i = 0; i < 3; ++i) { lit[i] = cl.sunColor[i]; sh[i] = cl.shadowColor[i]; }
+
+        float msh = std::max({ cl.shadowColor[0], cl.shadowColor[1], cl.shadowColor[2], 1e-3f });
+
+        const float* T = nullptr;
+        const bool cloudMode = cl.colorSource >= 2 && cl.colorSource <= 4 && g_cloudColorValid;
+        if (!cloudMode)
+        {
+            if (cl.colorSource == 5 && g_skyVValid)      T = g_skyVColor;
+            else if (cl.colorSource != 0 && g_skyValid)  T = g_skyColor;
+        }
+
+        if (T)
+        {
+            const float lum = 0.299f * T[0] + 0.587f * T[1] + 0.114f * T[2];
+            const float m = std::max({ T[0], T[1], T[2], 1e-3f });
+            const float nb = cl.nightBrightness;
+            const float bright = nb + (1.0f - nb) * Smooth(cl.skyLumNight, cl.skyLumDay, lum);
+            const float mix = cl.zonePresets ? g_zoneTintMix : cl.tintMix;
+            for (int i = 0; i < 3; ++i)
+            {
+                const float tn = T[i] / m;
+                lit[i] = (cl.sunColor[i] * (1.0f - mix) + tn * mix) * bright;
+                sh[i]  = (cl.shadowColor[i] * (1.0f - mix) + tn * 0.7f * mix) * bright;
+                const float fl = cl.minLit * cl.shadowColor[i] / msh;
+                if (lit[i] < fl) lit[i] = fl;
+                if (sh[i] < fl * 0.6f) sh[i] = fl * 0.6f;
+            }
+        }
+        else if (cloudMode)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                float v = g_cloudColor[i] * cl.colorGain;
+                const float fl = cl.minLit * cl.shadowColor[i] / msh;
+                if (v < fl) v = fl;
+                lit[i] = std::min(1.0f, v);
+                sh[i]  = lit[i] * cl.shadowColor[i];
+            }
+        }
+
+        const float zdk = cl.zonePresets ? g_zoneDarken : 1.0f;
+        const float dk = (1.0f - (1.0f - cl.rainDarken) * rain) * zdk;
+        for (int i = 0; i < 3; ++i) { lit[i] *= dk; sh[i] *= dk; }
+    }
+
+    float ComputeDayness(const CloudSettings& cl)
+    {
+        const float* T = nullptr;
+        if (cl.colorSource == 5 && g_skyVValid)      T = g_skyVColor;
+        else if (cl.colorSource != 0 && g_skyValid)  T = g_skyColor;
+        if (T)
+        {
+            const float lum = 0.299f * T[0] + 0.587f * T[1] + 0.114f * T[2];
+            return Smooth(cl.skyLumNight, cl.skyLumDay, lum);
+        }
+        float hour = 12.0f;
+        if (ClientHour(hour))
+            return 1.0f - NightWeight(hour);
+        return 0.0f;
+    }
+
+    int FindPresetForArea(const CloudSettings& cl, int areaId)
+    {
+        for (size_t p = 0; p < cl.presets.size(); ++p)
+            for (int id : cl.presets[p].areaIds)
+                if (id == areaId) return static_cast<int>(p);
+        return -1;
+    }
+
+    float StepToward(float cur, float target, float maxStep)
+    {
+        if (cur < target) return std::min(target, cur + maxStep);
+        if (cur > target) return std::max(target, cur - maxStep);
+        return target;
+    }
+
+    // --- shaped clouds ----------------------------------------------------------------------------
 
     struct Cloud
     {
-        float rel[3];     // the sheet's centre, camera-relative
-        float half;       // half its width, yards
-        int   cell;       // which silhouette (atlas cell)
-        float flip;       // +1 faces right, -1 left
-        float weight;     // how formed, 0..1
-        float bite;       // how much the layer's billows eat the edge
-        float dist;       // yards from the camera
+        float rel[3];
+        float half;
+        int   cell;
+        float flip;
+        float weight;
+        float bite;
+        float dist;
     };
 
     uint32_t MapSalt()
@@ -571,7 +916,6 @@ float4 main(I i) : COLOR
         return h;
     }
 
-    // The shapes round the camera now, the kShapesInLayer nearest.
     void FindShapes(const CloudSettings& cl, const float cam[3], double now, const float wind[2], float rain,
                     const D3DMATRIX& view, std::vector<Cloud>& out)
     {
@@ -581,7 +925,6 @@ float4 main(I i) : COLOR
         const float half = cl.shapeSize;
         if (animals > 0 && cl.testShape >= 0)
         {
-            // Formed, 3200 yards ahead of the camera, for screenshots and tuning.
             float fx = view.m[0][2], fy = view.m[1][2];
             const float len = sqrtf(fx * fx + fy * fy);
             if (len < 1e-3f) { fx = 1.0f; fy = 0.0f; } else { fx /= len; fy /= len; }
@@ -591,15 +934,6 @@ float4 main(I i) : COLOR
         }
         else if (animals > 0 && cl.shapesOn && cl.shapes > 0.0f && rain < 1.0f)
         {
-            // The patches ride the wind: their grid is fixed in the air, as the layer's billows are, and the camera's
-            // place in the air is its place less the wind times the clock. A patch holds its shape, or none, for good,
-            // and the wind brings new patches in from upwind: a shape comes in from the far edge of the sky, fading
-            // in over its last 2500 yards, crosses, and fades out at the other side (2026-10-11, the owner: "shapes
-            // should come in from back where the skybox starts"). Until then each patch rolled again every 6 minutes,
-            // and a shape formed and broke up in the middle of the sky; before that the grid was fixed to the ground.
-            // The patches are sized so that about kShapesInLayer of them lie within kShapeRange: Cloud Shapes 100
-            // fills the sky with as many as the shader draws. And at least 2.6 half-widths a side, so the spacing
-            // below keeps neighbours apart.
             const double cell = std::max(kShapeRange * sqrt(3.14159265 / kShapesInLayer), cl.shapeSize * 2.6);
             const double ax = cam[0] - static_cast<double>(wind[0]) * now, ay = cam[1] - static_cast<double>(wind[1]) * now;
             const int reach = std::min(8, static_cast<int>(ceil(kShapeRange / cell)) + 1);
@@ -615,16 +949,11 @@ float4 main(I i) : COLOR
                     c.cell = static_cast<int>(Mix(h ^ 2u) % static_cast<uint32_t>(animals));
                     c.flip = (Mix(h ^ 5u) & 1u) ? 1.0f : -1.0f;
                     c.half = half * (0.85f + 0.3f * U(Mix(h ^ 6u)));
-                    c.bite = 0.18f * cl.erode;   // the layer's billows (0.14 of the sheet's own until 2026-10-10)
-                    // At its rolled point in the air, which the wind carries past the camera. The point keeps the
-                    // shape's half-width (and a little) from the patch's edges, so two neighbours never overlap
-                    // (2026-10-11, the owner: shapes "super stacked"). A choice by the view, tried first, left one of
-                    // two overlapping shapes out by their distances, and as the wind moved them they traded places: a
-                    // shape "changing into different variations".
+                    c.bite = 0.18f * cl.erode;
                     const double m = std::min(0.45, c.half * 1.1 / cell);
                     c.rel[0] = static_cast<float>((ix + m + (1.0 - 2.0 * m) * U(Mix(h ^ 3u))) * cell - ax);
                     c.rel[1] = static_cast<float>((iy + m + (1.0 - 2.0 * m) * U(Mix(h ^ 4u))) * cell - ay);
-                    c.rel[2] = cl.layerHeight;   // in the layer (at the low clouds' base until 2026-10-10)
+                    c.rel[2] = cl.layerHeight;
                     const float flat = sqrtf(c.rel[0] * c.rel[0] + c.rel[1] * c.rel[1]);
                     c.weight = Smooth(kShapeRange, kShapeRange - 2500.0f, flat) * (1.0f - rain);
                     if (c.weight > 0.002f)
@@ -633,43 +962,338 @@ float4 main(I i) : COLOR
         }
         for (Cloud& c : out)
             c.dist = sqrtf(c.rel[0] * c.rel[0] + c.rel[1] * c.rel[1] + c.rel[2] * c.rel[2]);
-        // The kShapesInLayer nearest in the sky, by distance alone, so turning the camera changes nothing (2026-10-11,
-        // the owner: "max shapes in the sky, not in view"; a choice of the shapes in front first made them blink as
-        // the camera turned).
         std::sort(out.begin(), out.end(), [](const Cloud& a, const Cloud& b) { return a.dist < b.dist; });
-        // Only the last one taken fades, by how near the next one is: as they come to change places both are near
-        // 0. Fading every one within 1500 yards of the next (the first try) left most of them faint once the shapes
-        // were many and close together (the owner: shapes "very faded").
         if (out.size() > static_cast<size_t>(kShapesInLayer))
             out[kShapesInLayer - 1].weight *= Smooth(0.0f, 1500.0f, out[kShapesInLayer].dist - out[kShapesInLayer - 1].dist);
         if (out.size() > static_cast<size_t>(kShapesInLayer))
             out.resize(kShapesInLayer);
     }
 
-    // --- the pass ----------------------------------------------------------------------------------
+    // --- pass helpers -----------------------------------------------------------------------------
 
     struct ClipVertex { float x, y, z, u, v; };
 
     const D3DRENDERSTATETYPE kTouched[] = {
-        D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_ALPHATESTENABLE, D3DRS_ALPHABLENDENABLE,
+        D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_ZFUNC, D3DRS_ALPHATESTENABLE, D3DRS_ALPHABLENDENABLE,
         D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_FOGENABLE,
         D3DRS_STENCILENABLE, D3DRS_SCISSORTESTENABLE, D3DRS_COLORWRITEENABLE, D3DRS_SRGBWRITEENABLE,
         D3DRS_SEPARATEALPHABLENDENABLE, D3DRS_CLIPPING,
     };
     constexpr int kTouchedCount = sizeof(kTouched) / sizeof(kTouched[0]);
 
-    void Lerp3(const float a[3], const float b[3], float t, float out[3])
+    std::vector<Cloud> g_shapes;
+
+    void FillShapeConstants(const CloudSettings& cl, float* pc56, float* pc184, float rain)
     {
-        for (int i = 0; i < 3; ++i)
-            out[i] = a[i] + (b[i] - a[i]) * t;
+        for (size_t n = 0; n < g_shapes.size(); ++n)
+        {
+            const Cloud& c = g_shapes[n];
+            float* q = &pc56[n * 16];
+            const float f[3] = { c.rel[0] / c.dist, c.rel[1] / c.dist, c.rel[2] / c.dist };
+            float r[3] = { f[1], -f[0], 0.0f };
+            float rl = sqrtf(r[0] * r[0] + r[1] * r[1]);
+            if (rl < 1e-3f) { r[0] = 1.0f; r[1] = 0.0f; rl = 1.0f; }
+            r[0] /= rl; r[1] /= rl;
+            const float u[3] = { r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0] };
+            q[0] = f[0]; q[1] = f[1]; q[2] = f[2]; q[3] = c.dist / c.half;
+            q[4] = r[0] * c.flip; q[5] = r[1] * c.flip; q[6] = 0.0f; q[7] = c.weight;
+            q[8] = u[0]; q[9] = u[1]; q[10] = u[2]; q[11] = 0.0f;
+            q[12] = (c.cell % kCloudCellsSide) * 0.25f; q[13] = (c.cell / kCloudCellsSide) * 0.25f; q[14] = c.bite;
+            q[15] = -0.15f + cl.cutoutWidth * 0.3f;
+        }
+        for (size_t n = g_shapes.size(); n < static_cast<size_t>(kShapesInLayer); ++n)
+        {
+            memset(&pc56[n * 16], 0, 16 * sizeof(float));
+            pc56[n * 16 + 2] = 1.0f;
+        }
+        pc184[0] = 0.02f + cl.softness * 0.15f;
+        pc184[1] = cl.clearing;
+        pc184[2] = cl.opacity;
+        pc184[3] = rain;
     }
 
-    std::vector<Cloud>       g_shapes;      // in the layer
-    float                    g_overcast = 0.0f;   // the rain, as the clouds follow it
-    double                   g_overcastLast = 0.0;
+    void DrawQuad(IDirect3DDevice9* dev, UINT w, UINT h, float quadZ)
+    {
+        auto* d = dev->lpVtbl;
+        const float halfPx[4] = { -1.0f / static_cast<float>(w), 1.0f / static_cast<float>(h), quadZ, 0.0f };
+        d->SetVertexShaderConstantF(dev, 0, halfPx, 1);
+        const ClipVertex q[4] = {
+            { -1.0f,  1.0f, 0.0f, 0.0f, 0.0f },
+            {  1.0f,  1.0f, 0.0f, 1.0f, 0.0f },
+            { -1.0f, -1.0f, 0.0f, 0.0f, 1.0f },
+            {  1.0f, -1.0f, 0.0f, 1.0f, 1.0f },
+        };
+        d->SetFVF(dev, D3DFVF_XYZ | D3DFVF_TEX1);
+        d->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(ClipVertex));
+    }
+
+    bool DrawWowLayer(IDirect3DDevice9* dev, const CloudSettings& cl, const CloudLayerSettings& lc, float t,
+                      const D3DMATRIX& inv, const float sun[3], const float lit[3], const float sh[3],
+                      bool withShapes, UINT w, UINT h, float quadZ)
+    {
+        auto* d = dev->lpVtbl;
+        const float rainCovTarget = (lc.rainCoverage >= 0.0f) ? lc.rainCoverage : lc.coverage + (cl.rainCoverage - cl.layer1.coverage);
+        const float rainOpaTarget = (lc.rainOpacity >= 0.0f) ? lc.rainOpacity : lc.opacity + (cl.rainOpacity - cl.layer1.opacity);
+        const float covAdd = cl.zonePresets ? g_zoneCoverageAdd : 0.0f;
+        const float covBase = lc.coverage + (rainCovTarget - lc.coverage) * g_rainBlend + covAdd;
+        const float cov = std::clamp(covBase, 0.0f, 1.0f);
+        float opa = lc.opacity + (rainOpaTarget - lc.opacity) * g_rainBlend;
+
+        const bool useDayTrans = (cl.dayTransparency < 0) ? (cl.style == 1) : (cl.dayTransparency != 0);
+        if (useDayTrans)
+            opa *= 1.0f - cl.dayTransparencyAmount * g_dayness * (1.0f - g_rainBlend);
+
+        if (opa <= 0.001f && !cl.debug && !cl.testMode && (!withShapes || g_shapes.empty()))
+            return false;
+
+        const float thr = 0.74f + (cl.thrFloor - 0.74f) * powf(cov, 2.5f);
+
+        const int a = cl.upAxis, b = (a + 1) % 3, c = (a + 2) % 3;
+        float up[4] = {}, e1[4] = {}, e2[4] = {};
+        up[a] = cl.upSign; e1[b] = 1.0f; e2[c] = 1.0f;
+
+        float az, el;
+        if (cl.useDynamicSun)
+        {
+            az = atan2f(sun[1], sun[0]);
+            el = asinf(std::clamp(sun[2], -1.0f, 1.0f));
+        }
+        else
+        {
+            constexpr float deg = 0.01745329252f;
+            az = cl.sunAzimuth * deg;
+            el = cl.sunElevation * deg;
+        }
+        const float sunLen = 0.05f + 0.13f * (1.0f - sinf(std::max(el, 0.0f)));
+        const float noiseOffX = lc.noiseSeed * 12.9898f;
+        const float noiseOffY = lc.noiseSeed * 78.233f;
+
+        float pc[47 * 4] = {};
+        for (int r = 0; r < 4; ++r)
+            for (int col = 0; col < 4; ++col)
+                pc[r * 4 + col] = inv.m[r][col];
+        pc[16] = t;
+        pc[17] = lc.scale;
+        pc[18] = thr;
+        pc[19] = lc.softness < 0.01f ? 0.01f : lc.softness;
+        pc[20] = lc.windX;
+        pc[21] = lc.windY;
+        pc[22] = opa;
+        pc[23] = lc.horizonFade;
+        pc[24] = cosf(az) * sunLen;
+        pc[25] = sinf(az) * sunLen;
+        pc[26] = cl.testMode ? 1.0f : 0.0f;
+        pc[27] = lc.dome;
+        pc[28] = up[0]; pc[29] = up[1]; pc[30] = up[2]; pc[31] = 0.0f;
+        pc[32] = e1[0]; pc[33] = e1[1]; pc[34] = e1[2]; pc[35] = 0.0f;
+        pc[36] = e2[0]; pc[37] = e2[1]; pc[38] = e2[2]; pc[39] = 0.0f;
+        pc[40] = lit[0]; pc[41] = lit[1]; pc[42] = lit[2]; pc[43] = static_cast<float>(cl.debug);
+        pc[44] = sh[0];  pc[45] = sh[1];  pc[46] = sh[2];  pc[47] = 1.0f;
+        pc[48] = lc.evolve;
+        pc[49] = lc.detail;
+        pc[50] = lc.bandSoftness < 0.005f ? 0.005f : lc.bandSoftness;
+        pc[51] = 0.0f;
+        pc[52] = noiseOffX;
+        pc[53] = noiseOffY;
+
+        d->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+        d->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+        if (withShapes && !g_shapes.empty())
+        {
+            FillShapeConstants(cl, &pc[56], &pc[184], g_rainBlend);
+            d->SetPixelShader(dev, g_psWowShaped);
+            d->SetPixelShaderConstantF(dev, 0, pc, 47);
+        }
+        else
+        {
+            d->SetPixelShader(dev, g_psWow);
+            d->SetPixelShaderConstantF(dev, 0, pc, 14);
+        }
+        DrawQuad(dev, w, h, quadZ);
+        return true;
+    }
+
+    bool DrawAllLayers(IDirect3DDevice9* dev, bool atSky, UINT w, UINT h, const D3DMATRIX& view,
+                       const D3DMATRIX& inv, const float cam[3], bool logThis)
+    {
+        const CloudSettings& cl = g_cfg.clouds;
+        float sun[3] = { 0.5f, 0.3f, 0.81f };
+        SunDirection(sun);
+
+        const float rain = (cl.style == 1) ? g_rainBlend : g_overcast;
+        const float wr = cl.windDeg * 0.0174532925f;
+        const float wind[2] = { cosf(wr) * cl.windSpeed, sinf(wr) * cl.windSpeed };
+        const double now = UtcSeconds();
+        const double shapeClock = now + (cl.zonePresets ? g_style0Offset : 0.0);
+
+        if (g_atlas && (cl.style == 0 || (cl.shapesOn && cl.shapes > 0.0f) || cl.testShape >= 0))
+            FindShapes(cl, cam, shapeClock, wind, rain, view, g_shapes);
+        else
+            g_shapes.clear();
+
+        float classicLit[3] = {}, classicShade[3] = {}, fog[3] = {};
+        ComputeClassicColors(cl, sun, g_overcast, classicLit, classicShade, fog);
+
+        float wowLit[3] = {}, wowShade[3] = {};
+        ComputeWowColors(cl, sun, g_rainBlend, wowLit, wowShade);
+
+        const float covAdd = cl.zonePresets ? g_zoneCoverageAdd : 0.0f;
+        const float layerCover = std::clamp(cl.cover + covAdd, 0.0f, 1.0f) + (1.5f - std::clamp(cl.cover + covAdd, 0.0f, 1.0f)) * g_overcast;
+        const bool drawClassic = (layerCover > 0.0f && cl.opacity > 0.0f) || !g_shapes.empty() || cl.debug != 0 || cl.testMode;
+
+        if (logThis)
+        {
+            const int shapes = static_cast<int>(g_shapes.size());
+            Log("clouds: style=%d layers=1%s%s renderScale=%.2f shapes=%d/%d rain=%.2f (wow=%.2f) "
+                "zoneDarken=%.2f zoneSpeed=%.2f zoneCovAdd=%.2f",
+                cl.style, cl.layer2.enabled ? "+2" : "", cl.layer3.enabled ? "+3" : "", cl.renderScale,
+                shapes, CloudShapesCount(), g_overcast, g_rainBlend, g_zoneDarken, g_zoneSpeedMult, g_zoneCoverageAdd);
+            Log("clouds: sun (%.2f %.2f %.2f) classicLit (%.2f %.2f %.2f) wowLit (%.2f %.2f %.2f) wowShade (%.2f %.2f %.2f)",
+                sun[0], sun[1], sun[2], classicLit[0], classicLit[1], classicLit[2],
+                wowLit[0], wowLit[1], wowLit[2], wowShade[0], wowShade[1], wowShade[2]);
+            for (const Cloud& c : g_shapes)
+                Log("clouds:   shape %s at (%.0f %.0f %.0f) yards, %.0f wide, formed %.2f",
+                    CloudShapeName(c.cell), c.rel[0], c.rel[1], c.rel[2], c.half * 2.0f, c.weight);
+        }
+
+        // --- save state once across all layers ---
+        auto* d = dev->lpVtbl;
+        g_sb->lpVtbl->Capture(g_sb);
+        DWORD saved[kTouchedCount];
+        for (int i = 0; i < kTouchedCount; ++i)
+            d->GetRenderState(dev, kTouched[i], &saved[i]);
+        IDirect3DBaseTexture9*       oldTex[2] = {};
+        IDirect3DVertexShader9*      oldVS     = nullptr;
+        IDirect3DPixelShader9*       oldPS     = nullptr;
+        IDirect3DVertexDeclaration9* oldDecl   = nullptr;
+        DWORD                        oldFVF    = 0;
+        d->GetTexture(dev, 0, &oldTex[0]);
+        d->GetTexture(dev, 1, &oldTex[1]);
+        d->GetVertexShader(dev, &oldVS);
+        d->GetPixelShader(dev, &oldPS);
+        d->GetVertexDeclaration(dev, &oldDecl);
+        d->GetFVF(dev, &oldFVF);
+
+        d->SetRenderState(dev, D3DRS_ZENABLE,           atSky ? D3DZB_FALSE : D3DZB_TRUE);
+        d->SetRenderState(dev, D3DRS_ZWRITEENABLE,      FALSE);
+        d->SetRenderState(dev, D3DRS_ZFUNC,             D3DCMP_LESSEQUAL);
+        d->SetRenderState(dev, D3DRS_ALPHATESTENABLE,   FALSE);
+        d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE,  TRUE);
+        d->SetRenderState(dev, D3DRS_BLENDOP,           D3DBLENDOP_ADD);
+        d->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+        d->SetRenderState(dev, D3DRS_CULLMODE,          D3DCULL_NONE);
+        d->SetRenderState(dev, D3DRS_FOGENABLE,         FALSE);
+        d->SetRenderState(dev, D3DRS_STENCILENABLE,     FALSE);
+        d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
+        d->SetRenderState(dev, D3DRS_CLIPPING,          TRUE);
+        d->SetRenderState(dev, D3DRS_COLORWRITEENABLE,
+                          cl.writeAlpha ? 0xF : (D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE));
+        d->SetRenderState(dev, D3DRS_SRGBWRITEENABLE,   FALSE);
+        for (DWORD s = 0; s < 2; ++s)
+        {
+            const DWORD address = s == 0 ? D3DTADDRESS_WRAP : D3DTADDRESS_CLAMP;
+            d->SetSamplerState(dev, s, D3DSAMP_ADDRESSU,  address);
+            d->SetSamplerState(dev, s, D3DSAMP_ADDRESSV,  address);
+            d->SetSamplerState(dev, s, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+            d->SetSamplerState(dev, s, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+            d->SetSamplerState(dev, s, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+            d->SetSamplerState(dev, s, D3DSAMP_MAXMIPLEVEL, 0);
+            d->SetSamplerState(dev, s, D3DSAMP_MIPMAPLODBIAS, 0);
+            d->SetSamplerState(dev, s, D3DSAMP_SRGBTEXTURE, 0);
+        }
+        d->SetTexture(dev, 0, reinterpret_cast<IDirect3DBaseTexture9*>(g_noise));
+        d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(g_atlas ? g_atlas : g_noise));
+        d->SetVertexShader(dev, g_vs);
+
+        const float quadZ = atSky ? 0.0f : cl.quadDepth;
+        bool any = false;
+
+        if (cl.style == 0)
+        {
+            if (drawClassic && g_noise)
+            {
+                const float big = cl.scale * (1.0f + cl.layerSoftness);
+                const float size[4] = { big, big * 0.43f, big * 0.19f, cl.scale * 3.7f };
+                const float base[4] = { 1.0f, 1.25f, 1.6f, 0.7f };
+                float layers[16];
+                for (int l = 0; l < 4; ++l)
+                {
+                    const float speed = 1.0f + (base[l] - 1.0f) * cl.reshape;
+                    layers[l * 4 + 0] = static_cast<float>(Frac((cam[0] - wind[0] * speed * shapeClock) / size[l]));
+                    layers[l * 4 + 1] = static_cast<float>(Frac((cam[1] - wind[1] * speed * shapeClock) / size[l]));
+                    layers[l * 4 + 2] = 1.0f / size[l];
+                    layers[l * 4 + 3] = 0.0f;
+                }
+                float opa = cl.opacity + (0.95f - cl.opacity) * g_overcast;
+                if (cl.dayTransparency > 0)
+                    opa *= 1.0f - cl.dayTransparencyAmount * g_dayness * (1.0f - g_overcast);
+
+                float pc[48 * 4] = {};
+                for (int r = 0; r < 4; ++r)
+                    for (int col = 0; col < 4; ++col)
+                        pc[r * 4 + col] = inv.m[r][col];
+                pc[16] = sun[0]; pc[17] = sun[1]; pc[18] = sun[2]; pc[19] = layerCover;
+                pc[20] = classicLit[0]; pc[21] = classicLit[1]; pc[22] = classicLit[2]; pc[23] = opa;
+                pc[24] = classicShade[0]; pc[25] = classicShade[1]; pc[26] = classicShade[2]; pc[27] = cl.shadeSky;
+                pc[28] = cl.layerHeight; pc[29] = 0.02f + cl.softness * 0.25f; pc[30] = 1.0f + cl.layerSoftness * 15.0f;
+                pc[31] = static_cast<float>(cl.debug);
+                memcpy(&pc[32], layers, sizeof(layers));
+                pc[48] = fog[0]; pc[49] = fog[1]; pc[50] = fog[2]; pc[51] = 1.0f / cl.haze;
+                pc[52] = cl.horizon; pc[53] = cl.layerSoftness; pc[54] = cl.puffiness; pc[55] = cl.dome;
+                FillShapeConstants(cl, &pc[56], &pc[184], g_overcast);
+                pc[188] = cl.celShading ? 1.0f : 0.0f;
+                pc[189] = cl.bandSoftness < 0.005f ? 0.005f : cl.bandSoftness;
+
+                d->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_ONE);
+                d->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+                d->SetPixelShader(dev, g_ps);
+                d->SetPixelShaderConstantF(dev, 0, pc, 48);
+                DrawQuad(dev, w, h, quadZ);
+                any = true;
+            }
+            const float t2 = static_cast<float>(fmod(g_animTimeRaw * cl.layer2.timeScale, 36000.0));
+            const float t3 = static_cast<float>(fmod(g_animTimeRaw * cl.layer3.timeScale, 36000.0));
+            if (cl.layer2.enabled && DrawWowLayer(dev, cl, cl.layer2, t2, inv, sun, wowLit, wowShade, false, w, h, quadZ))
+                any = true;
+            if (cl.layer3.enabled && DrawWowLayer(dev, cl, cl.layer3, t3, inv, sun, wowLit, wowShade, false, w, h, quadZ))
+                any = true;
+        }
+        else
+        {
+            const float t1 = static_cast<float>(fmod(g_animTime, 36000.0));
+            const float t2 = static_cast<float>(fmod(g_animTimeRaw * cl.layer2.timeScale, 36000.0));
+            const float t3 = static_cast<float>(fmod(g_animTimeRaw * cl.layer3.timeScale, 36000.0));
+            CloudLayerSettings l1 = cl.layer1;
+            l1.noiseSeed = 0.0f;
+            if (DrawWowLayer(dev, cl, l1, t1, inv, sun, wowLit, wowShade, true, w, h, quadZ))
+                any = true;
+            if (cl.layer2.enabled && DrawWowLayer(dev, cl, cl.layer2, t2, inv, sun, wowLit, wowShade, false, w, h, quadZ))
+                any = true;
+            if (cl.layer3.enabled && DrawWowLayer(dev, cl, cl.layer3, t3, inv, sun, wowLit, wowShade, false, w, h, quadZ))
+                any = true;
+        }
+
+        // --- restore ---
+        for (int i = 0; i < kTouchedCount; ++i)
+            d->SetRenderState(dev, kTouched[i], saved[i]);
+        d->SetTexture(dev, 0, oldTex[0]);
+        d->SetTexture(dev, 1, oldTex[1]);
+        d->SetVertexShader(dev, oldVS);
+        d->SetPixelShader(dev, oldPS);
+        d->SetFVF(dev, oldFVF);
+        if (oldDecl)
+            d->SetVertexDeclaration(dev, oldDecl);
+        g_sb->lpVtbl->Apply(g_sb);
+        SafeRelease(oldTex[0]);
+        SafeRelease(oldTex[1]);
+        SafeRelease(oldVS);
+        SafeRelease(oldPS);
+        SafeRelease(oldDecl);
+        return any;
+    }
 }
 
-bool CloudsDraw(IDirect3DDevice9* dev)
+bool CloudsDraw(IDirect3DDevice9* dev, bool atSky)
 {
     const CloudSettings& cl = g_cfg.clouds;
     const bool logThis = g_probe;
@@ -683,16 +1307,16 @@ bool CloudsDraw(IDirect3DDevice9* dev)
         return false;
     }
     CloudShapesStart();
-    if (!g_sb && FAILED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &g_sb)))
+    auto* d = dev->lpVtbl;
+    if (!g_sb && FAILED(d->CreateStateBlock(dev, D3DSBT_ALL, &g_sb)))
         g_sb = nullptr;
     if (!g_sb || !MakeShaders(dev))
     {
-        // A missing effect, never a black sky.
         g_failed = true;
         Log("clouds: resources unavailable: no clouds until the next device reset");
         return false;
     }
-    if (!g_noise && !MakeNoise(dev))
+    if (cl.style == 0 && !g_noise && !MakeNoise(dev))
     {
         if (logThis)
             Log("clouds: skipped: the noise is still being made");
@@ -702,237 +1326,138 @@ bool CloudsDraw(IDirect3DDevice9* dev)
         SafeRelease(g_atlas);
 
     IDirect3DSurface9* rt = nullptr;
-    dev->lpVtbl->GetRenderTarget(dev, 0, &rt);
+    d->GetRenderTarget(dev, 0, &rt);
     if (!rt)
         return false;
     D3DSURFACE_DESC rd = {};
     rt->lpVtbl->GetDesc(rt, &rd);
-    rt->lpVtbl->Release(rt);
+
+    if (!atSky)
+    {
+        IDirect3DSurface9* zs = nullptr;
+        const bool haveZ = SUCCEEDED(d->GetDepthStencilSurface(dev, &zs)) && zs != nullptr;
+        if (zs) zs->lpVtbl->Release(zs);
+        if (!haveZ)
+        {
+            rt->lpVtbl->Release(rt);
+            return false;
+        }
+    }
+
+    if (NeedScreenSample(cl) && (!atSky || cl.colorSource == 1))
+        SampleSky(dev, rt, rd, view);
 
     D3DMATRIX vp, inv;
     Mul(view, proj, vp);
     if (!Invert(vp, inv))
+    {
+        rt->lpVtbl->Release(rt);
         return false;
-
-    // The sun, the hour and the rain.
-    float sun[3] = { 0.5f, 0.3f, 0.81f };
-    SunDirection(sun);
-    float hour = 12.0f;
-    const float night = ClientHour(hour) ? NightWeight(hour) : Smooth(0.05f, -0.15f, sun[2]);
-    // The overcast: the rain, followed over about 12 s, so the sky closes as a shower comes on and does not jump
-    // with how much rain is in view. Light rain covers it too. The server's weather from its packet (weather.cpp,
-    // 2026-10-12), so the clouds gather as the weather turns, before the drops show, and clear as it ends: rain and
-    // snow, by their grade. Before a packet (the patch not in, or a hot reload), the rain drawn (water.cpp, eased
-    // over 0.8 s), as until 2026-10-12.
-    {
-        const double t = Now();
-        int wtype = 0;
-        float wgrade = 0.0f;
-        const float amount = WeatherServer(wtype, wgrade) ? (wtype == 1 || wtype == 2 ? wgrade : 0.0f)
-                                                           : WaterRainAmount();
-        const float target = std::min(1.0f, std::clamp(amount, 0.0f, 1.0f) * 2.0f);
-        const float ease = g_overcastLast > 0.0 ? static_cast<float>(1.0 - exp(-(t - g_overcastLast) / cl.transitionTime)) : 1.0f;
-        g_overcast += (target - g_overcast) * std::min(1.0f, ease);
-        g_overcastLast = t;
-    }
-    const float rain = g_overcast;
-    const float warm = (1.0f - night) * Smooth(0.35f, 0.03f, sun[2]);
-
-    // The colours.
-    const float dayLit[3]    = { 1.00f, 0.985f, 0.95f };
-    const float sunsetLit[3] = { 1.00f, 0.70f, 0.48f };
-    const float nightLit[3]  = { 0.30f, 0.34f, 0.45f };
-    float lit[3], tmp[3];
-    Lerp3(dayLit, sunsetLit, warm, tmp);
-    Lerp3(tmp, nightLit, night, lit);
-    const float dim = cl.brightness * (1.0f - 0.5f * rain);   // 0.35 until 2026-10-12 (the owner: darker)
-    for (float& v : lit) v *= dim;
-    DWORD fogCol = 0;
-    float fog[3] = { lit[0] * 0.75f, lit[1] * 0.78f, lit[2] * 0.85f };
-    if (WorldFogColor(fogCol))
-    {
-        fog[0] = ((fogCol >> 16) & 0xFF) / 255.0f;
-        fog[1] = ((fogCol >> 8) & 0xFF) / 255.0f;
-        fog[2] = (fogCol & 0xFF) / 255.0f;
-    }
-    float shade[3];
-    const float cool[3] = { 0.92f, 0.95f, 1.05f }, pink[3] = { 0.10f, 0.02f, 0.06f };
-    for (int i = 0; i < 3; ++i)
-        shade[i] = (lit[i] * 0.52f * cool[i]) * 0.65f + fog[i] * 0.85f * 0.35f + pink[i] * warm;
-
-    // The layer's place: the camera and the wind, from the real clock. A billow fixed in the air that drifts
-    // with the wind is at the same texel while (its place - the camera) / size + offset holds, so the offset takes
-    // the camera and gives back the wind. It was added once, and the layer drifted against the clouds (the owner).
-    const double now = UtcSeconds();
-    const float wr = cl.windDeg * 0.0174532925f;
-    const float wind[2] = { cosf(wr) * cl.windSpeed, sinf(wr) * cl.windSpeed };
-    // Soft, the billows are up to twice as big (layerSoftness, 2026-10-10: big masses).
-    const float  big = cl.scale * (1.0f + cl.layerSoftness);
-    const float  size[4]  = { big, big * 0.43f, big * 0.19f, cl.scale * 3.7f };
-    // Each pattern's speed against the wind: apart, they slide over each other and the clouds change shape and thin
-    // as they drift. Cloud Reshaping (2026-10-11, the owner: the clouds "reshape and fade" too much as they move)
-    // sets how far apart: 0 moves all four together, 1 is 1, 1.25, 1.6 and 0.7 as until then.
-    const float  base[4]  = { 1.0f, 1.25f, 1.6f, 0.7f };
-    float speed[4];
-    for (int l = 0; l < 4; ++l)
-        speed[l] = 1.0f + (base[l] - 1.0f) * cl.reshape;
-    float layers[16];
-    for (int l = 0; l < 4; ++l)
-    {
-        layers[l * 4 + 0] = static_cast<float>(Frac((cam[0] - wind[0] * speed[l] * now) / size[l]));
-        layers[l * 4 + 1] = static_cast<float>(Frac((cam[1] - wind[1] * speed[l] * now) / size[l]));
-        layers[l * 4 + 2] = 1.0f / size[l];
-        layers[l * 4 + 3] = 0.0f;
-    }
-    // In rain the cover passes full (2026-10-12): the clouds swell into each other (the shader's cover).
-    const float layerCover = cl.cover + (1.5f - cl.cover) * rain;
-
-    if (g_atlas)
-        FindShapes(cl, cam, now, wind, rain, view, g_shapes);
-    else
-        g_shapes.clear();
-    const bool drawLayer = (layerCover > 0.0f && cl.opacity > 0.0f) || !g_shapes.empty();
-
-    // --- constants ---------------------------------------------------------------------------------
-    float pc[47 * 4] = {};
-    for (int r = 0; r < 4; ++r)
-        for (int c = 0; c < 4; ++c)
-            pc[r * 4 + c] = inv.m[r][c];
-    pc[16] = sun[0]; pc[17] = sun[1]; pc[18] = sun[2]; pc[19] = layerCover;
-    pc[20] = lit[0]; pc[21] = lit[1]; pc[22] = lit[2]; pc[23] = cl.opacity + (0.95f - cl.opacity) * rain;
-    pc[24] = shade[0]; pc[25] = shade[1]; pc[26] = shade[2]; pc[27] = cl.shadeSky;
-    pc[28] = cl.layerHeight; pc[29] = 0.02f + cl.softness * 0.25f; pc[30] = 1.0f + cl.layerSoftness * 15.0f;
-    pc[31] = static_cast<float>(cl.debug);
-    memcpy(&pc[32], layers, sizeof(layers));
-    pc[48] = fog[0]; pc[49] = fog[1]; pc[50] = fog[2]; pc[51] = 1.0f / cl.haze;
-    pc[52] = cl.horizon; pc[53] = cl.layerSoftness; pc[54] = cl.puffiness;
-    // The shapes in the layer: each a sheet facing the camera, upright; the viewer's right is f x up (straight
-    // overhead, any level line will do).
-    for (size_t n = 0; n < g_shapes.size(); ++n)
-    {
-        const Cloud& c = g_shapes[n];
-        float* q = &pc[56 + n * 16];
-        const float f[3] = { c.rel[0] / c.dist, c.rel[1] / c.dist, c.rel[2] / c.dist };
-        float r[3] = { f[1], -f[0], 0.0f };
-        float rl = sqrtf(r[0] * r[0] + r[1] * r[1]);
-        if (rl < 1e-3f) { r[0] = 1.0f; r[1] = 0.0f; rl = 1.0f; }
-        r[0] /= rl; r[1] /= rl;
-        const float u[3] = { r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0] };
-        q[0] = f[0]; q[1] = f[1]; q[2] = f[2]; q[3] = c.dist / c.half;
-        q[4] = r[0] * c.flip; q[5] = r[1] * c.flip; q[6] = 0.0f; q[7] = c.weight;
-        q[8] = u[0]; q[9] = u[1]; q[10] = u[2]; q[11] = 0.0f;
-        q[12] = (c.cell % kCloudCellsSide) * 0.25f; q[13] = (c.cell / kCloudCellsSide) * 0.25f; q[14] = c.bite;
-        q[15] = -0.15f + cl.cutoutWidth * 0.3f;   // sheet units the cutout is grown by: -0.15 shrunk to +0.15 grown
-    }
-    for (size_t n = g_shapes.size(); n < static_cast<size_t>(kShapesInLayer); ++n)
-        pc[56 + n * 16 + 2] = 1.0f;   // unused: formed 0, and a way that is not 0
-    // A shape's edge, in half-widths of its sheet: Cloud Softness alone sets it (2026-10-11, the owner: the shapes'
-    // edges "fade too wide"; until then Cloud Layer Softness added 0.2 of it, and at 60 the edge was a fifth of the
-    // shape, more so once the shapes grew).
-    pc[184] = 0.02f + cl.softness * 0.15f;
-    pc[185] = cl.clearing;
-    pc[186] = cl.opacity;
-    pc[187] = rain;
-
-    if (logThis)
-    {
-        const int shapes = static_cast<int>(g_shapes.size());
-        Log("clouds: %d shapes of %d in the sky; cover %.2f; rain %.2f, night %.2f, "
-            "warm %.2f, sun (%.2f %.2f %.2f), lit (%.2f %.2f %.2f), shade (%.2f %.2f %.2f), fog (%.2f %.2f %.2f), utc %.0f",
-            shapes, CloudShapesCount(), layerCover, rain, night, warm,
-            sun[0], sun[1], sun[2], lit[0], lit[1], lit[2], shade[0], shade[1], shade[2], fog[0], fog[1], fog[2], now);
-        for (const Cloud& c : g_shapes)
-            Log("clouds:   shape %s at (%.0f %.0f %.0f) yards from the camera, %.0f wide, formed %.2f",
-                    CloudShapeName(c.cell), c.rel[0], c.rel[1], c.rel[2], c.half * 2.0f, c.weight);
     }
 
-    // --- save --------------------------------------------------------------------------------------
-    auto* d = dev->lpVtbl;
-    g_sb->lpVtbl->Capture(g_sb);
-    DWORD saved[kTouchedCount];
-    for (int i = 0; i < kTouchedCount; ++i)
-        d->GetRenderState(dev, kTouched[i], &saved[i]);
-    IDirect3DBaseTexture9*       oldTex[2] = {};
-    IDirect3DVertexShader9*      oldVS   = nullptr;
-    IDirect3DPixelShader9*       oldPS   = nullptr;
-    IDirect3DVertexDeclaration9* oldDecl = nullptr;
-    DWORD                        oldFVF  = 0;
-    d->GetTexture(dev, 0, &oldTex[0]);
-    d->GetTexture(dev, 1, &oldTex[1]);
-    d->GetVertexShader(dev, &oldVS);
-    d->GetPixelShader(dev, &oldPS);
-    d->GetVertexDeclaration(dev, &oldDecl);
-    d->GetFVF(dev, &oldFVF);
-
-    // --- the pass ----------------------------------------------------------------------------------
-    d->SetRenderState(dev, D3DRS_ZENABLE,           D3DZB_FALSE);
-    d->SetRenderState(dev, D3DRS_ZWRITEENABLE,      FALSE);
-    d->SetRenderState(dev, D3DRS_ALPHATESTENABLE,   FALSE);
-    d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE,  TRUE);
-    d->SetRenderState(dev, D3DRS_SRCBLEND,          D3DBLEND_ONE);
-    d->SetRenderState(dev, D3DRS_DESTBLEND,         D3DBLEND_INVSRCALPHA);
-    d->SetRenderState(dev, D3DRS_BLENDOP,           D3DBLENDOP_ADD);
-    d->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
-    d->SetRenderState(dev, D3DRS_CULLMODE,          D3DCULL_NONE);
-    d->SetRenderState(dev, D3DRS_FOGENABLE,         FALSE);
-    d->SetRenderState(dev, D3DRS_STENCILENABLE,     FALSE);
-    d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
-    d->SetRenderState(dev, D3DRS_CLIPPING,          TRUE);
-    d->SetRenderState(dev, D3DRS_COLORWRITEENABLE,  D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN |
-                                                    D3DCOLORWRITEENABLE_BLUE);
-    d->SetRenderState(dev, D3DRS_SRGBWRITEENABLE,   FALSE);
-    for (DWORD s = 0; s < 2; ++s)
+    bool drew = false;
+    if (atSky && cl.renderScale < 0.999f && cl.renderScale > 0.0f && rd.MultiSampleType == D3DMULTISAMPLE_NONE)
     {
-        const DWORD address = s == 0 ? D3DTADDRESS_WRAP : D3DTADDRESS_CLAMP;
-        d->SetSamplerState(dev, s, D3DSAMP_ADDRESSU,  address);
-        d->SetSamplerState(dev, s, D3DSAMP_ADDRESSV,  address);
-        d->SetSamplerState(dev, s, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-        d->SetSamplerState(dev, s, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-        d->SetSamplerState(dev, s, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
-        d->SetSamplerState(dev, s, D3DSAMP_MAXMIPLEVEL, 0);
-        d->SetSamplerState(dev, s, D3DSAMP_MIPMAPLODBIAS, 0);
-        d->SetSamplerState(dev, s, D3DSAMP_SRGBTEXTURE, 0);
-    }
-    d->SetTexture(dev, 0, reinterpret_cast<IDirect3DBaseTexture9*>(g_noise));
-    d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(g_atlas ? g_atlas : g_noise));
-
-    // The layer, full screen.
-    if (drawLayer || cl.debug)
-    {
-        d->SetVertexShader(dev, g_vs);
-        d->SetPixelShader(dev, g_ps);
-        d->SetPixelShaderConstantF(dev, 0, pc, 47);
-        const float halfPx[4] = { -1.0f / rd.Width, 1.0f / rd.Height, 0.0f, 0.0f };
-        d->SetVertexShaderConstantF(dev, 0, halfPx, 1);
-        const ClipVertex q[4] = {
-            { -1.0f,  1.0f, 0.0f, 0.0f, 0.0f },
-            {  1.0f,  1.0f, 0.0f, 1.0f, 0.0f },
-            { -1.0f, -1.0f, 0.0f, 0.0f, 1.0f },
-            {  1.0f, -1.0f, 0.0f, 1.0f, 1.0f },
-        };
-        d->SetFVF(dev, D3DFVF_XYZ | D3DFVF_TEX1);
-        d->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(ClipVertex));
+        UINT w = static_cast<UINT>(rd.Width * cl.renderScale);
+        UINT h = static_cast<UINT>(rd.Height * cl.renderScale);
+        if (w < 1) w = 1;
+        if (h < 1) h = 1;
+        if (EnsureCloudRT(dev, w, h, rd.Format) &&
+            SUCCEEDED(d->StretchRect(dev, rt, nullptr, g_cloudRT, nullptr, D3DTEXF_LINEAR)))
+        {
+            D3DVIEWPORT9 oldVp = {};
+            const bool haveVp = SUCCEEDED(d->GetViewport(dev, &oldVp));
+            if (SUCCEEDED(d->SetRenderTarget(dev, 0, g_cloudRT)))
+            {
+                drew = DrawAllLayers(dev, true, w, h, view, inv, cam, logThis);
+                d->SetRenderTarget(dev, 0, rt);
+                if (haveVp)
+                    d->SetViewport(dev, &oldVp);
+                if (drew)
+                    d->StretchRect(dev, g_cloudRT, nullptr, rt, nullptr, D3DTEXF_LINEAR);
+                rt->lpVtbl->Release(rt);
+                return drew;
+            }
+        }
     }
 
-    // --- restore -----------------------------------------------------------------------------------
-    // Through the vtable first, so every hook's mirror sees the client's values again; then the state block
-    // puts the device back exactly.
-    for (int i = 0; i < kTouchedCount; ++i)
-        d->SetRenderState(dev, kTouched[i], saved[i]);
-    d->SetTexture(dev, 0, oldTex[0]);
-    d->SetTexture(dev, 1, oldTex[1]);
-    d->SetVertexShader(dev, oldVS);
-    d->SetPixelShader(dev, oldPS);
-    d->SetFVF(dev, oldFVF);
-    if (oldDecl)
-        d->SetVertexDeclaration(dev, oldDecl);   // after SetFVF, which would otherwise replace it
-    g_sb->lpVtbl->Apply(g_sb);
-    SafeRelease(oldTex[0]);
-    SafeRelease(oldTex[1]);
-    SafeRelease(oldVS);
-    SafeRelease(oldPS);
-    SafeRelease(oldDecl);
-    return true;
+    drew = DrawAllLayers(dev, atSky, rd.Width, rd.Height, view, inv, cam, logThis);
+    rt->lpVtbl->Release(rt);
+    return drew;
+}
+
+void CloudsFrameEnd()
+{
+    ++g_frame;
+    const CloudSettings& cl = g_cfg.clouds;
+    const double now = Now();
+    float dt = (g_lastFrameAt < 0.0) ? (1.0f / 60.0f) : static_cast<float>(now - g_lastFrameAt);
+    g_lastFrameAt = now;
+    if (dt < 0.0f || dt > 0.25f)
+        dt = 1.0f / 60.0f;
+
+    if (!g_zoneTintInit)
+    {
+        g_zoneTintMix = cl.tintMix;
+        g_zoneTintInit = true;
+    }
+
+    // Update sky-color weather baseline + CMapWeather slots/pulse/packet state.
+    const bool haveSkyLum = g_skyVValid;
+    const float skyLum = haveSkyLum ? (g_skyVColor[0] + g_skyVColor[1] + g_skyVColor[2]) / 3.0f : 0.0f;
+    WeatherUpdate(now, haveSkyLum, skyLum);
+
+    g_dayness = ComputeDayness(cl);
+
+    float wgrade = 0.0f;
+    const char* wxSrc = nullptr;
+    const int wtype = WeatherEffective(wgrade, wxSrc);
+
+    // Classic style 0 target (falls back to WaterRainAmount when neither packet nor client slot reports active weather)
+    float classicAmount = (wtype >= 1 && wtype <= 3) ? wgrade : WaterRainAmount();
+    const float classicTarget = std::min(1.0f, std::clamp(classicAmount, 0.0f, 1.0f) * 2.0f);
+    const float ease = g_overcastLast > 0.0
+        ? static_cast<float>(1.0 - exp(-(now - g_overcastLast) * g_zoneWeatherBlendSpeedMult / cl.transitionTime))
+        : 1.0f;
+    g_overcast += (classicTarget - g_overcast) * std::min(1.0f, ease);
+    g_overcastLast = now;
+
+    // WoW-Clouds style 1 linear weather blend
+    const float wowTarget = (wtype >= 1 && wtype <= 3 && wgrade >= cl.wxIntensityMin) ? 1.0f : 0.0f;
+    const float wxStep = cl.rainBlendSpeed * (cl.zonePresets ? g_zoneWeatherBlendSpeedMult : 1.0f) * dt;
+    g_rainBlend = StepToward(g_rainBlend, wowTarget, wxStep);
+
+    // Zone presets by AreaId
+    const int areaId = ClientAreaId();
+    if (cl.areaLog && (g_frame % 60) == 0)
+        Log("clouds: [AREAID] frame=%lu areaId=%d", static_cast<unsigned long>(g_frame), areaId);
+
+    const int idx = (cl.zonePresets && areaId >= 0) ? FindPresetForArea(cl, areaId) : -1;
+    g_lastAreaId = areaId;
+    g_lastPresetIdx = idx;
+
+    const float targetDarken   = (idx >= 0) ? cl.presets[idx].darken                : 1.0f;
+    const float targetSpeed    = (idx >= 0) ? cl.presets[idx].speedMult             : 1.0f;
+    const float targetCovAdd   = (idx >= 0) ? cl.presets[idx].coverageAdd           : 0.0f;
+    const float targetTintMix  = (idx >= 0) ? cl.presets[idx].tintMix               : cl.tintMix;
+    const float targetWxMult   = (idx >= 0) ? cl.presets[idx].weatherBlendSpeedMult : 1.0f;
+
+    g_zoneDarken                = StepToward(g_zoneDarken,              targetDarken,  cl.zoneDarkenBlendSpeed * dt);
+    g_zoneSpeedMult             = StepToward(g_zoneSpeedMult,           targetSpeed,   cl.zoneSpeedBlendSpeed * dt);
+    g_zoneCoverageAdd           = StepToward(g_zoneCoverageAdd,         targetCovAdd,  cl.zoneCoverageBlendSpeed * dt);
+    g_zoneTintMix               = StepToward(g_zoneTintMix,             targetTintMix, cl.zoneTintMixBlendSpeed * dt);
+    g_zoneWeatherBlendSpeedMult = StepToward(g_zoneWeatherBlendSpeedMult, targetWxMult, cl.zoneWeatherBlendSpeedMultBlendSpeed * dt);
+
+    g_animTime    += static_cast<double>(dt) * cl.layer1.timeScale * (cl.zonePresets ? g_zoneSpeedMult : 1.0f);
+    g_animTimeRaw += static_cast<double>(dt) * (cl.zonePresets ? g_zoneSpeedMult : 1.0f);
+    g_style0Offset += static_cast<double>(dt) * (static_cast<double>(g_zoneSpeedMult) - 1.0);
+
+    if (cl.presetLog && (g_frame % 60) == 0)
+    {
+        const char* name = (idx >= 0) ? cl.presets[idx].name.c_str() : "(none)";
+        Log("clouds: [ZONEPRESET] areaId=%d preset=\"%s\" darken=%.3f speedMult=%.3f covAdd=%.3f tintMix=%.3f wxMult=%.3f",
+            areaId, name, g_zoneDarken, g_zoneSpeedMult, g_zoneCoverageAdd, g_zoneTintMix, g_zoneWeatherBlendSpeedMult);
+    }
 }
 
 void CloudsReset()
@@ -940,19 +1465,77 @@ void CloudsReset()
     SafeRelease(g_sb);
     SafeRelease(g_vs);
     SafeRelease(g_ps);
+    SafeRelease(g_psWow);
+    SafeRelease(g_psWowShaped);
     SafeRelease(g_noise);
     SafeRelease(g_atlas);
-    g_failed = false;
+    ReleaseCloudRT();
+    ReleaseSampleBuffers();
+    g_failed       = false;
+    g_sampleFailed = false;
+    g_skyValid     = false;
 }
 
 void CloudsProbe()
 {
     g_probe = true;
+    const CloudSettings& cl = g_cfg.clouds;
+    const char* presetName = (g_lastPresetIdx >= 0 && g_lastPresetIdx < static_cast<int>(cl.presets.size()))
+        ? cl.presets[g_lastPresetIdx].name.c_str()
+        : "(none)";
+    Log("clouds: areaId=%d preset=\"%s\" (%zu loaded) skyGrad=(%.3f %.3f %.3f valid=%d) dayness=%.2f",
+        g_lastAreaId, presetName, cl.presets.size(),
+        g_skyVColor[0], g_skyVColor[1], g_skyVColor[2], g_skyVValid ? 1 : 0, g_dayness);
+}
+
+bool CloudsWantSkyGradientSample()
+{
+    const CloudSettings& cl = g_cfg.clouds;
+    return !g_skyVValid || (g_frame != g_lastSkyVFrame && (g_frame % static_cast<DWORD>(cl.skySampleEvery)) == 0);
+}
+
+void CloudsNoteSkyGradient(const float rgb[3])
+{
+    for (int i = 0; i < 3; ++i)
+        g_skyVColor[i] = g_skyVValid ? g_skyVColor[i] + (rgb[i] - g_skyVColor[i]) * 0.3f : rgb[i];
+    g_skyVValid = true;
+    g_lastSkyVFrame = g_frame;
+}
+
+bool CloudsWantCloudColorSample(int& colorSource)
+{
+    const CloudSettings& cl = g_cfg.clouds;
+    colorSource = cl.colorSource;
+    if (colorSource < 2 || colorSource > 4)
+        return false;
+    if (colorSource == 2)
+        return !g_cloudColorValid || (g_frame != g_lastCloudCFrame && (g_frame % static_cast<DWORD>(cl.skySampleEvery)) == 0);
+    return true;
+}
+
+void CloudsNoteCloudColor(const float rgb[3])
+{
+    const CloudSettings& cl = g_cfg.clouds;
+    if (cl.colorSource == 2)
+    {
+        for (int i = 0; i < 3; ++i)
+            g_cloudColor[i] = g_cloudColorValid ? g_cloudColor[i] + (rgb[i] - g_cloudColor[i]) * 0.3f : rgb[i];
+    }
+    else
+    {
+        for (int i = 0; i < 3; ++i)
+            g_cloudColor[i] = rgb[i];
+    }
+    g_cloudColorValid = true;
+    g_lastCloudCFrame = g_frame;
 }
 
 // The shaders this pass compiles, as it compiles them, for the cache's worker (shadercache.cpp).
 void CloudsShaderList()
 {
+    static const char* const kShapedDefs[] = { "WITH_SHAPES", "1", nullptr, nullptr };
     ShaderPrecompile("clouds_vs", kVsHlsl, "vs_3_0");
     ShaderPrecompile("clouds_ps", kPsHlsl, "ps_3_0");
+    ShaderPrecompile("clouds_wow_ps", kWowPsHlsl, "ps_3_0");
+    ShaderPrecompile("clouds_wow_shaped_ps", kWowPsHlsl, "ps_3_0", kShapedDefs);
 }

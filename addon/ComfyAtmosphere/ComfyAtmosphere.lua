@@ -179,6 +179,21 @@ COMFYATMOSPHERE_CLOUD_SPEED    = "Cloud Speed";
 COMFYATMOSPHERE_CLOUD_TRANSITION = "Cloud Transition Time";
 COMFYATMOSPHERE_CLOUD_SCALE    = "Cloud Scale";
 COMFYATMOSPHERE_CLOUD_LAYER_SOFTNESS = "Cloud Layer Softness";
+COMFYATMOSPHERE_CLOUD_STYLE    = "Cloud Style";
+COMFYATMOSPHERE_CLOUD_DOME     = "Cloud Dome Curvature";
+COMFYATMOSPHERE_CLOUD_CEL      = "BotW 3-Tone Cel Shading";
+COMFYATMOSPHERE_CLOUD_BAND_SOFT = "Cel Band Softness";
+COMFYATMOSPHERE_CLOUD_RENDERSCALE = "Cloud Render Scale";
+COMFYATMOSPHERE_CLOUD_ZONE_PRESETS = "Zone Cloud Presets";
+COMFYATMOSPHERE_CLOUD_DAY_TRANS = "Clear Day Transparency";
+COMFYATMOSPHERE_CLOUD_RAIN_DARKEN = "Weather Cloud Darkening";
+COMFYATMOSPHERE_CLOUD_TINT_MIX = "Sky Color Tint";
+COMFYATMOSPHERE_CLOUD_EVOLVE   = "Cloud Shape Evolution";
+COMFYATMOSPHERE_CLOUD_DETAIL   = "Cloud Fine Detail";
+COMFYATMOSPHERE_CLOUD_L2       = "Cloud Layer 2";
+COMFYATMOSPHERE_CLOUD_L2_COVER = "Layer 2 Coverage";
+COMFYATMOSPHERE_CLOUD_L3       = "Cloud Layer 3";
+COMFYATMOSPHERE_CLOUD_L3_COVER = "Layer 3 Coverage";
 COMFYATMOSPHERE_MIST           = "Fog";
 COMFYATMOSPHERE_MIST_DENSITY   = "Fog Density";
 COMFYATMOSPHERE_MIST_HEIGHT    = "Fog Height";
@@ -2061,6 +2076,154 @@ local ENTRIES = {
 		numberLabels = 1,
 	},
 	{
+		name = "COMFYATMOSPHERE_CLOUD_STYLE",
+		desc = "0 = Cumulus (ComfyAtmosphere textured cumulus & shapes), 1 = BotW 3-Tone (WoW-Clouds procedural FBM).",
+		type = "slider",
+		cvar = "comfyCloudStyle",
+		dependency = { "comfyClouds", "1" },
+		minval = 0,
+		maxval = 1,
+		step = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_DOME",
+		desc = "Curves the cloud plane into a dome so clouds near the horizon look rounder instead of stretched flat, in percent.",
+		type = "slider",
+		cvar = "comfyCloudDome",
+		dependency = { "comfyClouds", "1" },
+		minval = 0,
+		maxval = 100,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_CEL",
+		desc = "Applies Breath of the Wild 3-tone painted cel shading bands to Cumulus clouds (always active in BotW 3-Tone style).",
+		type = "checkbutton",
+		cvar = "comfyCloudCelShading",
+		dependency = { "comfyClouds", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_BAND_SOFT",
+		desc = "Softness of the 3-tone cel shading bands, in percent. Lower gives crisper painted bands.",
+		type = "slider",
+		cvar = "comfyCloudBandSoftness",
+		dependency = { "comfyClouds", "1" },
+		minval = 1,
+		maxval = 30,
+		step = 1,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_RENDERSCALE",
+		desc = "Offscreen render resolution scale for clouds, in percent. Lower cuts GPU shader cost in BotW 3-Tone mode.",
+		type = "slider",
+		cvar = "comfyCloudRenderScale",
+		dependency = { "comfyClouds", "1" },
+		minval = 25,
+		maxval = 100,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_ZONE_PRESETS",
+		desc = "Smoothly adapts cloud brightness, speed, and coverage per zone AreaId using [Preset:*] sections in comfyatmos.ini.",
+		type = "checkbutton",
+		cvar = "comfyCloudZonePresets",
+		dependency = { "comfyClouds", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_DAY_TRANS",
+		desc = "Makes clear daytime clouds softer and more translucent while keeping night and stormy clouds opaque, in percent.",
+		type = "slider",
+		cvar = "comfyCloudDayTrans",
+		dependency = { "comfyClouds", "1" },
+		minval = 0,
+		maxval = 90,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_RAIN_DARKEN",
+		desc = "Brightness multiplier during rain, snow, or sandstorms in BotW 3-Tone mode, in percent. Lower makes storm clouds darker.",
+		type = "slider",
+		cvar = "comfyCloudRainDarken",
+		dependency = { "comfyClouds", "1" },
+		minval = 10,
+		maxval = 100,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_TINT_MIX",
+		desc = "How strongly BotW 3-Tone clouds tint toward the live sky gradient color, in percent.",
+		type = "slider",
+		cvar = "comfyCloudTintMix",
+		dependency = { "comfyClouds", "1" },
+		minval = 0,
+		maxval = 150,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_EVOLVE",
+		desc = "How fast BotW 3-Tone procedural clouds morph their shape over time, in percent. 0 drifts without deforming.",
+		type = "slider",
+		cvar = "comfyCloudEvolve",
+		dependency = { "comfyClouds", "1" },
+		minval = 0,
+		maxval = 100,
+		step = 2,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_DETAIL",
+		desc = "Weight of fine procedural noise octaves in BotW 3-Tone mode, in percent. Higher gives crisper edges and texture.",
+		type = "slider",
+		cvar = "comfyCloudDetail",
+		dependency = { "comfyClouds", "1" },
+		minval = 0,
+		maxval = 300,
+		step = 10,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_L2",
+		desc = "Enables a second, higher/smaller parallax cloud layer ([cloudsLayer2] in comfyatmos.ini).",
+		type = "checkbutton",
+		cvar = "comfyCloudLayer2",
+		dependency = { "comfyClouds", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_L2_COVER",
+		desc = "Sky coverage of Cloud Layer 2, in percent.",
+		type = "slider",
+		cvar = "comfyCloudLayer2Cover",
+		dependency = { "comfyCloudLayer2", "1" },
+		minval = 0,
+		maxval = 100,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_L3",
+		desc = "Enables a third, fastest/closest parallax cloud layer ([cloudsLayer3] in comfyatmos.ini).",
+		type = "checkbutton",
+		cvar = "comfyCloudLayer3",
+		dependency = { "comfyClouds", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_CLOUD_L3_COVER",
+		desc = "Sky coverage of Cloud Layer 3, in percent.",
+		type = "slider",
+		cvar = "comfyCloudLayer3Cover",
+		dependency = { "comfyCloudLayer3", "1" },
+		minval = 0,
+		maxval = 100,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
 		name = "COMFYATMOSPHERE_GRASS",
 		desc = "The grass sways in the wind and leans away from your character. Rocks, pebbles, shells and bones stay still.",
 		type = "checkbutton",
@@ -2506,6 +2669,7 @@ local WINDOW_VALUE_TEXT = {
 	comfyVolumeDownscale = { "Full", "Half", "Third", "Quarter" },
 	comfyAA = { "Off", "FXAA", "SMAA" },
 	comfyAAQuality = { "Low", "Medium", "High" },
+	comfyCloudStyle = { "Sky #1 (Cumulus)", "Sky #2 (BotW 3-Tone)" },
 	gxMultisample = { "Off (1x)", "2x", "4x", "8x" },
 	anisotropic = { "Off (1x)", "2x", "4x", "8x", "16x" },
 	weatherDensity = { "Off", "Low", "Medium", "High" },
@@ -2530,8 +2694,12 @@ local WINDOW_SECTIONS = {
 	               "comfyShadowMidEvery", "comfyShadowTerrainLeaves", "comfyShadowHorizonDepth" } },
 	{ "Sky", { "comfyRays", "comfyRaysStrength", "comfyRaysSoften", "comfyRaysSmooth", "comfyRaysPasses", "comfyNightStrength",
 	           "comfyNightDarkness", "comfyRainDarkness", "comfyMoonlight" } },
-	{ "Clouds", { "comfyClouds", "comfyCloudCover", "comfyCloudSoftness", "comfyCloudPuffiness", "comfyCloudScale",
+	{ "Clouds", { "comfyClouds", "comfyCloudStyle", "comfyCloudCover", "comfyCloudSoftness", "comfyCloudDome",
+	              "comfyCloudCelShading", "comfyCloudBandSoftness", "comfyCloudPuffiness", "comfyCloudScale",
 	              "comfyCloudLayerSoftness", "comfyCloudReshape", "comfyCloudSpeed", "comfyCloudTransition",
+	              "comfyCloudEvolve", "comfyCloudDetail", "comfyCloudTintMix", "comfyCloudDayTrans",
+	              "comfyCloudRainDarken", "comfyCloudZonePresets", "comfyCloudRenderScale",
+	              "comfyCloudLayer2", "comfyCloudLayer2Cover", "comfyCloudLayer3", "comfyCloudLayer3Cover",
 	              "comfyCloudShapesOn", "comfyCloudShapes", "comfyCloudShapeSize", "comfyCloudShapeBillows",
 	              "comfyCloudClearing", "comfyCloudCutoutWidth" } },
 	{ "Color", { "comfyColor", "comfyDaySaturation", "comfyNightSaturation", "comfyGameGlow" } },

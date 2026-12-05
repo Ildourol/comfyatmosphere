@@ -67,11 +67,13 @@ struct SunSettings
 // and volumetric light read them through client.cpp.
 struct ClientSettings
 {
-    DWORD camAddr      = 0x00C7CF20;
-    DWORD objMgrAddr   = 0x00B41414;
-    DWORD playerPosOff = 0x9B8;
-    DWORD clockAddr    = 0x00CE9B64;  // float, the time of day as a fraction of the day (found by comfytime)
-    DWORD mapNameAddr  = 0x00C961A0;  // the current map's folder name, for mapterrain.cpp
+    DWORD camAddr        = 0x00C7CF20;
+    DWORD objMgrAddr     = 0x00B41414;
+    DWORD playerPosOff   = 0x9B8;
+    DWORD clockAddr      = 0x00CE9B64;  // float, the time of day as a fraction of the day (found by comfytime)
+    DWORD mapNameAddr    = 0x00C961A0;  // the current map's folder name, for mapterrain.cpp
+    DWORD areaIdAddr     = 0x00B71EA8;  // current AreaId (zone/sub-zone, WoW-Clouds)
+    DWORD weatherMgrAddr = 0x00C6326C;  // CMapWeather pointer (+0x20 pulse, +0x28 rain, +0x2C snow, +0x30 sand)
 };
 
 // Sun rays and volumetric light at night (sun.cpp, NightScale). The client draws its night sky light with
@@ -493,11 +495,45 @@ struct SkySettings
     bool hideRainMist = true;       // the game's grey mist puffs, drawn right after its rain, left out (2026-10-11)
 };
 
+// One procedural cloud layer (ported from WoW-Clouds): Layer 1..3.
+struct CloudLayerSettings
+{
+    bool  enabled      = false;
+    float scale        = 1.2f;
+    float coverage     = 0.55f;
+    float softness     = 0.06f;
+    float opacity      = 0.95f;
+    float windX        = 0.030f;
+    float windY        = 0.012f;
+    float horizonFade  = 0.20f;
+    float dome         = 0.30f;
+    float evolve       = 0.08f;
+    float detail       = 1.5f;
+    float bandSoftness = 0.07f;
+    float timeScale    = 1.0f;
+    float noiseSeed    = 0.0f;   // decorrelates extra layers from Layer 1
+    float rainCoverage = -1.0f;  // < 0: inherit global weather shift relative to Layer 1
+    float rainOpacity  = -1.0f;
+};
+
+// Zone preset by AreaId ([Preset:Name] sections in comfyatmos.ini, ported from WoW-Clouds).
+struct CloudZonePreset
+{
+    std::string      name;
+    std::vector<int> areaIds;
+    float            darken                = 1.0f;
+    float            speedMult             = 1.0f;
+    float            coverageAdd           = 0.0f;
+    float            tintMix               = 0.40f;
+    float            weatherBlendSpeedMult = 1.0f;
+};
+
 // Our clouds (clouds.cpp, 2026-10-08), drawn where the game's cloud layer was: one soft layer that drifts with the
 // wind, and in it now and then a cloud that has a shape (a turtle, a kodo) from the silhouettes in the addon's
 // clouds folder (cloudshapes.cpp). Low clouds in front of the layer were removed on 2026-10-10.
 // Every player at one place sees the same sky: the real clock and the world position place the clouds, not the
 // game time, which comfytime sets for each player.
+// Also supports WoW-Clouds procedural 3-tone BotW layers, dome curvature, sky tinting, and zone presets.
 struct CloudSettings
 {
     float cover      = 0.45f;   // 0..1: the share of the sky the layer covers (Cloud Cover). Until 2026-10-10 the
@@ -532,6 +568,71 @@ struct CloudSettings
     float haze       = 30000.0f; // yards at which the clouds fade into the horizon's colour
     int   testShape  = -1;      // 0 and up: that shape, formed, ahead of the camera (screenshots and tuning)
     int   debug      = 0;       // 1 = red the shapes, blue the layer; 2 = the whole sky flat white (2026-10-11)
+
+    // --- WoW-Clouds ported options ---
+    int   style      = 0;       // 0 = ComfyAtmosphere (Cumulus + Shapes), 1 = WoW-Clouds (BotW 3-Tone Procedural)
+    float dome       = 0.0f;    // 0..1: dome curvature for style 0 (0 = flat plane)
+    bool  celShading = false;   // true: apply 3-tone BotW cel shading bands in style 0 (always on in style 1)
+    float bandSoftness = 0.07f; // 0.005..0.5: softness of the 3-tone shading bands
+    float renderScale = 1.0f;   // 0.25..1.0: offscreen cloud buffer scale (sky phase only)
+    int   layer      = 1;       // 1 = sky phase (behind mountains/world); 0 = end of world with depth test
+    float quadDepth  = 1.0f;    // 0..1: far-plane depth for layer=0
+    bool  writeAlpha = false;   // true: write alpha channel to render target
+    bool  testMode   = false;   // true: solid magenta sky test fill
+    int   upAxis     = 2;       // 0=X 1=Y 2=Z
+    float upSign     = 1.0f;    // +1 or -1
+    int   cloudPrims = 0;       // 0 = auto-detect cloud dome; > 0 = exact primitive count (e.g. 372)
+    int   skyColorPrims = 0;    // 0 = auto-detect sky gradient dome; > 0 = exact primitive count (e.g. 298)
+    int   colorSource = 5;      // 0 fixed | 1 screen sample | 2 cloud vcolor | 3 tfactor | 4 material | 5 sky gradient | 6 DBC
+    int   skySampleEvery = 12;
+    float tintMix    = 0.40f;
+    float colorGain  = 1.30f;
+    float skyLumNight = 0.08f;
+    float skyLumDay  = 0.35f;
+    float minLit     = 0.10f;
+    float nightBrightness = 0.18f;
+    float sunColor[3]    = { 1.00f, 0.97f, 0.90f };
+    float shadowColor[3] = { 0.52f, 0.60f, 0.78f };
+    bool  useDynamicSun = true; // true: use game sun direction (SunDirection); false: sunAzimuth/sunElevation
+    float sunAzimuth = 45.0f;
+    float sunElevation = 50.0f;
+    float thrFloor   = -0.20f;  // overcast threshold floor for style 1
+
+    // Weather transitions (WoW-Clouds style 1 + unified weather detection)
+    float rainCoverage   = 1.0f;
+    float rainOpacity    = 1.0f;
+    float rainDarken     = 0.55f;
+    float rainBlendSpeed = 0.6f;
+    int   dayTransparency = -1; // -1 = auto (off in style 0, on in style 1), 0 = off, 1 = on
+    float dayTransparencyAmount = 0.30f;
+
+    bool  wxUseSlots     = true;
+    bool  wxUsePulse     = true;
+    float wxIntensityMin = 0.30f;
+    float wxBaselineTau  = 90.0f;
+    float wxDevEnter     = 0.07f;
+    float wxDevExit      = 0.03f;
+    float wxConfirmSec   = 1.0f;
+    float wxJumpRate     = 0.15f;
+    float wxJumpWindow   = 0.25f;
+    bool  wxLog          = false;
+
+    // Zone presets by AreaId
+    bool  zonePresets    = true;
+    float zoneBlendSpeed = 0.6f;
+    float zoneDarkenBlendSpeed = 0.6f;
+    float zoneSpeedBlendSpeed  = 0.6f;
+    float zoneCoverageBlendSpeed = 0.6f;
+    float zoneTintMixBlendSpeed  = 0.6f;
+    float zoneWeatherBlendSpeedMultBlendSpeed = 0.6f;
+    bool  areaLog        = false;
+    bool  presetLog      = false;
+
+    // Multi-layer procedural clouds (WoW-Clouds)
+    CloudLayerSettings layer1;
+    CloudLayerSettings layer2;
+    CloudLayerSettings layer3;
+    std::vector<CloudZonePreset> presets;
 };
 
 // The water (water.cpp, 2026-10-02): foam where it is shallow, drawn over each water chunk the client draws.

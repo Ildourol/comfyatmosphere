@@ -6,6 +6,9 @@ bool ClientPlayer(float pos[3], bool* onShip = nullptr);   // local player world
                                                           // or zeppelin, the camera's (see client.cpp)
 bool ClientPlayerMounted(bool& mounted);   // whether the local player rides a mount
 bool ClientHour(float& hour);         // the game's time of day, 0..24
+int  ClientAreaId();                  // current AreaId (zone/sub-zone, 0x00B71EA8); -1 if unreadable
+int  ClientWeatherSlots();            // CMapWeather effect slots (+0x28/+0x2C/+0x30): 0 clear, 1 rain, 2 snow, 3 sand, -1 unknown
+int  ClientWeatherPulse();            // CMapWeather +0x20 pulse: 0..3, -1 idle, -2 no manager, -3 error
 void ClientFrameEnd();                // at Present: the player's object is looked up again next frame
 // A unit or player with its model (2026-10-04): UNIT_FIELD_DISPLAYID (0x83) and UNIT_FIELD_MOUNTDISPLAYID (0x85),
 // both CreatureDisplayInfo.dbc rows; mount 0 on foot. stealthed: UNIT_FIELD_BYTES_1 (0x8A) byte 3 has

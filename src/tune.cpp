@@ -181,6 +181,21 @@ namespace
         { "clouds.transitionTime", "Cloud Transition Time" },
         { "clouds.scale",        "Cloud Scale" },
         { "clouds.layerSoftness", "Cloud Layer Softness" },
+        { "clouds.style",        "Cloud Style" },
+        { "clouds.dome",         "Cloud Dome Curvature" },
+        { "clouds.celShading",   "BotW 3-Tone Cel Shading" },
+        { "clouds.bandSoftness", "Cel Band Softness" },
+        { "clouds.renderScale",  "Cloud Render Scale" },
+        { "clouds.zonePresets",  "Zone Cloud Presets" },
+        { "clouds.dayTransparencyAmount", "Clear Day Transparency" },
+        { "clouds.rainDarken",   "Weather Cloud Darkening" },
+        { "clouds.tintMix",      "Sky Color Tint" },
+        { "cloudsLayer1.evolve", "Cloud Shape Evolution" },
+        { "cloudsLayer1.detail", "Cloud Fine Detail" },
+        { "cloudsLayer2.enabled", "Cloud Layer 2" },
+        { "cloudsLayer2.coverage", "Layer 2 Coverage" },
+        { "cloudsLayer3.enabled", "Cloud Layer 3" },
+        { "cloudsLayer3.coverage", "Layer 3 Coverage" },
     };
 
     const size_t kLine = 200;   // characters in one chat line
