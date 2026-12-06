@@ -275,7 +275,7 @@ bool ResolveIniPath(HMODULE self, wchar_t* out, size_t count)
 void ApplyVolumeQuality(Settings& s)
 {
     //                           low  medium
-    static const int steps[2]    = {   32,   48 };
+    static const int steps[2]    = {   32,   32 };
     static const int down[2]     = {    3,    2 };
     if (s.volume.quality >= 3)
         return;

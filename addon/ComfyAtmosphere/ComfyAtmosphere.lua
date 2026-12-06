@@ -4415,6 +4415,9 @@ local frame = CreateFrame("Frame");
 frame:RegisterEvent("VARIABLES_LOADED");
 frame:RegisterEvent("PLAYER_LOGOUT");
 frame:SetScript("OnEvent", function()
+	if event == "VARIABLES_LOADED" then
+		ComfyAtmosphere_InitPresetDefaults();
+	end
 	if not DllLoaded() then
 		return;
 	end

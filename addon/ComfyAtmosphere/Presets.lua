@@ -84,6 +84,7 @@ ComfyAtmosphere_Presets = {
             comfyRays = 1,
             comfyRaysPasses = 2,
             comfyClouds = 1,
+            comfyCloudShapesOn = 0,
             comfyWater = 1,
             comfyGrass = 1,
             comfyColor = 1,
@@ -189,4 +190,25 @@ function ComfyAtmosphere_ApplyPreset(key, onDone)
         DEFAULT_CHAT_FRAME:AddMessage("|cff88cc88comfyatmosphere|r: Applied " .. target.label .. " preset.")
     end
     return true
+end
+
+-- The DLL and INI supply the Medium defaults for its own controls. Initialize the
+-- game's preset settings once, so later logins preserve the player's adjustments.
+function ComfyAtmosphere_InitPresetDefaults()
+    ComfyAtmosphereDB = ComfyAtmosphereDB or {}
+    if ComfyAtmosphereDB.mediumDefaultsApplied then
+        return
+    end
+    for _, preset in ipairs(ComfyAtmosphere_Presets) do
+        if preset.key == "medium" then
+            for _, cvar in ipairs({ "farClip", "weatherDensity" }) do
+                local ok, value = pcall(GetCVar, cvar)
+                if ok and value ~= nil then
+                    SetCVar(cvar, tostring(preset.cvars[cvar]))
+                end
+            end
+            break
+        end
+    end
+    ComfyAtmosphereDB.mediumDefaultsApplied = true
 end

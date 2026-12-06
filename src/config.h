@@ -111,9 +111,9 @@ struct ColourSettings
 // Runs at the world -> UI boundary so UI text stays 100% crisp.
 struct AaSettings
 {
-    int   mode    = 2;          // 0 = Off, 1 = FXAA, 2 = SMAA
+    int   mode    = 1;          // 0 = Off, 1 = FXAA, 2 = SMAA
     int   quality = 2;          // 1 = Low, 2 = Medium, 3 = High
-    float sharpen = 0.20f;      // 0..1: RCAS contrast-adaptive sharpening (0 = off)
+    float sharpen = 0.25f;      // 0..1: RCAS contrast-adaptive sharpening (0 = off)
 };
 
 // A readable depth buffer (depth.cpp), which the volumetric light reads. Off unless enabled.
@@ -141,14 +141,14 @@ struct ShadowSettings
     int   debugSkip = 0;     // for measuring (2026-10-07, perf-1), added up: 1 leaves out the sun shadows' pass, 2 the
                              // march's reads of the maps, 4 drawing the maps (they keep the last), 8 the cache's upkeep
                              // (the client's draws are dropped), 16 the lamps' glow
-    int   size    = 4096;     // texels per side. 4096 took twice the GPU time and gave the volumetric
+    int   size    = 2048;     // texels per side. 4096 took twice the GPU time and gave the volumetric
                               // light the same look (benchmark, 2026-09-24: 2.35 against 1.66
                               // microseconds a caster); it gives the sun shadows sharper edges. The
                               // Shadow Resolution control sets it: 1024, 2048 or 4096
     // The near map, its leaves and the units' map at least this size, whatever size is (2026-10-14, the owner: at a
     // lower Shadow Resolution the shadows of things close by stepped as they moved). 0 = size.
     int   nearMinSize = 2048;
-    float range   = 250.0f;    // yards covered either side of the player
+    float range   = 280.0f;    // yards covered either side of the player
     float nearRange = 32.0f;   // the near map, for the sun shadows: yards either side (0 = none). The far
                                // map's texel, a quarter of a yard, was too coarse for a trunk or a post
     bool  keepStill = true;    // 1 = the leaves' maps and the hills' map are not drawn again while nothing in them
@@ -185,7 +185,7 @@ struct ShadowSettings
                                   // 200 could be told apart in game (2026-09-29)
     int   farEvery      = 2;      // of those rebuilds, the far map is redrawn on every Nth; the near map
                                   // on each. The far map's shade barely changes, and it was half the cost
-    int   mapEvery      = 1;      // rebuild the map every N frames, 1..8 (the Shadow Redraw control). The map is anchored in the world and
+    int   mapEvery      = 2;      // rebuild the map every N frames, 1..8 (the Shadow Redraw control). The map is anchored in the world and
                                   // the light is smoothed over time, so 3 takes two thirds off the cost
                                   // of the replay for very little: the shade it holds is two frames old.
     bool  horizon       = true;   // keep the far-horizon draws: distant terrain can shade you too. They
@@ -221,7 +221,7 @@ struct VolumeSettings
     float maxIntensity = 3.0f;      // gain at 100
     float density      = 0.012f;     // how much the air scatters, per yard (Light Density, in thousandths)
     float maxDistance  = 190.0f;     // yards along each line of sight (the shadow map's reach)
-    int   steps        = 64;        // samples along each line of sight: more holds up over a long
+    int   steps        = 32;        // samples along each line of sight: more holds up over a long
                                     // maxDistance, where a thin canopy can fall between two samples.
                                     // 96 until 2026-09-24; with the noise turned each frame and the
                                     // last frame kept, 64 looked the same in game
@@ -243,7 +243,7 @@ struct VolumeSettings
     // and 1 (low) replace two of them with cheaper fixed values (ApplyVolumeQuality). Added 2026-09-24
     // because players reported low frame rates with the light on. It set the shadow map's size and how
     // often it is redrawn too, until those got their own controls (2026-09-29).
-    int   quality      = 3;
+    int   quality      = 2;
 
     // Fade the light when the sun's disc is behind terrain on screen (cover.cpp). The shadow map holds only
     // what lies within [shadow] depth, so a sun setting behind the far horizon kept lighting the fog. Uses
@@ -332,7 +332,7 @@ struct SunShadowSettings
     float slope      = 0.0f;      // 0..1: how much of the surface's slope (from the same facing) sets each
                                   // tap's depth. Against stripes on sloped ground at a high softness; on
                                   // a model it made patches where the arm shades the body
-    float softness   = 1.0f;      // how far apart the nine taps of the soft edge are, in map texels.
+    float softness   = 2.0f;      // how far apart the nine taps of the soft edge are, in map texels.
                                   // Each tap blends four texels, so 0 is sharp but not stepped
     float baked      = 0.0f;      // 0..1: how much of the terrain's own baked shadow is kept while these
                                   // draw (terrainshade.cpp). It points one way at every hour. Back in
@@ -387,7 +387,7 @@ struct LampSettings
     float density      = 0.03f;     // how much the air scatters a lamp's light, per yard
     float day          = 51.0f;     // % of the night strength by day (Lamps by Day), by [night] dusk, dawn and fade
     float maxDistance  = 120.0f;    // yards: a light further away than this adds nothing
-    int   maxLights    = 32;        // the most lights one screen tile draws, nearest first, 1..32 (lampglow.cpp)
+    int   maxLights    = 16;        // the most lights one screen tile draws, nearest first, 1..32 (lampglow.cpp)
     float keep         = 2.0f;      // seconds a light on screen may go unseen before it fades out. A light
                                     // off screen is kept: the client draws a lamp's sprite only while the
                                     // lamp is on screen
@@ -452,7 +452,7 @@ struct RaysSettings
                                     // Leaf edges smaller than a pixel flipped between leaf and sky as the
                                     // camera moved, and the rays jittered (2026-09-29). 0 = none
     DWORD color       = 0xFFE6BE;   // RGB tint of the light
-    int   passes      = 3;          // blur passes of 16 samples each, 1..3
+    int   passes      = 2;          // blur passes of 16 samples each, 1..3
     int   downscale   = 2;          // work at 1/N resolution per axis, 1..8
     int   debugView   = 0;          // 1 = show the mask, 2 = show the rays alone
 
@@ -540,7 +540,7 @@ struct CloudSettings
     float cover      = 0.45f;   // 0..1: the share of the sky the layer covers (Cloud Cover). Until 2026-10-10 the
                                 // chance of a low cloud, and layerCover (0.3, High Clouds) the layer's
     float softness   = 0.45f;   // 0.05..1: how soft the clouds' edges are (Cloud Softness)
-    bool  shapesOn   = true;    // the shaped clouds at all (the Cloud Shapes box, 2026-10-11)
+    bool  shapesOn   = false;    // the shaped clouds at all (the Cloud Shapes box, 2026-10-11)
     float shapes     = 15.0f;    // 0..100: percent chance that a patch of sky has a shape (Cloud Shapes). At 100
                                 // about 8 are in the sky, as many as are drawn; at 15 about one
     float erode      = 0.35f;   // 0..1: how much the billows eat a shape's edge. More: "is that a kodo?"
