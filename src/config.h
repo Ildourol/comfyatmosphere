@@ -488,6 +488,7 @@ struct RaysSettings
 struct SkySettings
 {
     bool clouds     = true;    // our cloud layer (clouds.cpp) in place of the game's. false: no clouds at all
+    bool hideOriginalClouds = true; // Hide the native layer while atmosphere effects are active.
     bool gameClouds = false;   // true: the game's own cloud layer instead of ours (for comparison)
     bool hideRainStreaks = false;   // the game's rain streaks left out, for debugging the weather (2026-10-11)
     bool hideRainClouds = false;    // the game's grey puffs drawn over everything in rain left out (2026-10-11)
@@ -627,6 +628,9 @@ struct CloudSettings
     float zoneWeatherBlendSpeedMultBlendSpeed = 0.6f;
     bool  areaLog        = false;
     bool  presetLog      = false;
+
+    float sky2ShapeWindSpeed = 15.0f; // Drift in yards per second for shapes drawn over Sky #2.
+    float animationSpeed = 1.0f; // Sky #2 multiplier for every procedural layer.
 
     // Multi-layer procedural clouds (WoW-Clouds)
     CloudLayerSettings layer1;
@@ -853,6 +857,7 @@ struct Settings
     bool  sliders     = true;       // register the CVars the in-game controls set (cvars.cpp)
     bool  master      = true;       // [general] enabled: every effect at once. Off, the game draws as
                                     // stock: light, shadows, rays and lamps all off
+    bool  autoReloadIni = true; // Apply external INI edits while the game is running.
     bool  hotkeys     = false;      // 1: the keys below work (the debug panel's Developer keys box)
     int   reloadKey   = VK_F11;     // reload comfyatmos.ini
     int   probeKey    = VK_F12;     // log one frame of fog state changes and draw counts; with Alt, benchmark
@@ -877,6 +882,7 @@ struct ConfigKey
     ConfigSource source;
 };
 const std::vector<ConfigKey>& ConfigKeys();
+bool ConfigIniChanged(const WIN32_FILE_ATTRIBUTE_DATA& current);
 const wchar_t* ConfigIniPath();                        // the ini LoadSettings last read
 
 // Values set with /atmos, "section.key" -> value. They win over the ini on every LoadSettings, F11 too,

@@ -2,10 +2,12 @@
 #pragma once
 
 #include <d3d9.h>
+#include <cstddef>
 
 bool CloudsDraw(IDirect3DDevice9* dev, bool atSky = true);  // in the sky (atSky=true), or end-of-world depth-tested fallback (atSky=false)
 void CloudsFrameEnd();                                      // once per frame at Present: weather, zone presets, and animation time
 void CloudsReset();                                         // before Reset / device change / detach: drop D3DPOOL_DEFAULT and device objects
+void CloudsStatusText(char* out, std::size_t capacity);
 void CloudsProbe();                                         // log the next draw
 
 // Sky-phase hooks for WoW-Clouds color sampling (called from comfyatmos.cpp).

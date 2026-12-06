@@ -1068,6 +1068,38 @@ namespace
         g_dnDown = dn;
     }
 
+    void PollIniChanges()
+    {
+        static double nextCheck = 0.0;
+        static WIN32_FILE_ATTRIBUTE_DATA previous = {};
+
+        const double now = Now();
+        if (now < nextCheck || !g_cfg.autoReloadIni)
+            return;
+        nextCheck = now + 1.0;
+        WIN32_FILE_ATTRIBUTE_DATA current = {};
+        if (!GetFileAttributesExW(g_iniPath, GetFileExInfoStandard, &current) ||
+            (current.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !ConfigIniChanged(current))
+            return;
+        const bool changed =
+            (CompareFileTime(&current.ftLastWriteTime, &previous.ftLastWriteTime) != 0 ||
+             current.nFileSizeHigh != previous.nFileSizeHigh || current.nFileSizeLow != previous.nFileSizeLow);
+        previous = current;
+        if (changed)
+            return;
+        // Wait for a stable, readable file so atomic replacements and in-progress writes can finish.
+        HANDLE ini = CreateFileW(g_iniPath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (ini == INVALID_HANDLE_VALUE)
+            return;
+        CloseHandle(ini);
+        BenchCancel("comfyatmos.ini changed", false);
+        LoadSettings(g_iniPath);
+        CVarsAfterLoad(true);
+        RaysReload();
+        TimeReload();
+        LogFog("INI auto-reloaded");
+    }
+
     void PollKeys(IDirect3DDevice9* dev)
     {
         // [general] hotkeys (2026-10-07): the keys below are read from the keyboard, past the game's own key
@@ -1447,6 +1479,7 @@ namespace
         g_cloudsDone = false;
         SunFrameStart();
 
+        PollIniChanges();
         PollKeys(dev);
         // The on-screen stats (/atmos stats), once a second: the frame rate, the shadow cache, the fog.
         {
@@ -3228,11 +3261,14 @@ namespace
                 CloudsDraw(dev, true);
                 g_inPass = false;
             }
-            if (g_probe.active)
-                Log("  [draw %4u] CLOUDS         the game's skipped (%u vertices), %s", g_probe.draws, nv,
-                    CloudsWanted() ? (g_cfg.clouds.layer == 1 ? "ours drawn" : "deferred to world end") : "none drawn");
-            CountDraw(dev, "DrawIndexed", prim, pc, true, static_cast<UINT>(bvi) + mvi, nv);
-            return S_OK;
+            if (g_cfg.sky.hideOriginalClouds)
+            {
+                if (g_probe.active)
+                    Log("  [draw %4u] CLOUDS         the game's skipped (%u vertices), %s", g_probe.draws, nv,
+                        CloudsWanted() ? (g_cfg.clouds.layer == 1 ? "ours drawn" : "deferred to world end") : "none drawn");
+                CountDraw(dev, "DrawIndexed", prim, pc, true, static_cast<UINT>(bvi) + mvi, nv);
+                return S_OK;
+            }
         }
         NoteOrder(dev, "Indexed", pc, nv);
         if (!g_inPass)

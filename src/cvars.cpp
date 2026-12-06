@@ -53,6 +53,8 @@
 
 #include "cvars.h"
 #include "common.h"
+#include "client.h"
+#include "clouds.h"
 #include "config.h"
 #include "timeofday.h"
 #include "tune.h"
@@ -94,6 +96,56 @@ namespace
                                            const char* dflt, void* callback, DWORD category,
                                            DWORD arg5, void* cbArg);
 
+    // Live Sky #2 controls, in the same units as their INI keys.
+#define CLOUD_FLOAT_CONTROLS(X) \
+        X(L1Scale, clouds.layer1.scale, "cloudsLayer1.scale", 0.1f, 20.0f) \
+        X(L1Cover, clouds.layer1.coverage, "cloudsLayer1.coverage", 0.0f, 1.0f) \
+        X(L1Opacity, clouds.layer1.opacity, "cloudsLayer1.opacity", 0.0f, 2.0f) \
+        X(L1Softness, clouds.layer1.softness, "cloudsLayer1.softness", 0.01f, 0.5f) \
+        X(L1Horizon, clouds.layer1.horizonFade, "cloudsLayer1.horizonFade", 0.0f, 1.0f) \
+        X(L1Dome, clouds.layer1.dome, "cloudsLayer1.dome", 0.0f, 2.0f) \
+        X(L1WindX, clouds.layer1.windX, "cloudsLayer1.windX", -1.0f, 1.0f) \
+        X(L1WindY, clouds.layer1.windY, "cloudsLayer1.windY", -1.0f, 1.0f) \
+        X(L1Speed, clouds.layer1.timeScale, "cloudsLayer1.timeScale", 0.0f, 10.0f) \
+        X(L1Band, clouds.layer1.bandSoftness, "cloudsLayer1.bandSoftness", 0.005f, 0.5f) \
+        X(L2Scale, clouds.layer2.scale, "cloudsLayer2.scale", 0.1f, 20.0f) \
+        X(L2Opacity, clouds.layer2.opacity, "cloudsLayer2.opacity", 0.0f, 2.0f) \
+        X(L2Softness, clouds.layer2.softness, "cloudsLayer2.softness", 0.01f, 0.5f) \
+        X(L2Horizon, clouds.layer2.horizonFade, "cloudsLayer2.horizonFade", 0.0f, 1.0f) \
+        X(L2Dome, clouds.layer2.dome, "cloudsLayer2.dome", 0.0f, 2.0f) \
+        X(L2WindX, clouds.layer2.windX, "cloudsLayer2.windX", -1.0f, 1.0f) \
+        X(L2WindY, clouds.layer2.windY, "cloudsLayer2.windY", -1.0f, 1.0f) \
+        X(L2Speed, clouds.layer2.timeScale, "cloudsLayer2.timeScale", 0.0f, 10.0f) \
+        X(L2Evolve, clouds.layer2.evolve, "cloudsLayer2.evolve", 0.0f, 5.0f) \
+        X(L2Detail, clouds.layer2.detail, "cloudsLayer2.detail", 0.0f, 5.0f) \
+        X(L2Band, clouds.layer2.bandSoftness, "cloudsLayer2.bandSoftness", 0.005f, 0.5f) \
+        X(L2RainCover, clouds.layer2.rainCoverage, "cloudsLayer2.rainCoverage", -1.0f, 2.0f) \
+        X(L2RainOpacity, clouds.layer2.rainOpacity, "cloudsLayer2.rainOpacity", -1.0f, 2.0f) \
+        X(L3Scale, clouds.layer3.scale, "cloudsLayer3.scale", 0.1f, 20.0f) \
+        X(L3Opacity, clouds.layer3.opacity, "cloudsLayer3.opacity", 0.0f, 2.0f) \
+        X(L3Softness, clouds.layer3.softness, "cloudsLayer3.softness", 0.01f, 0.5f) \
+        X(L3Horizon, clouds.layer3.horizonFade, "cloudsLayer3.horizonFade", 0.0f, 1.0f) \
+        X(L3Dome, clouds.layer3.dome, "cloudsLayer3.dome", 0.0f, 2.0f) \
+        X(L3WindX, clouds.layer3.windX, "cloudsLayer3.windX", -1.0f, 1.0f) \
+        X(L3WindY, clouds.layer3.windY, "cloudsLayer3.windY", -1.0f, 1.0f) \
+        X(L3Speed, clouds.layer3.timeScale, "cloudsLayer3.timeScale", 0.0f, 10.0f) \
+        X(L3Evolve, clouds.layer3.evolve, "cloudsLayer3.evolve", 0.0f, 5.0f) \
+        X(L3Detail, clouds.layer3.detail, "cloudsLayer3.detail", 0.0f, 5.0f) \
+        X(L3Band, clouds.layer3.bandSoftness, "cloudsLayer3.bandSoftness", 0.005f, 0.5f) \
+        X(L3RainCover, clouds.layer3.rainCoverage, "cloudsLayer3.rainCoverage", -1.0f, 2.0f) \
+        X(L3RainOpacity, clouds.layer3.rainOpacity, "cloudsLayer3.rainOpacity", -1.0f, 2.0f) \
+        X(Sky2ShapeWind, clouds.sky2ShapeWindSpeed, "clouds.sky2ShapeWindSpeed", 0.0f, 500.0f) \
+        X(Sky2Speed, clouds.animationSpeed, "clouds.animationSpeed", 0.0f, 10.0f) \
+        X(SunAzimuth, clouds.sunAzimuth, "clouds.sunAzimuth", 0.0f, 360.0f) \
+        X(SunElevation, clouds.sunElevation, "clouds.sunElevation", -90.0f, 90.0f) \
+        X(NightBrightness, clouds.nightBrightness, "clouds.nightBrightness", 0.0f, 1.0f) \
+        X(ColorGain, clouds.colorGain, "clouds.colorGain", 0.0f, 4.0f) \
+        X(MinLit, clouds.minLit, "clouds.minLit", 0.0f, 1.0f) \
+        X(RainCover, clouds.rainCoverage, "clouds.rainCoverage", 0.0f, 2.0f) \
+        X(RainOpacity, clouds.rainOpacity, "clouds.rainOpacity", 0.0f, 2.0f) \
+        X(RainBlend, clouds.rainBlendSpeed, "clouds.rainBlendSpeed", 0.01f, 5.0f) \
+        X(WeatherThreshold, clouds.wxIntensityMin, "clouds.wxIntensityMin", 0.0f, 1.0f)
+
     enum Knob { kVolume, kVolumeStrength, kClouds, kRays, kRaysStrength, kVolumeQuality,
                 kNightStrength, kRaysSoften, kRaysSmooth, kDebugView, kShadowResolution, kShadowSoftness,
                 kShadowEvery, kSunShadows, kSunShadowStrength, kMaster, kSunlight, kVolumeDensity,
@@ -115,6 +167,10 @@ namespace
                 kCloudZonePresets, kCloudDayTrans, kCloudRainDarken, kCloudTintMix,
                 kCloudEvolve, kCloudDetail,
                 kCloudLayer2, kCloudLayer2Cover, kCloudLayer3, kCloudLayer3Cover,
+                kCloudHideOriginal, kCloudDynamicSun, kCloudDayEnabled, kCloudColorSource,
+#define CLOUD_ENUM(key, field, ini, lo, hi) kCloudExtra##key,
+                CLOUD_FLOAT_CONTROLS(CLOUD_ENUM)
+#undef CLOUD_ENUM
                 kKnobs };
 
     const char* const kNames[kKnobs] = {
@@ -329,6 +385,13 @@ namespace
         "comfyCloudLayer2Cover",
         "comfyCloudLayer3",
         "comfyCloudLayer3Cover",
+        "comfyCloudHideOriginal",
+        "comfyCloudDynamicSun",
+        "comfyCloudDayEnabled",
+        "comfyCloudColorSource",
+#define CLOUD_NAME(key, field, ini, lo, hi) "comfyCloud" #key,
+        CLOUD_FLOAT_CONTROLS(CLOUD_NAME)
+#undef CLOUD_NAME
     };
 
     // The Debug View slider: one number for every effect's debug view, so a view is one move in the
@@ -382,9 +445,11 @@ namespace
     struct Slot
     {
         void* cvar    = nullptr;
+        bool  blocked = false;  // Ignore the old client value after an external INI edit.
         bool  seen    = false;     // a value was read at least once
         float value   = 0.0f;
         char  last[32] = {};
+        char  sync[32] = {};  // Mirror of the new INI default sent to the addon.
         unsigned long changeSeq = 0;
     };
 
@@ -402,6 +467,8 @@ namespace
     std::deque<std::string> g_tuneText;   // names and values given to Register, kept for good
     std::deque<std::string> g_notices;    // lines for chat, not yet registered
     constexpr size_t kStatsLen = 1000;   // 600 until 2026-10-07: the indoor pair made it longer; the addon sets as many
+    constexpr size_t kCloudStatusLen = 160;
+    void*    g_cloudStatus = nullptr;
     void*    g_stats = nullptr;             // comfyStats
     constexpr size_t kTimeLen = 16;
     void*    g_timeSet   = nullptr;         // comfyTimeSet
@@ -651,12 +718,7 @@ namespace
         case kCloudBandSoftness:   snprintf(out, cap, "%.0f", s.clouds.bandSoftness * 100.0f); break;
         case kCloudRenderScale:    snprintf(out, cap, "%.0f", s.clouds.renderScale * 100.0f); break;
         case kCloudZonePresets:    snprintf(out, cap, "%d", s.clouds.zonePresets ? 1 : 0); break;
-        case kCloudDayTrans:
-        {
-            const bool on = (s.clouds.dayTransparency < 0) ? (s.clouds.style == 1) : (s.clouds.dayTransparency != 0);
-            snprintf(out, cap, "%.0f", on ? s.clouds.dayTransparencyAmount * 100.0f : 0.0f);
-            break;
-        }
+        case kCloudDayTrans:      snprintf(out, cap, "%.0f", s.clouds.dayTransparencyAmount * 100.0f); break;
         case kCloudRainDarken:     snprintf(out, cap, "%.0f", s.clouds.rainDarken * 100.0f); break;
         case kCloudTintMix:        snprintf(out, cap, "%.0f", s.clouds.tintMix * 100.0f); break;
         case kCloudEvolve:         snprintf(out, cap, "%.0f", s.clouds.layer1.evolve * 100.0f); break;
@@ -664,12 +726,19 @@ namespace
         case kCloudLayer2:         snprintf(out, cap, "%d", s.clouds.layer2.enabled ? 1 : 0); break;
         case kCloudLayer2Cover:    snprintf(out, cap, "%.0f", s.clouds.layer2.coverage * 100.0f); break;
         case kCloudLayer3:         snprintf(out, cap, "%d", s.clouds.layer3.enabled ? 1 : 0); break;
+        case kCloudHideOriginal:  snprintf(out, cap, "%d", s.sky.hideOriginalClouds ? 1 : 0); break;
+        case kCloudDynamicSun:    snprintf(out, cap, "%d", s.clouds.useDynamicSun ? 1 : 0); break;
+        case kCloudColorSource:   snprintf(out, cap, "%d", s.clouds.colorSource); break;
+        case kCloudDayEnabled:    snprintf(out, cap, "%d", s.clouds.dayTransparency != 0 ? 1 : 0); break;
+#define CLOUD_DEFAULT(key, field, ini, lo, hi) case kCloudExtra##key: snprintf(out, cap, "%.6g", s.field); break;
+        CLOUD_FLOAT_CONTROLS(CLOUD_DEFAULT)
+#undef CLOUD_DEFAULT
         case kCloudLayer3Cover:    snprintf(out, cap, "%.0f", s.clouds.layer3.coverage * 100.0f); break;
         }
     }
 
     // The controls laid over a copy of the ini settings. Only a control that has been read counts.
-    void Apply(Settings& s)
+    void Apply(Settings& s, bool applyMaster = true)
     {
         const Slot* c = g_slots;
         if (c[kVolumeStrength].seen) s.volume.strength = Clamp(c[kVolumeStrength].value, 0.0f, 100.0f);
@@ -761,8 +830,6 @@ namespace
         if (c[kCloudCover].seen)
         {
             s.clouds.cover = Clamp(c[kCloudCover].value * 0.01f, 0.0f, 1.0f);
-            if (c[kCloudCover].changeSeq > 0)
-                s.clouds.layer1.coverage = s.clouds.cover;
         }
         if (c[kCloudShapes].seen)    s.clouds.shapes = Clamp(c[kCloudShapes].value, 0.0f, 100.0f);
         if (c[kCloudSoftness].seen)  s.clouds.softness = Clamp(c[kCloudSoftness].value * 0.01f, 0.05f, 1.0f);
@@ -898,22 +965,17 @@ namespace
         if (c[kCloudDome].seen)
         {
             s.clouds.dome = Clamp(c[kCloudDome].value * 0.01f, 0.0f, 2.0f);
-            if (c[kCloudDome].changeSeq > 0)
-                s.clouds.layer1.dome = s.clouds.dome;
         }
         if (c[kCloudCelShading].seen)     s.clouds.celShading = (c[kCloudCelShading].value != 0.0f);
         if (c[kCloudBandSoftness].seen)
         {
             s.clouds.bandSoftness = Clamp(c[kCloudBandSoftness].value * 0.01f, 0.005f, 0.5f);
-            if (c[kCloudBandSoftness].changeSeq > 0)
-                s.clouds.layer1.bandSoftness = s.clouds.bandSoftness;
         }
         if (c[kCloudRenderScale].seen)    s.clouds.renderScale = Clamp(c[kCloudRenderScale].value * 0.01f, 0.25f, 1.0f);
         if (c[kCloudZonePresets].seen)    s.clouds.zonePresets = (c[kCloudZonePresets].value != 0.0f);
         if (c[kCloudDayTrans].seen && c[kCloudDayTrans].changeSeq > 0)
         {
             const float amt = Clamp(c[kCloudDayTrans].value * 0.01f, 0.0f, 1.0f);
-            s.clouds.dayTransparency = (amt > 0.0f) ? 1 : 0;
             s.clouds.dayTransparencyAmount = amt;
         }
         if (c[kCloudRainDarken].seen)     s.clouds.rainDarken = Clamp(c[kCloudRainDarken].value * 0.01f, 0.0f, 1.0f);
@@ -925,15 +987,163 @@ namespace
         if (c[kCloudLayer3].seen)         s.clouds.layer3.enabled = (c[kCloudLayer3].value != 0.0f);
         if (c[kCloudLayer3Cover].seen)    s.clouds.layer3.coverage = Clamp(c[kCloudLayer3Cover].value * 0.01f, 0.0f, 1.0f);
 
+        if (c[kCloudColorSource].seen)
+            s.clouds.colorSource = static_cast<int>(Clamp(c[kCloudColorSource].value, 0.0f, 6.0f) + 0.5f);
+        if (c[kCloudHideOriginal].seen) s.sky.hideOriginalClouds = (c[kCloudHideOriginal].value != 0.0f);
+        if (c[kCloudDynamicSun].seen)   s.clouds.useDynamicSun = (c[kCloudDynamicSun].value != 0.0f);
+        if (s.clouds.style == 1 && c[kCloudDayEnabled].seen &&
+            (c[kCloudDayEnabled].value != 0.0f) != (s.clouds.dayTransparency != 0))
+            s.clouds.dayTransparency = c[kCloudDayEnabled].value != 0.0f ? 1 : 0;
+#define CLOUD_APPLY(key, field, ini, lo, hi) if (c[kCloudExtra##key].seen) s.field = Clamp(c[kCloudExtra##key].value, lo, hi);
+        CLOUD_FLOAT_CONTROLS(CLOUD_APPLY)
+#undef CLOUD_APPLY
+
         // The Atmosphere Effects box: off, every effect is off, whatever its own box says. The depth
         // buffer and the shadow map go too, since nothing reads them.
-        if (!s.master)
+        if (applyMaster && !s.master)
         {
             s.volume.enabled = s.depth.enabled = s.shadow.enabled = s.fog.enabled = false;
             s.rays.enabled = s.sunShadows.enabled = s.lamps.enabled = s.colour.enabled = false;
             s.water.enabled = s.grass.enabled = s.sky.clouds = s.lighthouse.enabled = false;
             s.aa.mode = 0; s.aa.sharpen = 0.0f;
         }
+    }
+
+    std::vector<std::string> CloudTune(bool save, bool& reloaded)
+    {
+        Settings live = g_base;
+        Apply(live, false);
+        std::map<std::string, std::string> values;
+        std::vector<std::string> replies;
+        auto collect = [&](Knob knob, const char* iniKey, double value, double base)
+        {
+            if (!g_slots[knob].seen)
+                return;
+            char initial[32];
+            DefaultFor(knob, g_base, initial, sizeof(initial));
+            if (save && value != base && g_slots[knob].value != static_cast<float>(atof(initial)))
+            {
+                char text[32];
+                snprintf(text, sizeof(text), "%.8g", value);
+                values.emplace(iniKey, text);
+            }
+            else if (!save)
+            {
+                if (strcmp(initial, g_slots[knob].last) != 0)
+                    replies.emplace_back(std::string("cloud-cvar ") + kNames[knob] + " " + initial);
+            }
+        };
+        collect(kClouds, "sky.clouds", live.sky.clouds, g_base.sky.clouds);
+        collect(kCloudHideOriginal, "sky.hideOriginalClouds", live.sky.hideOriginalClouds, g_base.sky.hideOriginalClouds);
+        collect(kCloudStyle, "clouds.style", live.clouds.style, g_base.clouds.style);
+        collect(kCloudCover, "clouds.cover", live.clouds.cover, g_base.clouds.cover);
+        collect(kCloudSoftness, "clouds.softness", live.clouds.softness, g_base.clouds.softness);
+        collect(kCloudDome, "clouds.dome", live.clouds.dome, g_base.clouds.dome);
+        collect(kCloudCelShading, "clouds.celShading", live.clouds.celShading, g_base.clouds.celShading);
+        collect(kCloudBandSoftness, "clouds.bandSoftness", live.clouds.bandSoftness, g_base.clouds.bandSoftness);
+        collect(kCloudPuffiness, "clouds.puffiness", live.clouds.puffiness, g_base.clouds.puffiness);
+        collect(kCloudScale, "clouds.scale", live.clouds.scale, g_base.clouds.scale);
+        collect(kCloudLayerSoftness, "clouds.layerSoftness", live.clouds.layerSoftness, g_base.clouds.layerSoftness);
+        collect(kCloudReshape, "clouds.reshape", live.clouds.reshape, g_base.clouds.reshape);
+        collect(kCloudSpeed, "clouds.windSpeed", live.clouds.windSpeed, g_base.clouds.windSpeed);
+        collect(kCloudTransition, "clouds.transitionTime", live.clouds.transitionTime, g_base.clouds.transitionTime);
+        collect(kCloudShapesOn, "clouds.shapesOn", live.clouds.shapesOn, g_base.clouds.shapesOn);
+        collect(kCloudShapes, "clouds.shapes", live.clouds.shapes, g_base.clouds.shapes);
+        collect(kCloudShapeSize, "clouds.shapeSize", live.clouds.shapeSize, g_base.clouds.shapeSize);
+        collect(kCloudBillows, "clouds.erode", live.clouds.erode, g_base.clouds.erode);
+        collect(kCloudClearing, "clouds.clearing", live.clouds.clearing, g_base.clouds.clearing);
+        collect(kCloudCutoutWidth, "clouds.cutoutWidth", live.clouds.cutoutWidth, g_base.clouds.cutoutWidth);
+        collect(kCloudRenderScale, "clouds.renderScale", live.clouds.renderScale, g_base.clouds.renderScale);
+        collect(kCloudZonePresets, "clouds.zonePresets", live.clouds.zonePresets, g_base.clouds.zonePresets);
+        collect(kCloudLayer2Cover, "cloudsLayer2.coverage", live.clouds.layer2.coverage, g_base.clouds.layer2.coverage);
+        collect(kCloudLayer3Cover, "cloudsLayer3.coverage", live.clouds.layer3.coverage, g_base.clouds.layer3.coverage);
+        collect(kCloudEvolve, "cloudsLayer1.evolve", live.clouds.layer1.evolve, g_base.clouds.layer1.evolve);
+        collect(kCloudDetail, "cloudsLayer1.detail", live.clouds.layer1.detail, g_base.clouds.layer1.detail);
+        collect(kCloudColorSource, "clouds.colorSource", live.clouds.colorSource, g_base.clouds.colorSource);
+        collect(kCloudTintMix, "clouds.tintMix", live.clouds.tintMix, g_base.clouds.tintMix);
+        collect(kCloudDynamicSun, "clouds.useDynamicSun", live.clouds.useDynamicSun, g_base.clouds.useDynamicSun);
+        collect(kCloudRainDarken, "clouds.rainDarken", live.clouds.rainDarken, g_base.clouds.rainDarken);
+        collect(kCloudDayEnabled, "clouds.dayTransparency", g_slots[kCloudDayEnabled].value != 0.0f ? 1 : 0,
+                g_base.clouds.dayTransparency);
+        collect(kCloudDayTrans, "clouds.dayTransparencyAmount", live.clouds.dayTransparencyAmount, g_base.clouds.dayTransparencyAmount);
+        collect(kCloudLayer2, "cloudsLayer2.enabled", live.clouds.layer2.enabled, g_base.clouds.layer2.enabled);
+        collect(kCloudLayer3, "cloudsLayer3.enabled", live.clouds.layer3.enabled, g_base.clouds.layer3.enabled);
+#define CLOUD_COLLECT(key, field, ini, lo, hi) collect(kCloudExtra##key, ini, live.field, g_base.field);
+        CLOUD_FLOAT_CONTROLS(CLOUD_COLLECT)
+#undef CLOUD_COLLECT
+#undef CLOUD_FLOAT_CONTROLS
+        if (!save)
+        {
+            replies.emplace_back("Cloud settings restored from comfyatmos.ini.");
+            return replies;
+        }
+        if (values.empty())
+            return { "No cloud settings to save." };
+        std::string error;
+        if (!TuneWriteIni(values, error))
+            return { error };
+        LoadSettings(ConfigIniPath());
+        reloaded = true;
+        return { "Cloud settings saved to comfyatmos.ini." };
+    }
+
+    std::vector<std::string> ZoneTune(const char* args, bool& reloaded)
+    {
+        const int area = ClientAreaId();
+        const CloudZonePreset* preset = nullptr;
+        for (const auto& entry : g_base.clouds.presets)
+        {
+            for (int id : entry.areaIds)
+                if (id == area)
+                    preset = &entry;
+            if (preset)
+                break;
+        }
+        if (!preset)
+            return { "This area has no cloud preset. Assign it in comfyatmos.ini first." };
+
+        char fields[96];
+        snprintf(fields, sizeof(fields), "%.8g %.8g %.8g %.8g %.8g", preset->speedMult, preset->coverageAdd,
+            preset->darken, preset->tintMix, preset->weatherBlendSpeedMult);
+        unsigned revision = 2166136261u;
+        for (unsigned char ch : preset->name + " " + fields)
+            revision = (revision ^ ch) * 16777619u;
+        for (int id : preset->areaIds)
+            revision = (revision ^ static_cast<unsigned>(id)) * 16777619u;
+        if (!*args)
+            return { "cloud-zone " + std::to_string(area) + " " + std::to_string(revision) + " " +
+                fields + " " + preset->name };
+
+        int target = -1;
+        unsigned loadedRevision = 0;
+        float speed = 0, coverage = 0, darken = 0, tint = 0, weather = 0;
+        char extra[2];
+        if (sscanf_s(args, "%d %u %f %f %f %f %f %1s", &target, &loadedRevision, &speed, &coverage, &darken, &tint, &weather,
+                     extra, static_cast<unsigned>(sizeof(extra))) != 7 ||
+            !std::isfinite(speed) || !std::isfinite(coverage) || !std::isfinite(darken) ||
+            !std::isfinite(tint) || !std::isfinite(weather))
+            return { "Enter five numeric preset values." };
+        if (target != area)
+            return { "The area changed. Load the current preset before saving." };
+        if (loadedRevision != revision)
+            return { "The preset changed. Load it again before saving." };
+        WIN32_FILE_ATTRIBUTE_DATA current = {};
+        if (GetFileAttributesExW(ConfigIniPath(), GetFileExInfoStandard, &current) && ConfigIniChanged(current))
+            return { "The INI changed. Reload it and load the zone preset again before saving." };
+        const std::string prefix = "Preset:" + preset->name + ".";
+        std::map<std::string, std::string> values = {
+            { prefix + "SpeedMult", std::to_string(Clamp(speed, 0.0f, 10.0f)) },
+            { prefix + "CoverageAdd", std::to_string(Clamp(coverage, -1.0f, 1.0f)) },
+            { prefix + "Darken", std::to_string(Clamp(darken, 0.0f, 4.0f)) },
+            { prefix + "TintMix", std::to_string(Clamp(tint, 0.0f, 2.0f)) },
+            { prefix + "WeatherBlendSpeedMult", std::to_string(Clamp(weather, 0.05f, 10.0f)) },
+        };
+        std::string error;
+        if (!TuneWriteIni(values, error))
+            return { error };
+        LoadSettings(ConfigIniPath());
+        reloaded = true;
+        return { "cloud-zone-saved", "Saved cloud preset " + preset->name + " to comfyatmos.ini." };
     }
 
     // False when this is not the WoW.exe the addresses were found in, or [general] sliders = 0.
@@ -992,6 +1202,12 @@ namespace
             g_tuneText.push_back(std::string(kStatsLen, ' '));
             g_stats = registerFn("comfyStats", nullptr, 0, g_tuneText.back().c_str(), nullptr, kCategory, 0, nullptr);
         }
+        g_cloudStatus = lookup("comfyCloudStatus");
+        if (!g_cloudStatus)
+        {
+            g_tuneText.emplace_back(kCloudStatusLen, ' ');
+            g_cloudStatus = registerFn("comfyCloudStatus", nullptr, 0, g_tuneText.back().c_str(), nullptr, kCategory, 0, nullptr);
+        }
         g_timeSet = lookup("comfyTimeSet");
         if (!g_timeSet)
             g_timeSet = registerFn("comfyTimeSet", nullptr, 0, "", nullptr, kCategory, 0, nullptr);
@@ -1012,8 +1228,27 @@ namespace
     }
 }
 
-void CVarsAfterLoad()
+void CVarsAfterLoad(bool externalEdit)
 {
+    if (externalEdit && g_ready)
+    {
+        for (int k = 0; k < kKnobs; ++k)
+        {
+            Slot& slot = g_slots[k];
+            if (!slot.seen && !slot.blocked)
+                continue;
+            char before[32], after[32];
+            DefaultFor(k, g_base, before, sizeof(before));
+            DefaultFor(k, g_cfg, after, sizeof(after));
+            if (strcmp(before, after) == 0)
+                continue;
+            slot.blocked = true;
+            slot.seen = false;
+            slot.changeSeq = 0;
+            strcpy_s(slot.sync, after);
+            g_notices.emplace_back(std::string("ini-cvar ") + kNames[k] + " " + slot.last + " " + after);
+        }
+    }
     g_base = g_cfg;
     g_haveBase = true;
     Apply(g_cfg);
@@ -1066,12 +1301,18 @@ bool CVarsPoll()
         if (!s.cvar || !SafeCopy(reinterpret_cast<uintptr_t>(s.cvar) + 0x20, &str, 4) || !str ||
             !SafeString(str, buf, sizeof(buf)))
             continue;
-        if (s.seen && strcmp(buf, s.last) == 0)
+        if ((s.seen || s.blocked) && strcmp(buf, s.last) == 0)
             continue;
+        if (s.blocked && strcmp(buf, s.sync) == 0)
+        {
+            strcpy_s(s.last, buf);
+            continue;
+        }
+        if (s.seen || s.blocked)
+            s.changeSeq = ++g_changeSeq;
+        s.blocked = false;
         strcpy_s(s.last, buf);
         s.value = static_cast<float>(atof(buf));
-        if (s.seen)
-            s.changeSeq = ++g_changeSeq;
         s.seen = true;
         changed = true;
         Log("--- control: %s = %s ---", kNames[k], buf);
@@ -1109,7 +1350,16 @@ bool CVarsPoll()
         if (seq && rest && (*rest == ' ' || !*rest))
         {
             bool reloaded = false;
-            const std::vector<std::string> lines = TuneRun(*rest ? rest + 1 : "", reloaded);
+            const char* command = *rest ? rest + 1 : "";
+            std::vector<std::string> lines;
+            if (strcmp(command, "cloud save") == 0)
+                lines = CloudTune(true, reloaded);
+            else if (strcmp(command, "cloud discard") == 0)
+                lines = CloudTune(false, reloaded);
+            else if (strcmp(command, "zone") == 0 || strncmp(command, "zone ", 5) == 0)
+                lines = ZoneTune(strlen(command) > 4 ? command + 5 : "", reloaded);
+            else
+                lines = TuneRun(command, reloaded);
             if (reloaded)
             {
                 CVarsAfterLoad();
@@ -1238,6 +1488,18 @@ void CVarsTime()
 
 void CVarsStats(const std::string& text)
 {
+    if (g_cloudStatus)
+    {
+        char status[kCloudStatusLen + 1] = {};
+        CloudsStatusText(status, sizeof(status));
+        const size_t len = strlen(status);
+        memset(status + len, ' ', kCloudStatusLen - len);
+        DWORD ptr = 0;
+        char current[kCloudStatusLen + 2];
+        if (SafeCopy(reinterpret_cast<uintptr_t>(g_cloudStatus) + 0x20, &ptr, 4) && ptr &&
+            SafeString(ptr, current, sizeof(current)) && strlen(current) == kCloudStatusLen)
+            SafeWrite(ptr, status, kCloudStatusLen);
+    }
     if (!g_ready || !g_stats)
         return;
     DWORD str = 0;

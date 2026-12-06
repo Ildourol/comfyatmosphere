@@ -10,6 +10,7 @@ namespace
 {
     std::vector<ConfigKey>             g_keys;
     std::map<std::string, std::string> g_overrides;
+    WIN32_FILE_ATTRIBUTE_DATA          g_iniStamp = {};
     wchar_t                            g_ini[MAX_PATH] = {};
 
     std::string Narrow(const wchar_t* w)
@@ -41,6 +42,12 @@ namespace
 }
 
 const std::vector<ConfigKey>& ConfigKeys() { return g_keys; }
+bool ConfigIniChanged(const WIN32_FILE_ATTRIBUTE_DATA& current)
+{
+    return CompareFileTime(&current.ftLastWriteTime, &g_iniStamp.ftLastWriteTime) != 0 ||
+           current.nFileSizeHigh != g_iniStamp.nFileSizeHigh || current.nFileSizeLow != g_iniStamp.nFileSizeLow;
+}
+
 const wchar_t* ConfigIniPath() { return g_ini; }
 std::map<std::string, std::string>& ConfigOverrides() { return g_overrides; }
 
@@ -284,6 +291,9 @@ void LoadSettings(const wchar_t* ini)
     if (ini != g_ini)
         wcsncpy_s(g_ini, ini, _TRUNCATE);
 
+    g_iniStamp = {};
+    GetFileAttributesExW(ini, GetFileExInfoStandard, &g_iniStamp);
+
     s.fog.enabled      = GetB(kFog, L"enabled", s.fog.enabled, ini);
     s.fog.density      = Clamp(GetF(kFog, L"density",      s.fog.density,      ini), 0.0f, 0.1f);
     s.fog.height       = Clamp(GetF(kFog, L"height",       s.fog.height,       ini), 1.0f, 2000.0f);
@@ -324,6 +334,7 @@ void LoadSettings(const wchar_t* ini)
     s.client.weatherMgrAddr = GetX(kClient, L"weatherMgrAddr", s.client.weatherMgrAddr, ini);
 
     s.sky.clouds        = GetB(kSky, L"clouds", s.sky.clouds, ini);
+    s.sky.hideOriginalClouds = GetB(kSky, L"hideOriginalClouds", s.sky.hideOriginalClouds, ini);
     s.sky.gameClouds    = GetB(kSky, L"gameClouds", s.sky.gameClouds, ini);
     s.sky.hideRainStreaks = GetB(kSky, L"hideRainStreaks", s.sky.hideRainStreaks, ini);
     s.sky.hideRainClouds = GetB(kSky, L"hideRainClouds", s.sky.hideRainClouds, ini);
@@ -418,6 +429,8 @@ void LoadSettings(const wchar_t* ini)
     cl.presetLog      = GetB(kClouds, L"presetLog", cl.presetLog, ini);
 
     cl.layer1.enabled = true;
+    cl.sky2ShapeWindSpeed = Clamp(GetF(kClouds, L"sky2ShapeWindSpeed", cl.windSpeed, ini), 0.0f, 500.0f);
+    cl.animationSpeed = Clamp(GetF(kClouds, L"animationSpeed", cl.animationSpeed, ini), 0.0f, 10.0f);
     LoadCloudLayer(kCloudsL1, cl.layer1, ini);
 
     cl.layer2.enabled   = false;
@@ -772,6 +785,7 @@ void LoadSettings(const wchar_t* ini)
     s.hook        = GetB(kGeneral, L"hook",        s.hook,        ini);
     s.sliders     = GetB(kGeneral, L"sliders",     s.sliders,     ini);
     s.master      = GetB(kGeneral, L"enabled",     s.master,      ini);
+    s.autoReloadIni = GetB(kGeneral, L"autoReloadIni", s.autoReloadIni, ini);
     s.hotkeys     = GetB(kGeneral, L"hotkeys",     s.hotkeys,     ini);
     s.reloadKey   = GetI(kGeneral, L"reloadKey",   s.reloadKey,   ini);
     s.probeKey    = GetI(kGeneral, L"probeKey",    s.probeKey,    ini);

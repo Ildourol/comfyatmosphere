@@ -351,8 +351,8 @@ float4 main(I i) : COLOR
     // Frame & animation state
     DWORD                   g_frame        = 0;
     double                  g_lastFrameAt  = -1.0;
-    double                  g_animTime     = 0.0;
-    double                  g_animTimeRaw  = 0.0;
+    double                  g_animTime[3] = {};
+    double                  g_sky2ShapeClock = 0.0;
     double                  g_style0Offset = 0.0;   // extra wind offset when zoneSpeedMult != 1 in style 0
     float                   g_overcast     = 0.0f;  // style 0 exponential weather blend
     double                  g_overcastLast = 0.0;
@@ -1122,9 +1122,11 @@ float4 main(I i) : COLOR
 
         const float rain = (cl.style == 1) ? g_rainBlend : g_overcast;
         const float wr = cl.windDeg * 0.0174532925f;
-        const float wind[2] = { cosf(wr) * cl.windSpeed, sinf(wr) * cl.windSpeed };
+        const float windSpeed = cl.style == 1 ? cl.sky2ShapeWindSpeed : cl.windSpeed;
+        const float wind[2] = { cosf(wr) * windSpeed, sinf(wr) * windSpeed };
         const double now = UtcSeconds();
-        const double shapeClock = now + (cl.zonePresets ? g_style0Offset : 0.0);
+        const double shapeClock = cl.style == 1 && g_sky2ShapeClock > 0.0
+            ? g_sky2ShapeClock : now + (cl.zonePresets ? g_style0Offset : 0.0);
 
         if (g_atlas && (cl.style == 0 || (cl.shapesOn && cl.shapes > 0.0f) || cl.testShape >= 0))
             FindShapes(cl, cam, shapeClock, wind, rain, view, g_shapes);
@@ -1251,18 +1253,12 @@ float4 main(I i) : COLOR
                 DrawQuad(dev, w, h, quadZ);
                 any = true;
             }
-            const float t2 = static_cast<float>(fmod(g_animTimeRaw * cl.layer2.timeScale, 36000.0));
-            const float t3 = static_cast<float>(fmod(g_animTimeRaw * cl.layer3.timeScale, 36000.0));
-            if (cl.layer2.enabled && DrawWowLayer(dev, cl, cl.layer2, t2, inv, sun, wowLit, wowShade, false, w, h, quadZ))
-                any = true;
-            if (cl.layer3.enabled && DrawWowLayer(dev, cl, cl.layer3, t3, inv, sun, wowLit, wowShade, false, w, h, quadZ))
-                any = true;
         }
         else
         {
-            const float t1 = static_cast<float>(fmod(g_animTime, 36000.0));
-            const float t2 = static_cast<float>(fmod(g_animTimeRaw * cl.layer2.timeScale, 36000.0));
-            const float t3 = static_cast<float>(fmod(g_animTimeRaw * cl.layer3.timeScale, 36000.0));
+            const float t1 = static_cast<float>(fmod(g_animTime[0], 36000.0));
+            const float t2 = static_cast<float>(fmod(g_animTime[1], 36000.0));
+            const float t3 = static_cast<float>(fmod(g_animTime[2], 36000.0));
             CloudLayerSettings l1 = cl.layer1;
             l1.noiseSeed = 0.0f;
             if (DrawWowLayer(dev, cl, l1, t1, inv, sun, wowLit, wowShade, true, w, h, quadZ))
@@ -1448,8 +1444,13 @@ void CloudsFrameEnd()
     g_zoneTintMix               = StepToward(g_zoneTintMix,             targetTintMix, cl.zoneTintMixBlendSpeed * dt);
     g_zoneWeatherBlendSpeedMult = StepToward(g_zoneWeatherBlendSpeedMult, targetWxMult, cl.zoneWeatherBlendSpeedMultBlendSpeed * dt);
 
-    g_animTime    += static_cast<double>(dt) * cl.layer1.timeScale * (cl.zonePresets ? g_zoneSpeedMult : 1.0f);
-    g_animTimeRaw += static_cast<double>(dt) * (cl.zonePresets ? g_zoneSpeedMult : 1.0f);
+    const double animDt = static_cast<double>(dt) * cl.animationSpeed * (cl.zonePresets ? g_zoneSpeedMult : 1.0f);
+    if (g_sky2ShapeClock == 0.0)
+        g_sky2ShapeClock = UtcSeconds();
+    g_sky2ShapeClock += animDt;
+    g_animTime[0] += animDt * cl.layer1.timeScale;
+    g_animTime[1] += animDt * cl.layer2.timeScale;
+    g_animTime[2] += animDt * cl.layer3.timeScale;
     g_style0Offset += static_cast<double>(dt) * (static_cast<double>(g_zoneSpeedMult) - 1.0);
 
     if (cl.presetLog && (g_frame % 60) == 0)
@@ -1474,6 +1475,20 @@ void CloudsReset()
     g_failed       = false;
     g_sampleFailed = false;
     g_skyValid     = false;
+}
+
+void CloudsStatusText(char* out, size_t capacity)
+{
+    const auto& cl = g_cfg.clouds;
+    const int idx = FindPresetForArea(cl, g_lastAreaId);
+    const char* preset = idx >= 0 ? cl.presets[idx].name.c_str() : "none";
+    const char* source = nullptr;
+    float grade = 0.0f;
+    const int type = WeatherEffective(grade, source);
+    const char* weather = type == 1 ? "Rain" : type == 2 ? "Snow" : type == 3 ? "Dust" : "Clear";
+    snprintf(out, capacity, "Area %d | Preset: %.48s%s\n%s %.0f%% (%s) | Cloud blend %.0f%%",
+        g_lastAreaId, preset, cl.zonePresets ? "" : " (disabled)", weather, grade * 100.0f,
+        source ? source : "unknown", (cl.style == 1 ? g_rainBlend : g_overcast) * 100.0f);
 }
 
 void CloudsProbe()

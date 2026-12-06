@@ -379,7 +379,7 @@ namespace
 
         for (const auto& kv : values)
         {
-            const size_t dot = kv.first.find('.');
+            const size_t dot = kv.first.rfind('.');
             const std::string sec = kv.first.substr(0, dot), key = kv.first.substr(dot + 1);
             int inSection = -1, lastKey = -1;
             bool done = false;

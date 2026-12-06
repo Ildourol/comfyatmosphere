@@ -2021,7 +2021,7 @@ local ENTRIES = {
 		desc = "How often a cloud takes a shape: a turtle, a kodo, a fish. 0 never.",
 		type = "slider",
 		cvar = "comfyCloudShapes",
-		dependency = { "comfyCloudShapesOn", "1" },
+		dependency = { "comfyClouds", "1", "comfyCloudShapesOn", "1" },
 		minval = 0,
 		maxval = 100,   -- 50 until 2026-10-11
 		step = 1,
@@ -2033,7 +2033,7 @@ local ENTRIES = {
 		desc = "How big a shaped cloud is, in yards across. Bigger shapes also come further apart.",
 		type = "slider",
 		cvar = "comfyCloudShapeSize",
-		dependency = { "comfyCloudShapesOn", "1" },
+		dependency = { "comfyClouds", "1", "comfyCloudShapesOn", "1" },
 		minval = 1000,
 		maxval = 6000,
 		step = 100,
@@ -2045,7 +2045,7 @@ local ENTRIES = {
 		desc = "How much the billows change a shaped cloud's outline, in percent. More makes a shape harder to see.",
 		type = "slider",
 		cvar = "comfyCloudShapeBillows",
-		dependency = { "comfyCloudShapesOn", "1" },
+		dependency = { "comfyClouds", "1", "comfyCloudShapesOn", "1" },
 		minval = 0,
 		maxval = 100,
 		step = 5,
@@ -2057,7 +2057,7 @@ local ENTRIES = {
 		desc = "How much the clouds are cleared round a shaped cloud, in percent, so it stands on its own. The gap follows the shape's outline, with a fluffy rim.",
 		type = "slider",
 		cvar = "comfyCloudClearing",
-		dependency = { "comfyCloudShapesOn", "1" },
+		dependency = { "comfyClouds", "1", "comfyCloudShapesOn", "1" },
 		minval = 0,
 		maxval = 100,
 		step = 5,
@@ -2069,7 +2069,7 @@ local ENTRIES = {
 		desc = "How far the clear gap round a shaped cloud reaches out from its outline, in percent. 0 hugs the edge.",
 		type = "slider",
 		cvar = "comfyCloudCutoutWidth",
-		dependency = { "comfyCloudShapesOn", "1" },
+		dependency = { "comfyClouds", "1", "comfyCloudShapesOn", "1" },
 		minval = 0,
 		maxval = 100,
 		step = 5,
@@ -2090,7 +2090,7 @@ local ENTRIES = {
 		desc = "Curves the cloud plane into a dome so clouds near the horizon look rounder instead of stretched flat, in percent.",
 		type = "slider",
 		cvar = "comfyCloudDome",
-		dependency = { "comfyClouds", "1" },
+		dependency = { "comfyClouds", "1", "comfyCloudStyle", "0" },
 		minval = 0,
 		maxval = 100,
 		step = 5,
@@ -2101,14 +2101,14 @@ local ENTRIES = {
 		desc = "Applies Breath of the Wild 3-tone painted cel shading bands to Cumulus clouds (always active in BotW 3-Tone style).",
 		type = "checkbutton",
 		cvar = "comfyCloudCelShading",
-		dependency = { "comfyClouds", "1" },
+		dependency = { "comfyClouds", "1", "comfyCloudStyle", "0" },
 	},
 	{
 		name = "COMFYATMOSPHERE_CLOUD_BAND_SOFT",
 		desc = "Softness of the 3-tone cel shading bands, in percent. Lower gives crisper painted bands.",
 		type = "slider",
 		cvar = "comfyCloudBandSoftness",
-		dependency = { "comfyClouds", "1", "comfyCloudStyle", "1" },
+		dependency = { "comfyClouds", "1", "comfyCloudStyle", "0", "comfyCloudCelShading", "1" },
 		minval = 1,
 		maxval = 30,
 		step = 1,
@@ -2137,7 +2137,7 @@ local ENTRIES = {
 		desc = "Makes clear daytime clouds softer and more translucent while keeping night and stormy clouds opaque, in percent.",
 		type = "slider",
 		cvar = "comfyCloudDayTrans",
-		dependency = { "comfyClouds", "1", "comfyCloudStyle", "1" },
+		dependency = { "comfyClouds", "1", "comfyCloudStyle", "1", "comfyCloudDayEnabled", "1" },
 		minval = 0,
 		maxval = 90,
 		step = 5,
@@ -2199,7 +2199,7 @@ local ENTRIES = {
 		desc = "Sky coverage of Cloud Layer 2, in percent.",
 		type = "slider",
 		cvar = "comfyCloudLayer2Cover",
-		dependency = { "comfyCloudLayer2", "1" },
+		dependency = { "comfyClouds", "1", "comfyCloudStyle", "1", "comfyCloudLayer2", "1" },
 		minval = 0,
 		maxval = 100,
 		step = 5,
@@ -2217,7 +2217,7 @@ local ENTRIES = {
 		desc = "Sky coverage of Cloud Layer 3, in percent.",
 		type = "slider",
 		cvar = "comfyCloudLayer3Cover",
-		dependency = { "comfyCloudLayer3", "1" },
+		dependency = { "comfyClouds", "1", "comfyCloudStyle", "1", "comfyCloudLayer3", "1" },
 		minval = 0,
 		maxval = 100,
 		step = 5,
@@ -2674,6 +2674,93 @@ local WINDOW_VALUE_TEXT = {
 	anisotropic = { "Off (1x)", "2x", "4x", "8x", "16x" },
 	weatherDensity = { "Off", "Low", "Medium", "High" },
 };
+
+-- Sky #2 controls use the same units as comfyatmos.ini.
+for _, setting in ipairs({
+	{ "L1Scale", "Scale", "Higher values make the clouds smaller.", 0.1, 20, 0.05 },
+	{ "L1Cover", "Coverage", "Fraction of the sky the layer covers.", 0, 1, 0.01 },
+	{ "L1Opacity", "Opacity", "How solid the clouds appear.", 0, 2, 0.05 },
+	{ "L1Softness", "Edge Softness", "Higher values soften the cloud edges.", 0.01, 0.5, 0.01 },
+	{ "L1Horizon", "Horizon Fade", "How much the clouds fade toward the horizon.", 0, 1, 0.01 },
+	{ "L1Dome", "Dome Curvature", "Higher values round the cloud dome.", 0, 2, 0.01 },
+	{ "L1WindX", "Wind X", "Drift along the X axis in noise units per second.", -1, 1, 0.005 },
+	{ "L1WindY", "Wind Y", "Drift along the Y axis in noise units per second.", -1, 1, 0.005 },
+	{ "L1Speed", "Layer Speed", "Multiplies drift and shape evolution. 0 freezes this layer.", 0, 10, 0.01 },
+	{ "L1Band", "Band Softness", "Lower values sharpen the cel-shading bands.", 0.005, 0.5, 0.005 },
+	{ "L2Scale", "Scale", "Higher values make the clouds smaller.", 0.1, 20, 0.05, "comfyCloudLayer2", "1" },
+	{ "L2Opacity", "Opacity", "How solid the clouds appear.", 0, 2, 0.05, "comfyCloudLayer2", "1" },
+	{ "L2Softness", "Edge Softness", "Higher values soften the cloud edges.", 0.01, 0.5, 0.01, "comfyCloudLayer2", "1" },
+	{ "L2Horizon", "Horizon Fade", "How much the clouds fade toward the horizon.", 0, 1, 0.01, "comfyCloudLayer2", "1" },
+	{ "L2Dome", "Dome Curvature", "Higher values round the cloud dome.", 0, 2, 0.01, "comfyCloudLayer2", "1" },
+	{ "L2WindX", "Wind X", "Drift along the X axis in noise units per second.", -1, 1, 0.005, "comfyCloudLayer2", "1" },
+	{ "L2WindY", "Wind Y", "Drift along the Y axis in noise units per second.", -1, 1, 0.005, "comfyCloudLayer2", "1" },
+	{ "L2Speed", "Layer Speed", "Multiplies drift and shape evolution. 0 freezes this layer.", 0, 10, 0.01, "comfyCloudLayer2", "1" },
+	{ "L2Evolve", "Shape Evolution", "How much the layer changes shape as it moves.", 0, 5, 0.01, "comfyCloudLayer2", "1" },
+	{ "L2Detail", "Fine Detail", "Weight of the finer cloud textures.", 0, 5, 0.1, "comfyCloudLayer2", "1" },
+	{ "L2Band", "Band Softness", "Lower values sharpen the cel-shading bands.", 0.005, 0.5, 0.005, "comfyCloudLayer2", "1" },
+	{ "L2RainCover", "Storm Coverage", "Cloud coverage during storms. Negative values inherit the main weather shift.", -1, 2, 0.01, "comfyCloudLayer2", "1" },
+	{ "L2RainOpacity", "Storm Opacity", "Opacity during storms. Negative values inherit the main weather shift.", -1, 2, 0.05, "comfyCloudLayer2", "1" },
+	{ "L3Scale", "Scale", "Higher values make the clouds smaller.", 0.1, 20, 0.05, "comfyCloudLayer3", "1" },
+	{ "L3Opacity", "Opacity", "How solid the clouds appear.", 0, 2, 0.05, "comfyCloudLayer3", "1" },
+	{ "L3Softness", "Edge Softness", "Higher values soften the cloud edges.", 0.01, 0.5, 0.01, "comfyCloudLayer3", "1" },
+	{ "L3Horizon", "Horizon Fade", "How much the clouds fade toward the horizon.", 0, 1, 0.01, "comfyCloudLayer3", "1" },
+	{ "L3Dome", "Dome Curvature", "Higher values round the cloud dome.", 0, 2, 0.01, "comfyCloudLayer3", "1" },
+	{ "L3WindX", "Wind X", "Drift along the X axis in noise units per second.", -1, 1, 0.005, "comfyCloudLayer3", "1" },
+	{ "L3WindY", "Wind Y", "Drift along the Y axis in noise units per second.", -1, 1, 0.005, "comfyCloudLayer3", "1" },
+	{ "L3Speed", "Layer Speed", "Multiplies drift and shape evolution. 0 freezes this layer.", 0, 10, 0.01, "comfyCloudLayer3", "1" },
+	{ "L3Evolve", "Shape Evolution", "How much the layer changes shape as it moves.", 0, 5, 0.01, "comfyCloudLayer3", "1" },
+	{ "L3Detail", "Fine Detail", "Weight of the finer cloud textures.", 0, 5, 0.1, "comfyCloudLayer3", "1" },
+	{ "L3Band", "Band Softness", "Lower values sharpen the cel-shading bands.", 0.005, 0.5, 0.005, "comfyCloudLayer3", "1" },
+	{ "L3RainCover", "Storm Coverage", "Cloud coverage during storms. Negative values inherit the main weather shift.", -1, 2, 0.01, "comfyCloudLayer3", "1" },
+	{ "L3RainOpacity", "Storm Opacity", "Opacity during storms. Negative values inherit the main weather shift.", -1, 2, 0.05, "comfyCloudLayer3", "1" },
+	{ "Sky2ShapeWind", "Shaped Cloud Speed", "Drift of shaped clouds over Sky #2 in yards per second.", 0, 500, 1, "comfyCloudShapesOn", "1" },
+	{ "Sky2Speed", "Sky #2 Speed", "Multiplies the movement and shape evolution of every Sky #2 layer. 0 freezes all layers.", 0, 10, 0.01 },
+	{ "SunAzimuth", "Sun Azimuth", "Horizontal lighting direction when Follow Game Sun is off.", 0, 360, 1, "comfyCloudDynamicSun", "0" },
+	{ "SunElevation", "Sun Elevation", "Lighting height when Follow Game Sun is off.", -90, 90, 1, "comfyCloudDynamicSun", "0" },
+	{ "NightBrightness", "Night Brightness", "Cloud brightness at night.", 0, 1, 0.01 },
+	{ "ColorGain", "Color Gain", "Color multiplier for cloud vertex, texture factor, and material colors.", 0, 4, 0.05 },
+	{ "MinLit", "Minimum Brightness", "Minimum brightness for sampled cloud colors.", 0, 1, 0.01 },
+	{ "RainCover", "Storm Coverage", "Target coverage during storms.", 0, 2, 0.01 },
+	{ "RainOpacity", "Storm Opacity", "Target opacity during storms.", 0, 2, 0.05 },
+	{ "RainBlend", "Storm Blend Speed", "How quickly the clouds transition into and out of storms.", 0.01, 5, 0.01 },
+	{ "WeatherThreshold", "Weather Threshold", "Minimum reported weather intensity for storm clouds.", 0, 1, 0.01 },
+}) do
+    local dependency = { "comfyClouds", "1", "comfyCloudStyle", "1" };
+    if setting[7] then
+        table.insert(dependency, setting[7]);
+        table.insert(dependency, setting[8]);
+    end
+    table.insert(ENTRIES, {
+        cvar = "comfyCloud" .. setting[1], name = setting[2], desc = setting[3],
+        notDependency = setting[1] == "ColorGain" and {
+            "comfyCloudColorSource", "0", "comfyCloudColorSource", "1",
+            "comfyCloudColorSource", "5", "comfyCloudColorSource", "6",
+        } or nil,
+        type = "slider", minval = setting[4], maxval = setting[5], step = setting[6],
+        dependency = dependency,
+    });
+end
+for _, setting in ipairs({
+    { "HideOriginal", "Hide Original Clouds", "Hide the game's clouds while atmosphere effects are enabled." },
+    { "DynamicSun", "Follow Game Sun", "Use the game's sun direction for Sky #2 lighting." },
+    { "DayEnabled", "Clear-Day Transparency", "Make Sky #2 clouds more transparent during clear days." },
+}) do
+    table.insert(ENTRIES, {
+        cvar = "comfyCloud" .. setting[1], name = setting[2], desc = setting[3], type = "checkbutton",
+        dependency = setting[1] ~= "HideOriginal" and { "comfyClouds", "1", "comfyCloudStyle", "1" } or nil,
+    });
+end
+
+table.insert(ENTRIES, {
+    cvar = "comfyCloudColorSource", name = "Color Source",
+    desc = "Choose where Sky #2 gets its cloud colors.",
+    type = "slider", minval = 0, maxval = 6, step = 1,
+    dependency = { "comfyClouds", "1", "comfyCloudStyle", "1" },
+});
+WINDOW_VALUE_TEXT.comfyCloudColorSource = {
+    "Fixed", "Screen", "Cloud Vertices", "Texture Factor", "Material", "Sky Gradient", "Game Lighting",
+};
+
 local WINDOW_SECTIONS = {
 	{ "Presets", {} },  -- controls of its own (PresetsSectionBuild), synced with the tabs below
 	{ "Display", { "comfyAA", "comfyAAQuality", "comfySharpen", "gxMultisample", "anisotropic",
@@ -2694,14 +2781,29 @@ local WINDOW_SECTIONS = {
 	               "comfyShadowMidEvery", "comfyShadowTerrainLeaves", "comfyShadowHorizonDepth" } },
 	{ "Sky", { "comfyRays", "comfyRaysStrength", "comfyRaysSoften", "comfyRaysSmooth", "comfyRaysPasses", "comfyNightStrength",
 	           "comfyNightDarkness", "comfyRainDarkness", "comfyMoonlight" } },
-	{ "Clouds", { "comfyClouds", "comfyCloudStyle", "comfyCloudCover", "comfyCloudSoftness", "comfyCloudDome",
-	              "comfyCloudCelShading", "comfyCloudBandSoftness", "comfyCloudPuffiness", "comfyCloudScale",
-	              "comfyCloudLayerSoftness", "comfyCloudReshape", "comfyCloudSpeed", "comfyCloudTransition",
-	              "comfyCloudEvolve", "comfyCloudDetail", "comfyCloudTintMix", "comfyCloudDayTrans",
-	              "comfyCloudRainDarken", "comfyCloudZonePresets", "comfyCloudRenderScale",
-	              "comfyCloudLayer2", "comfyCloudLayer2Cover", "comfyCloudLayer3", "comfyCloudLayer3Cover",
-	              "comfyCloudShapesOn", "comfyCloudShapes", "comfyCloudShapeSize", "comfyCloudShapeBillows",
-	              "comfyCloudClearing", "comfyCloudCutoutWidth" } },
+	{ "Clouds", { "comfyClouds", "comfyCloudStyle", "comfyCloudHideOriginal", "comfyCloudShapesOn",
+	    "comfyCloudShapes", "comfyCloudShapeSize", "comfyCloudShapeBillows", "comfyCloudClearing",
+	    "comfyCloudCutoutWidth" } },
+	{ "Sky #1", { "comfyCloudSpeed", "comfyCloudCover", "comfyCloudSoftness", "comfyCloudDome",
+	    "comfyCloudCelShading", "comfyCloudBandSoftness", "comfyCloudPuffiness", "comfyCloudScale",
+	    "comfyCloudLayerSoftness", "comfyCloudReshape", "comfyCloudTransition" } },
+	{ "Sky #2", { "comfyCloudSky2Speed", "comfyCloudRenderScale", "comfyCloudZonePresets", "comfyCloudL1Scale",
+	    "comfyCloudL1Cover", "comfyCloudL1Opacity", "comfyCloudL1Softness", "comfyCloudL1Horizon",
+	    "comfyCloudL1Dome", "comfyCloudL1WindX", "comfyCloudL1WindY", "comfyCloudL1Speed",
+	    "comfyCloudEvolve", "comfyCloudDetail", "comfyCloudL1Band", "comfyCloudSky2ShapeWind" } },
+	{ "Sky #2 Layer 2", { "comfyCloudLayer2", "comfyCloudL2Scale", "comfyCloudLayer2Cover", "comfyCloudL2Opacity",
+	    "comfyCloudL2Softness", "comfyCloudL2Horizon", "comfyCloudL2Dome", "comfyCloudL2WindX",
+	    "comfyCloudL2WindY", "comfyCloudL2Speed", "comfyCloudL2Evolve", "comfyCloudL2Detail",
+	    "comfyCloudL2Band", "comfyCloudL2RainCover", "comfyCloudL2RainOpacity" } },
+	{ "Sky #2 Layer 3", { "comfyCloudLayer3", "comfyCloudL3Scale", "comfyCloudLayer3Cover", "comfyCloudL3Opacity",
+	    "comfyCloudL3Softness", "comfyCloudL3Horizon", "comfyCloudL3Dome", "comfyCloudL3WindX",
+	    "comfyCloudL3WindY", "comfyCloudL3Speed", "comfyCloudL3Evolve", "comfyCloudL3Detail",
+	    "comfyCloudL3Band", "comfyCloudL3RainCover", "comfyCloudL3RainOpacity" } },
+	{ "Sky #2 Lighting", { "comfyCloudColorSource", "comfyCloudDynamicSun", "comfyCloudSunAzimuth", "comfyCloudSunElevation", "comfyCloudNightBrightness",
+	    "comfyCloudTintMix", "comfyCloudColorGain", "comfyCloudMinLit" } },
+	{ "Cloud Zone", {} },
+	{ "Sky #2 Weather", { "comfyCloudRainCover", "comfyCloudRainOpacity", "comfyCloudRainDarken", "comfyCloudRainBlend",
+	    "comfyCloudWeatherThreshold", "comfyCloudDayEnabled", "comfyCloudDayTrans" } },
 	{ "Color", { "comfyColor", "comfyDaySaturation", "comfyNightSaturation", "comfyGameGlow" } },
 	{ "Grass", { "comfyGrass", "comfyGrassWind", "comfyGrassSpeed", "comfyGrassWaveLength", "comfyGrassWindDir",
 	             "comfyGrassLean", "comfyGrassParting", "comfyGrassPartingRadius", "frillDensity" } },
@@ -2724,6 +2826,7 @@ local CHIP_GAP = 0;
 local window = nil;
 local windowControls = {};
 local windowRefreshing = false;
+local cloudSectionChips = {};
 local pendingMsaaFormatIndex = nil;
 
 local function GetSupportedMsaaList()
@@ -2858,17 +2961,22 @@ local function WindowRefresh()
 	end
 
 	local masterOff = HasCVar(WINDOW_MASTER) and GetCVar(WINDOW_MASTER) ~= "1";
+	local cloudsOn = not masterOff and HasCVar("comfyClouds") and GetCVar("comfyClouds") == "1";
+	local style = HasCVar("comfyCloudStyle") and GetCVar("comfyCloudStyle");
+	for _, chip in ipairs(cloudSectionChips) do
+		chip.text:SetAlpha(cloudsOn and style == chip.cloudStyle and 1 or 0.45);
+	end
 	for _, control in ipairs(windowControls) do
 		local option = control.option;
 		local enabled = true;
 		-- All comfy* controls (except the master toggle itself) require comfyAtmosphere == "1".
-		if masterOff and option.cvar ~= WINDOW_MASTER and string.sub(option.cvar, 1, 5) == "comfy" then
+		if masterOff and option.cvar ~= WINDOW_MASTER and option.cvar and string.sub(option.cvar, 1, 5) == "comfy" then
 			enabled = false;
 		end
 		-- A dependency is pairs of a CVar and the value it needs; every pair must hold.
 		if enabled and option.dependency then
 			for i = 1, table.getn(option.dependency), 2 do
-				if GetCVar(option.dependency[i]) ~= option.dependency[i + 1] then
+				if not HasCVar(option.dependency[i]) or GetCVar(option.dependency[i]) ~= option.dependency[i + 1] then
 					enabled = false;
 				end
 			end
@@ -2910,6 +3018,16 @@ local function WindowRefresh()
 			WindowSliderText(control);
 			control.frame:EnableMouse(enabled);
 			control.frame:SetAlpha(enabled and 1 or 0.4);
+			if control.edit then
+				if not enabled then
+					control.edit:ClearFocus();
+				end
+				control.edit:EnableMouse(enabled);
+				control.edit:SetAlpha(enabled and 1 or 0.4);
+				if not control.edit.comfyFocused then
+					control.edit:SetText(tostring(raw));
+				end
+			end
 			local fname = control.frame:GetName();
 			local lbl = getglobal(fname .. "Text");
 			local low = getglobal(fname .. "Low");
@@ -2954,6 +3072,83 @@ local function GreyButton(button)
 	button:SetPushedTexture("Interface\\Buttons\\UI-Panel-Button-Disabled-Down");
 	button:GetPushedTexture():SetTexCoord(0, 0.625, 0, 0.6875);
 	button:SetTextColor(1, 1, 1);
+end
+
+local zoneEditor = { fields = {} };
+
+local function CloudZoneBuild(parent, y)
+	local status = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+	status:SetPoint("TOPLEFT", parent, "TOPLEFT", 5, y);
+	status:SetWidth(CONTENT_WIDTH - 10);
+	status:SetJustifyH("LEFT");
+	status:SetText("Waiting for cloud diagnostics...");
+	local elapsed = 1;
+	parent:SetScript("OnUpdate", function()
+		elapsed = elapsed + arg1;
+		if elapsed >= 0.5 then
+			elapsed = 0;
+			local text = GetCVar("comfyCloudStatus");
+			if string.find(text, "%S") then
+				status:SetText((string.gsub(text, "%s+$", "")));
+			end
+		end
+	end);
+	y = y - 56;
+
+	local function AddButton(label, callback)
+		local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate");
+		button:SetWidth(CONTENT_WIDTH - 12);
+		button:SetHeight(22);
+		button:SetPoint("TOPLEFT", parent, "TOPLEFT", 6, y);
+		button:SetText(label);
+		button:SetScript("OnClick", callback);
+		y = y - 28;
+		return button;
+	end
+	AddButton("Load Current Zone Preset", function()
+		zoneEditor.area = nil;
+		zoneEditor.save:Disable();
+		zoneEditor.title:SetText("Select Load Current Zone Preset");
+		for _, field in ipairs(zoneEditor.fields) do
+			field:SetText("");
+		end
+		SlashCmdList["COMFYATMOS"]("zone");
+	end);
+	zoneEditor.title = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall");
+	zoneEditor.title:SetPoint("TOPLEFT", parent, "TOPLEFT", 6, y - 3);
+	zoneEditor.title:SetWidth(CONTENT_WIDTH - 12);
+	zoneEditor.title:SetJustifyH("LEFT");
+	zoneEditor.title:SetText("Select Load Current Zone Preset");
+	y = y - 28;
+	for i, label in ipairs({ "Speed Multiplier", "Coverage Offset", "Darkening Multiplier", "Sky Tint", "Weather Blend Multiplier" }) do
+		local text = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+		text:SetPoint("TOPLEFT", parent, "TOPLEFT", 6, y - 4);
+		text:SetText(label);
+		local field = CreateFrame("EditBox", "ComfyAtmosphereCloudZoneValue" .. i, parent, "InputBoxTemplate");
+		field:SetWidth(52);
+		field:SetHeight(20);
+		field:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -8, y);
+		field:SetAutoFocus(false);
+		field:SetMaxLetters(12);
+		field:SetScript("OnEnterPressed", function() this:ClearFocus(); end);
+		field:SetScript("OnEscapePressed", function() this:ClearFocus(); end);
+		zoneEditor.fields[i] = field;
+		y = y - 25;
+	end
+	zoneEditor.save = AddButton("Save Zone Preset to INI", function()
+		local values = { zoneEditor.area, zoneEditor.revision };
+		for _, field in ipairs(zoneEditor.fields) do
+			local value = tonumber(field:GetText());
+			if not value then
+				Say("Enter a number in every preset field.");
+				return;
+			end
+			table.insert(values, string.format("%.8g", value));
+		end
+		SlashCmdList["COMFYATMOS"]("zone " .. table.concat(values, " "));
+	end);
+	zoneEditor.save:Disable();
+	return y;
 end
 
 local function WindowBuild()
@@ -3126,6 +3321,31 @@ local function WindowBuild()
 				WindowSliderText(this.comfyControl);
 				WindowRefresh();
 			end);
+			if option.cvar and string.find(option.cvar, "^comfyCloud") and not names then
+				slider:SetWidth(width - 86);
+				local edit = CreateFrame("EditBox", name .. "Value", parent, "InputBoxTemplate");
+				edit:SetWidth(56);
+				edit:SetHeight(20);
+				edit:SetPoint("LEFT", slider, "RIGHT", 12, 0);
+				edit:SetAutoFocus(false);
+				edit:SetMaxLetters(12);
+				edit:SetScript("OnEditFocusGained", function() this.comfyFocused = true; end);
+				edit:SetScript("OnEditFocusLost", function() this.comfyFocused = false; end);
+				edit:SetScript("OnEnterPressed", function()
+					local value = tonumber(this:GetText());
+					if value then
+						value = math.max(option.minval, math.min(option.maxval, value));
+						SetCVar(option.cvar, string.format("%.6g", value));
+					end
+					this:ClearFocus();
+					WindowRefresh();
+				end);
+				edit:SetScript("OnEscapePressed", function()
+					this:ClearFocus();
+					WindowRefresh();
+				end);
+				control.edit = edit;
+			end
 			slider.comfyControl = control;
 			control.frame = slider;
 			y = y - 50;
@@ -3161,6 +3381,11 @@ local function WindowBuild()
 		text:SetPoint("CENTER", chip, "CENTER", 0, 0);
 		text:SetText(WINDOW_SECTIONS[t][1]);
 		chip.text = text;
+		local title = WINDOW_SECTIONS[t][1];
+		if title == "Sky #1" or string.find(title, "^Sky #2") then
+			chip.cloudStyle = title == "Sky #1" and "0" or "1";
+			table.insert(cloudSectionChips, chip);
+		end
 		local w = text:GetStringWidth() + 10;
 		chip:SetWidth(w);
 		if x > 0 and x + w > WINDOW_WIDTH - 24 then
@@ -3196,11 +3421,28 @@ local function WindowBuild()
 	for _, option in ipairs(ENTRIES) do
 		if option.cvar ~= WINDOW_MASTER and not WINDOW_LEFT_OUT[option.cvar] and (option.type == "button" or HasCVar(option.cvar)) then
 			local t = sectionOf[option.cvar] or others;
-			heights[t] = Add(option, contents[t], 0, heights[t], CONTENT_WIDTH);
+			if not string.find(option.cvar or "", "^comfyCloud") then
+				heights[t] = Add(option, contents[t], 0, heights[t], CONTENT_WIDTH);
+			end
 		end
 	end
 	for t = 1, count do
-		if WINDOW_SECTIONS[t][1] == "Presets" then
+		local section = WINDOW_SECTIONS[t];
+		for _, cvar in ipairs(section[2]) do
+			if string.find(cvar, "^comfyCloud") and entryByCvar[cvar] and HasCVar(cvar) then
+				heights[t] = Add(entryByCvar[cvar], contents[t], 0, heights[t], CONTENT_WIDTH);
+			end
+		end
+		if section[1] == "Clouds" and HasCVar("comfyCloudSky2Speed") and HasCVar("comfyTune") then
+			for _, action in ipairs({ { "Save Cloud Settings", "cloud save" }, { "Discard Cloud Changes", "cloud discard" } }) do
+				local command = action[2];
+				heights[t] = Add({ name = action[1], type = "button", onClick = function()
+					SlashCmdList["COMFYATMOS"](command);
+				end }, contents[t], 0, heights[t], CONTENT_WIDTH);
+			end
+		elseif section[1] == "Cloud Zone" and HasCVar("comfyCloudStatus") then
+			heights[t] = CloudZoneBuild(contents[t], heights[t]);
+		elseif section[1] == "Presets" then
 			local parent = contents[t];
 			local py = heights[t];
 
@@ -3396,9 +3638,26 @@ noticeFrame:SetScript("OnUpdate", function()
 		return;
 	end
 	noticeWait = 0.5;
+	local updates = {};
 	while HasCVar("comfyNotice" .. noticeNext) do
-		Say(GetCVar("comfyNotice" .. noticeNext));
+		local reply = GetCVar("comfyNotice" .. noticeNext);
+		local _, _, cvar, before, after = string.find(reply, "^ini%-cvar (comfy%w+) (%S+) (%S+)$");
+		if cvar then
+			updates[cvar] = { before, after };
+		else
+			Say(reply);
+		end
 		noticeNext = noticeNext + 1;
+	end
+	local synced = false;
+	for cvar, values in pairs(updates) do
+		if HasCVar(cvar) and GetCVar(cvar) == values[1] then
+			SetCVar(cvar, values[2]);
+			synced = true;
+		end
+	end
+	if synced then
+		WindowRefresh();
 	end
 end);
 
@@ -3411,11 +3670,36 @@ tuneFrame:SetScript("OnUpdate", function()
 	end
 	local count = HasCVar("comfyTuneReply" .. tuneWaiting) and tonumber(GetCVar("comfyTuneReply" .. tuneWaiting));
 	if count then
+		local restoreClouds = false;
 		for i = 1, count do
 			local name = "comfyTuneReply" .. tuneWaiting .. "_" .. i;
 			if HasCVar(name) then
-				Say(GetCVar(name));
+				local reply = GetCVar(name);
+				local _, _, cvar, value = string.find(reply, "^cloud%-cvar (comfyCloud%w*) ([%d.e+%-]+)$");
+				local _, _, area, revision, fields, name = string.find(reply, "^cloud%-zone (%d+) (%d+) ([%d.e+%-]+ [%d.e+%-]+ [%d.e+%-]+ [%d.e+%-]+ [%d.e+%-]+) (.+)$");
+				if reply == "cloud-zone-saved" and zoneEditor.save then
+					zoneEditor.save:Disable();
+					table.insert(tuneQueue, "zone");
+				elseif area and zoneEditor.save then
+					zoneEditor.area = area;
+					zoneEditor.revision = revision;
+					zoneEditor.title:SetText("Editing " .. name .. " (shared by its assigned areas)");
+					local index = 1;
+					for value in string.gfind(fields, "%S+") do
+						zoneEditor.fields[index]:SetText(value);
+						index = index + 1;
+					end
+					zoneEditor.save:Enable();
+				elseif cvar and HasCVar(cvar) then
+					SetCVar(cvar, value);
+					restoreClouds = true;
+				else
+					Say(reply);
+				end
 			end
+		end
+		if restoreClouds then
+			WindowRefresh();
 		end
 	elseif GetTime() < tuneUntil then
 		return;
