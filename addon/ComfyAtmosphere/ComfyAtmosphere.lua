@@ -2077,7 +2077,7 @@ local ENTRIES = {
 	},
 	{
 		name = "COMFYATMOSPHERE_CLOUD_STYLE",
-		desc = "0 = Cumulus (ComfyAtmosphere textured cumulus & shapes), 1 = BotW 3-Tone (WoW-Clouds procedural FBM).",
+		desc = "Choose textured Cumulus clouds or procedurally generated Stylized (3-Tone) clouds.",
 		type = "slider",
 		cvar = "comfyCloudStyle",
 		dependency = { "comfyClouds", "1" },
@@ -2116,10 +2116,11 @@ local ENTRIES = {
 	},
 	{
 		name = "COMFYATMOSPHERE_CLOUD_RENDERSCALE",
-		desc = "Offscreen render resolution scale for clouds, in percent. Lower cuts GPU shader cost in BotW 3-Tone mode.",
+		desc = "Offscreen render resolution scale for clouds, in percent. Lower cuts GPU shader cost. Available with MSAA off.",
 		type = "slider",
 		cvar = "comfyCloudRenderScale",
-		dependency = { "comfyClouds", "1", "comfyCloudStyle", "1", "gxMultisample", "0" },
+		dependency = { "comfyClouds", "1" },
+		isEnabled = function() return (tonumber(GetCVar("gxMultisample")) or 1) <= 1; end,
 		minval = 25,
 		maxval = 100,
 		step = 5,
@@ -2130,7 +2131,7 @@ local ENTRIES = {
 		desc = "Smoothly adapts cloud brightness, speed, and coverage per zone AreaId using [Preset:*] sections in comfyatmos.ini.",
 		type = "checkbutton",
 		cvar = "comfyCloudZonePresets",
-		dependency = { "comfyClouds", "1", "comfyCloudStyle", "1" },
+		dependency = { "comfyClouds", "1" },
 	},
 	{
 		name = "COMFYATMOSPHERE_CLOUD_DAY_TRANS",
@@ -2669,7 +2670,7 @@ local WINDOW_VALUE_TEXT = {
 	comfyVolumeDownscale = { "Full", "Half", "Third", "Quarter" },
 	comfyAA = { "Off", "FXAA", "SMAA" },
 	comfyAAQuality = { "Low", "Medium", "High" },
-	comfyCloudStyle = { "Sky #1 (Cumulus)", "Sky #2 (BotW 3-Tone)" },
+	comfyCloudStyle = { "Cumulus", "Stylized (3-Tone)" },
 	gxMultisample = { "Off (1x)", "2x", "4x", "8x" },
 	anisotropic = { "Off (1x)", "2x", "4x", "8x", "16x" },
 	weatherDensity = { "Off", "Low", "Medium", "High" },
@@ -2713,8 +2714,8 @@ for _, setting in ipairs({
 	{ "L3Band", "Band Softness", "Lower values sharpen the cel-shading bands.", 0.005, 0.5, 0.005, "comfyCloudLayer3", "1" },
 	{ "L3RainCover", "Storm Coverage", "Cloud coverage during storms. Negative values inherit the main weather shift.", -1, 2, 0.01, "comfyCloudLayer3", "1" },
 	{ "L3RainOpacity", "Storm Opacity", "Opacity during storms. Negative values inherit the main weather shift.", -1, 2, 0.05, "comfyCloudLayer3", "1" },
-	{ "Sky2ShapeWind", "Shaped Cloud Speed", "Drift of shaped clouds over Sky #2 in yards per second.", 0, 500, 1, "comfyCloudShapesOn", "1" },
-	{ "Sky2Speed", "Sky #2 Speed", "Multiplies the movement and shape evolution of every Sky #2 layer. 0 freezes all layers.", 0, 10, 0.01 },
+	{ "Sky2ShapeWind", "Shaped Cloud Speed", "Drift of shaped clouds over Stylized clouds in yards per second.", 0, 500, 1, "comfyCloudShapesOn", "1" },
+	{ "Sky2Speed", "Global Cloud Speed", "Multiplies the movement and shape evolution of every Stylized layer. 0 freezes all layers.", 0, 10, 0.01 },
 	{ "SunAzimuth", "Sun Azimuth", "Horizontal lighting direction when Follow Game Sun is off.", 0, 360, 1, "comfyCloudDynamicSun", "0" },
 	{ "SunElevation", "Sun Elevation", "Lighting height when Follow Game Sun is off.", -90, 90, 1, "comfyCloudDynamicSun", "0" },
 	{ "NightBrightness", "Night Brightness", "Cloud brightness at night.", 0, 1, 0.01 },
@@ -2742,8 +2743,8 @@ for _, setting in ipairs({
 end
 for _, setting in ipairs({
     { "HideOriginal", "Hide Original Clouds", "Hide the game's clouds while atmosphere effects are enabled." },
-    { "DynamicSun", "Follow Game Sun", "Use the game's sun direction for Sky #2 lighting." },
-    { "DayEnabled", "Clear-Day Transparency", "Make Sky #2 clouds more transparent during clear days." },
+    { "DynamicSun", "Follow Game Sun", "Use the game's sun direction for Stylized lighting." },
+    { "DayEnabled", "Clear-Day Transparency", "Make Stylized clouds more transparent during clear days." },
 }) do
     table.insert(ENTRIES, {
         cvar = "comfyCloud" .. setting[1], name = setting[2], desc = setting[3], type = "checkbutton",
@@ -2753,12 +2754,40 @@ end
 
 table.insert(ENTRIES, {
     cvar = "comfyCloudColorSource", name = "Color Source",
-    desc = "Choose where Sky #2 gets its cloud colors.",
+    desc = "Choose where Stylized mode gets its cloud colors.",
     type = "slider", minval = 0, maxval = 6, step = 1,
     dependency = { "comfyClouds", "1", "comfyCloudStyle", "1" },
 });
 WINDOW_VALUE_TEXT.comfyCloudColorSource = {
     "Fixed", "Screen", "Cloud Vertices", "Texture Factor", "Material", "Sky Gradient", "Game Lighting",
+};
+
+local CLOUD_SHARED = { "comfyClouds", "comfyCloudStyle", "comfyCloudHideOriginal", "comfyCloudRenderScale" };
+local CLOUD_GROUPS = {
+	{ title = "Cumulus", controls = { "comfyCloudSpeed", "comfyCloudCover", "comfyCloudSoftness", "comfyCloudDome",
+	  "comfyCloudCelShading", "comfyCloudBandSoftness", "comfyCloudPuffiness", "comfyCloudScale",
+	  "comfyCloudLayerSoftness", "comfyCloudReshape", "comfyCloudTransition" }, style = "0" },
+	{ title = "Base Layer", controls = { "comfyCloudSky2Speed", "comfyCloudL1Scale", "comfyCloudL1Cover", "comfyCloudL1Opacity",
+	  "comfyCloudL1Softness", "comfyCloudL1Horizon", "comfyCloudL1Dome", "comfyCloudL1WindX",
+	  "comfyCloudL1WindY", "comfyCloudL1Speed", "comfyCloudEvolve", "comfyCloudDetail",
+	  "comfyCloudL1Band" }, style = "1" },
+	{ title = "Lighting", controls = { "comfyCloudColorSource", "comfyCloudDynamicSun", "comfyCloudSunAzimuth", "comfyCloudSunElevation",
+	  "comfyCloudNightBrightness", "comfyCloudTintMix", "comfyCloudColorGain", "comfyCloudMinLit" }, style = "1" },
+	{ title = "Weather", controls = { "comfyCloudRainCover", "comfyCloudRainOpacity", "comfyCloudRainDarken", "comfyCloudRainBlend",
+	  "comfyCloudWeatherThreshold", "comfyCloudDayEnabled", "comfyCloudDayTrans" }, style = "1" },
+	{ title = "Shaped Clouds", controls = { "comfyCloudShapesOn", "comfyCloudShapes", "comfyCloudShapeSize", "comfyCloudShapeBillows",
+	  "comfyCloudClearing", "comfyCloudCutoutWidth" } },
+	{ title = "Zone Presets", controls = { "comfyCloudZonePresets" } },
+};
+local CLOUD_LAYERS = {
+	{ "comfyCloudLayer2", "comfyCloudL2Scale", "comfyCloudLayer2Cover", "comfyCloudL2Opacity",
+	  "comfyCloudL2Softness", "comfyCloudL2Horizon", "comfyCloudL2Dome", "comfyCloudL2WindX",
+	  "comfyCloudL2WindY", "comfyCloudL2Speed", "comfyCloudL2Evolve", "comfyCloudL2Detail",
+	  "comfyCloudL2Band", "comfyCloudL2RainCover", "comfyCloudL2RainOpacity" },
+	{ "comfyCloudLayer3", "comfyCloudL3Scale", "comfyCloudLayer3Cover", "comfyCloudL3Opacity",
+	  "comfyCloudL3Softness", "comfyCloudL3Horizon", "comfyCloudL3Dome", "comfyCloudL3WindX",
+	  "comfyCloudL3WindY", "comfyCloudL3Speed", "comfyCloudL3Evolve", "comfyCloudL3Detail",
+	  "comfyCloudL3Band", "comfyCloudL3RainCover", "comfyCloudL3RainOpacity" },
 };
 
 local WINDOW_SECTIONS = {
@@ -2781,29 +2810,7 @@ local WINDOW_SECTIONS = {
 	               "comfyShadowMidEvery", "comfyShadowTerrainLeaves", "comfyShadowHorizonDepth" } },
 	{ "Sky", { "comfyRays", "comfyRaysStrength", "comfyRaysSoften", "comfyRaysSmooth", "comfyRaysPasses", "comfyNightStrength",
 	           "comfyNightDarkness", "comfyRainDarkness", "comfyMoonlight" } },
-	{ "Clouds", { "comfyClouds", "comfyCloudStyle", "comfyCloudHideOriginal", "comfyCloudShapesOn",
-	    "comfyCloudShapes", "comfyCloudShapeSize", "comfyCloudShapeBillows", "comfyCloudClearing",
-	    "comfyCloudCutoutWidth" } },
-	{ "Sky #1", { "comfyCloudSpeed", "comfyCloudCover", "comfyCloudSoftness", "comfyCloudDome",
-	    "comfyCloudCelShading", "comfyCloudBandSoftness", "comfyCloudPuffiness", "comfyCloudScale",
-	    "comfyCloudLayerSoftness", "comfyCloudReshape", "comfyCloudTransition" } },
-	{ "Sky #2", { "comfyCloudSky2Speed", "comfyCloudRenderScale", "comfyCloudZonePresets", "comfyCloudL1Scale",
-	    "comfyCloudL1Cover", "comfyCloudL1Opacity", "comfyCloudL1Softness", "comfyCloudL1Horizon",
-	    "comfyCloudL1Dome", "comfyCloudL1WindX", "comfyCloudL1WindY", "comfyCloudL1Speed",
-	    "comfyCloudEvolve", "comfyCloudDetail", "comfyCloudL1Band", "comfyCloudSky2ShapeWind" } },
-	{ "Sky #2 Layer 2", { "comfyCloudLayer2", "comfyCloudL2Scale", "comfyCloudLayer2Cover", "comfyCloudL2Opacity",
-	    "comfyCloudL2Softness", "comfyCloudL2Horizon", "comfyCloudL2Dome", "comfyCloudL2WindX",
-	    "comfyCloudL2WindY", "comfyCloudL2Speed", "comfyCloudL2Evolve", "comfyCloudL2Detail",
-	    "comfyCloudL2Band", "comfyCloudL2RainCover", "comfyCloudL2RainOpacity" } },
-	{ "Sky #2 Layer 3", { "comfyCloudLayer3", "comfyCloudL3Scale", "comfyCloudLayer3Cover", "comfyCloudL3Opacity",
-	    "comfyCloudL3Softness", "comfyCloudL3Horizon", "comfyCloudL3Dome", "comfyCloudL3WindX",
-	    "comfyCloudL3WindY", "comfyCloudL3Speed", "comfyCloudL3Evolve", "comfyCloudL3Detail",
-	    "comfyCloudL3Band", "comfyCloudL3RainCover", "comfyCloudL3RainOpacity" } },
-	{ "Sky #2 Lighting", { "comfyCloudColorSource", "comfyCloudDynamicSun", "comfyCloudSunAzimuth", "comfyCloudSunElevation", "comfyCloudNightBrightness",
-	    "comfyCloudTintMix", "comfyCloudColorGain", "comfyCloudMinLit" } },
-	{ "Cloud Zone", {} },
-	{ "Sky #2 Weather", { "comfyCloudRainCover", "comfyCloudRainOpacity", "comfyCloudRainDarken", "comfyCloudRainBlend",
-	    "comfyCloudWeatherThreshold", "comfyCloudDayEnabled", "comfyCloudDayTrans" } },
+	{ "Clouds", {} },
 	{ "Color", { "comfyColor", "comfyDaySaturation", "comfyNightSaturation", "comfyGameGlow" } },
 	{ "Grass", { "comfyGrass", "comfyGrassWind", "comfyGrassSpeed", "comfyGrassWaveLength", "comfyGrassWindDir",
 	             "comfyGrassLean", "comfyGrassParting", "comfyGrassPartingRadius", "frillDensity" } },
@@ -2826,7 +2833,7 @@ local CHIP_GAP = 0;
 local window = nil;
 local windowControls = {};
 local windowRefreshing = false;
-local cloudSectionChips = {};
+local refreshCloudLayout;
 local pendingMsaaFormatIndex = nil;
 
 local function GetSupportedMsaaList()
@@ -2961,11 +2968,6 @@ local function WindowRefresh()
 	end
 
 	local masterOff = HasCVar(WINDOW_MASTER) and GetCVar(WINDOW_MASTER) ~= "1";
-	local cloudsOn = not masterOff and HasCVar("comfyClouds") and GetCVar("comfyClouds") == "1";
-	local style = HasCVar("comfyCloudStyle") and GetCVar("comfyCloudStyle");
-	for _, chip in ipairs(cloudSectionChips) do
-		chip.text:SetAlpha(cloudsOn and style == chip.cloudStyle and 1 or 0.45);
-	end
 	for _, control in ipairs(windowControls) do
 		local option = control.option;
 		local enabled = true;
@@ -3044,6 +3046,7 @@ local function WindowRefresh()
 		end
 	end
 	windowRefreshing = false;
+	if refreshCloudLayout then refreshCloudLayout(); end
 end
 
 local function WindowTooltip()
@@ -3149,6 +3152,125 @@ local function CloudZoneBuild(parent, y)
 	end);
 	zoneEditor.save:Disable();
 	return y;
+end
+
+local function CloudSectionBuild(content, scroll, Add, entryByCvar)
+	local function AddControls(cvars, parent, y)
+		for _, cvar in ipairs(cvars) do
+			local option = entryByCvar[cvar];
+			if option and HasCVar(cvar) then
+				y = Add(option, parent, 0, y, CONTENT_WIDTH);
+			end
+		end
+		return y;
+	end
+
+	local top = AddControls(CLOUD_SHARED, content, -4);
+	local groups = {};
+	local refresh;
+	local function AddGroup(title, style, open)
+		local header = CreateFrame("Button", nil, content, "UIPanelButtonTemplate");
+		header:SetWidth(CONTENT_WIDTH - 8);
+		header:SetHeight(22);
+		local group = { title = title, header = header, body = CreateFrame("Frame", nil, content),
+			style = style, open = open };
+		group.body:SetWidth(CONTENT_WIDTH);
+		header:SetScript("OnClick", function()
+			group.open = not group.open;
+			refresh();
+		end);
+		table.insert(groups, group);
+		return group;
+	end
+
+	for _, definition in ipairs(CLOUD_GROUPS) do
+		-- Build Extra Layers next to Base Layer. Each layer retains its own enable switch.
+		if definition.title == "Lighting" and HasCVar("comfyCloudLayer2") then
+			local extra = AddGroup("Extra Layers", "1", false);
+			extra.layers = {};
+			for _, controls in ipairs(CLOUD_LAYERS) do
+				local toggle = controls[1];
+				if HasCVar(toggle) then
+					local layer = CreateFrame("Frame", nil, extra.body);
+					layer:SetWidth(CONTENT_WIDTH);
+					local layerTop = AddControls({ toggle }, layer, 0);
+					local details = CreateFrame("Frame", nil, layer);
+					details:SetWidth(CONTENT_WIDTH);
+					details:SetPoint("TOPLEFT", layer, "TOPLEFT", 0, layerTop);
+					local settings = {};
+					for i = 2, table.getn(controls) do table.insert(settings, controls[i]); end
+					local bottom = AddControls(settings, details, 0);
+					details:SetHeight(math.max(1, -bottom));
+					table.insert(extra.layers, { frame = layer, details = details, toggle = toggle,
+						topHeight = -layerTop, detailsHeight = -bottom });
+				end
+			end
+		end
+		local group = AddGroup(definition.title, definition.style,
+			definition.title == "Cumulus" or definition.title == "Base Layer");
+		local y = AddControls(definition.controls, group.body, 0);
+		if definition.title == "Shaped Clouds" and HasCVar("comfyCloudSky2ShapeWind") then
+			group.stylizedShape = CreateFrame("Frame", nil, group.body);
+			group.stylizedShape:SetWidth(CONTENT_WIDTH);
+			group.stylizedShape:SetPoint("TOPLEFT", group.body, "TOPLEFT", 0, y);
+			group.stylizedShapeHeight = -AddControls({ "comfyCloudSky2ShapeWind" }, group.stylizedShape, 0);
+			group.stylizedShape:SetHeight(group.stylizedShapeHeight);
+		elseif definition.title == "Zone Presets" and HasCVar("comfyCloudStatus") then
+			y = CloudZoneBuild(group.body, y);
+		end
+		group.height = -y;
+	end
+
+	refresh = function()
+		local style = HasCVar("comfyCloudStyle") and GetCVar("comfyCloudStyle") or "0";
+		local y = top;
+		for _, group in ipairs(groups) do
+			local height = group.height or 0;
+			if group.layers then
+				for _, layer in ipairs(group.layers) do
+					local active = GetCVar(layer.toggle) == "1";
+					if active then layer.details:Show(); else layer.details:Hide(); end
+					layer.frame:ClearAllPoints();
+					layer.frame:SetPoint("TOPLEFT", group.body, "TOPLEFT", 0, -height);
+					local layerHeight = layer.topHeight + (active and layer.detailsHeight or 0);
+					layer.frame:SetHeight(layerHeight);
+					height = height + layerHeight;
+				end
+			elseif group.stylizedShape then
+				if style == "1" then
+					group.stylizedShape:Show();
+					height = height + group.stylizedShapeHeight;
+				else
+					group.stylizedShape:Hide();
+				end
+			end
+			if height > 0 and (not group.style or style == group.style) then
+				group.header:SetPoint("TOPLEFT", content, "TOPLEFT", 4, y);
+				group.header:SetText((group.open and "- " or "+ ") .. group.title);
+				group.header:Show();
+				y = y - 26;
+				if group.open then
+					group.body:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y);
+					group.body:SetHeight(height);
+					group.body:Show();
+					y = y - height;
+				else
+					group.body:Hide();
+				end
+			else
+				group.header:Hide();
+				group.body:Hide();
+			end
+		end
+		content:SetHeight(-y + 8);
+		if content:IsVisible() then
+			scroll:UpdateScrollChildRect();
+			local bar = getglobal(scroll:GetName() .. "ScrollBar");
+			local _, maximum = bar:GetMinMaxValues();
+			if bar:GetValue() > maximum then bar:SetValue(maximum); end
+		end
+	end;
+	return refresh;
 end
 
 local function WindowBuild()
@@ -3381,11 +3503,6 @@ local function WindowBuild()
 		text:SetPoint("CENTER", chip, "CENTER", 0, 0);
 		text:SetText(WINDOW_SECTIONS[t][1]);
 		chip.text = text;
-		local title = WINDOW_SECTIONS[t][1];
-		if title == "Sky #1" or string.find(title, "^Sky #2") then
-			chip.cloudStyle = title == "Sky #1" and "0" or "1";
-			table.insert(cloudSectionChips, chip);
-		end
 		local w = text:GetStringWidth() + 10;
 		chip:SetWidth(w);
 		if x > 0 and x + w > WINDOW_WIDTH - 24 then
@@ -3428,20 +3545,8 @@ local function WindowBuild()
 	end
 	for t = 1, count do
 		local section = WINDOW_SECTIONS[t];
-		for _, cvar in ipairs(section[2]) do
-			if string.find(cvar, "^comfyCloud") and entryByCvar[cvar] and HasCVar(cvar) then
-				heights[t] = Add(entryByCvar[cvar], contents[t], 0, heights[t], CONTENT_WIDTH);
-			end
-		end
-		if section[1] == "Clouds" and HasCVar("comfyCloudSky2Speed") and HasCVar("comfyTune") then
-			for _, action in ipairs({ { "Save Cloud Settings", "cloud save" }, { "Discard Cloud Changes", "cloud discard" } }) do
-				local command = action[2];
-				heights[t] = Add({ name = action[1], type = "button", onClick = function()
-					SlashCmdList["COMFYATMOS"](command);
-				end }, contents[t], 0, heights[t], CONTENT_WIDTH);
-			end
-		elseif section[1] == "Cloud Zone" and HasCVar("comfyCloudStatus") then
-			heights[t] = CloudZoneBuild(contents[t], heights[t]);
+		if section[1] == "Clouds" then
+			refreshCloudLayout = CloudSectionBuild(contents[t], scroll, Add, entryByCvar);
 		elseif section[1] == "Presets" then
 			local parent = contents[t];
 			local py = heights[t];
@@ -3530,7 +3635,26 @@ local function WindowBuild()
 		contents[t]:SetHeight(-heights[t] + 8);
 	end
 
+	local cloudFooter;
+	if HasCVar("comfyCloudSky2Speed") and HasCVar("comfyTune") then
+		cloudFooter = CreateFrame("Frame", nil, window);
+		cloudFooter:SetWidth(CONTENT_WIDTH);
+		cloudFooter:SetHeight(26);
+		cloudFooter:SetPoint("BOTTOM", window, "BOTTOM", 0, 40);
+		Add({ name = "Save Clouds", type = "button", onClick = function()
+			SlashCmdList["COMFYATMOS"]("cloud save");
+		end }, cloudFooter, 0, 0, CONTENT_WIDTH / 2);
+		Add({ name = "Discard Changes", type = "button", onClick = function()
+			SlashCmdList["COMFYATMOS"]("cloud discard");
+		end }, cloudFooter, CONTENT_WIDTH / 2, 0, CONTENT_WIDTH / 2);
+	end
+
 	local function Choose(t)
+		local showFooter = cloudFooter and WINDOW_SECTIONS[t][1] == "Clouds";
+		if cloudFooter then
+			if showFooter then cloudFooter:Show(); else cloudFooter:Hide(); end
+		end
+		panel:SetPoint("BOTTOMRIGHT", window, "BOTTOMRIGHT", -6, showFooter and 68 or 37);
 		for k = 1, count do
 			contents[k]:Hide();
 			if k == t then
@@ -3543,6 +3667,7 @@ local function WindowBuild()
 		end
 		contents[t]:Show();
 		scroll:SetScrollChild(contents[t]);
+		if refreshCloudLayout then refreshCloudLayout(); end
 		scroll:UpdateScrollChildRect();
 		getglobal(scroll:GetName() .. "ScrollBar"):SetValue(0);
 		window.comfyTab = t;
