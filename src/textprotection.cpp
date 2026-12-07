@@ -9,12 +9,14 @@
 
 namespace
 {
+    TextProtectionHooks g_hooks = {};
     IDirect3DTexture9* g_textTex = nullptr;
     IDirect3DSurface9* g_textRT = nullptr;
     UINT g_textW = 0;
     UINT g_textH = 0;
     bool g_clearedThisFrame = false;
     bool g_hasCapturedText = false;
+    bool g_capturingText = false;
 
     bool EnsureTextTarget(IDirect3DDevice9* dev)
     {
@@ -90,6 +92,11 @@ namespace
     }
 }
 
+void TextProtectionAttach(const TextProtectionHooks& hooks)
+{
+    g_hooks = hooks;
+}
+
 void TextProtectionBeginFrame(IDirect3DDevice9* /*dev*/)
 {
     g_clearedThisFrame = false;
@@ -129,7 +136,7 @@ bool TextProtectionTryCaptureDraw(IDirect3DDevice9* dev,
                                   const void* indexData,
                                   D3DFORMAT indexFormat)
 {
-    if (!dev || !inWorld || primCount == 0)
+    if (g_capturingText || !dev || !inWorld || primCount == 0)
         return false;
     if (prim != D3DPT_TRIANGLELIST && prim != D3DPT_TRIANGLESTRIP)
         return false;
@@ -163,21 +170,31 @@ bool TextProtectionTryCaptureDraw(IDirect3DDevice9* dev,
     dev->lpVtbl->SetRenderState(dev, D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
     dev->lpVtbl->SetRenderState(dev, D3DRS_DESTBLENDALPHA, D3DBLEND_INVSRCALPHA);
 
+    g_capturingText = true;
     HRESULT hr = E_FAIL;
     if (isUP)
     {
         if (isIndexed)
-            hr = dev->lpVtbl->DrawIndexedPrimitiveUP(dev, prim, minVertexIndex, numVertices, primCount, indexData, indexFormat, vertexData, vertexStride);
+            hr = g_hooks.drawIdxPrimUP
+                ? g_hooks.drawIdxPrimUP(dev, prim, minVertexIndex, numVertices, primCount, indexData, indexFormat, vertexData, vertexStride)
+                : dev->lpVtbl->DrawIndexedPrimitiveUP(dev, prim, minVertexIndex, numVertices, primCount, indexData, indexFormat, vertexData, vertexStride);
         else
-            hr = dev->lpVtbl->DrawPrimitiveUP(dev, prim, primCount, vertexData, vertexStride);
+            hr = g_hooks.drawPrimUP
+                ? g_hooks.drawPrimUP(dev, prim, primCount, vertexData, vertexStride)
+                : dev->lpVtbl->DrawPrimitiveUP(dev, prim, primCount, vertexData, vertexStride);
     }
     else
     {
         if (isIndexed)
-            hr = dev->lpVtbl->DrawIndexedPrimitive(dev, prim, baseVertexIndex, minVertexIndex, numVertices, startIndex, primCount);
+            hr = g_hooks.drawIdxPrim
+                ? g_hooks.drawIdxPrim(dev, prim, baseVertexIndex, minVertexIndex, numVertices, startIndex, primCount)
+                : dev->lpVtbl->DrawIndexedPrimitive(dev, prim, baseVertexIndex, minVertexIndex, numVertices, startIndex, primCount);
         else
-            hr = dev->lpVtbl->DrawPrimitive(dev, prim, startIndex, primCount);
+            hr = g_hooks.drawPrim
+                ? g_hooks.drawPrim(dev, prim, startIndex, primCount)
+                : dev->lpVtbl->DrawPrimitive(dev, prim, startIndex, primCount);
     }
+    g_capturingText = false;
 
     dev->lpVtbl->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, oldSep);
     dev->lpVtbl->SetRenderState(dev, D3DRS_SRCBLENDALPHA, oldSrcA);
@@ -236,7 +253,10 @@ void TextProtectionComposite(IDirect3DDevice9* dev)
     dev->lpVtbl->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
     dev->lpVtbl->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
 
-    dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, quad, sizeof(QuadVert));
+    if (g_hooks.drawPrimUP)
+        g_hooks.drawPrimUP(dev, D3DPT_TRIANGLESTRIP, 2, quad, sizeof(QuadVert));
+    else
+        dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, quad, sizeof(QuadVert));
 
     if (sb)
     {

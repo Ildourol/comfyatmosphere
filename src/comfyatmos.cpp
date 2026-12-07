@@ -3476,6 +3476,7 @@ namespace
         if (ok)
         {
             GrassAttach({ g_oDrawPrim, g_oDrawIdxPrim, g_oSetVS, g_oSetVSConstF });
+            TextProtectionAttach({ g_oDrawPrim, g_oDrawIdxPrim, g_oDrawPrimUP, g_oDrawIdxPrimUP });
             TimeAttach();
         }
     }

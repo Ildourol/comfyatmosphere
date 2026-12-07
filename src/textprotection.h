@@ -8,6 +8,15 @@
 #include <d3d9.h>
 #include <cstdint>
 
+struct TextProtectionHooks
+{
+    HRESULT (STDMETHODCALLTYPE* drawPrim)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT);
+    HRESULT (STDMETHODCALLTYPE* drawIdxPrim)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
+    HRESULT (STDMETHODCALLTYPE* drawPrimUP)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, const void*, UINT);
+    HRESULT (STDMETHODCALLTYPE* drawIdxPrimUP)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void*, D3DFORMAT, const void*, UINT);
+};
+
+void TextProtectionAttach(const TextProtectionHooks& hooks);
 void TextProtectionBeginFrame(IDirect3DDevice9* dev);
 void TextProtectionReset();
 
