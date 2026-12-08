@@ -6,33 +6,103 @@
 #include <windows.h>
 #include <d3d9.h>
 #include "textprotection.h"
+#include "config.h"
+#include <array>
+#include <cstdint>
 
 namespace
 {
     TextProtectionHooks g_hooks = {};
     IDirect3DTexture9* g_textTex = nullptr;
     IDirect3DSurface9* g_textRT = nullptr;
+    IDirect3DStateBlock9* g_compositeState = nullptr;
     UINT g_textW = 0;
     UINT g_textH = 0;
     bool g_clearedThisFrame = false;
     bool g_hasCapturedText = false;
     bool g_capturingText = false;
 
-    bool EnsureTextTarget(IDirect3DDevice9* dev)
+    struct AtlasCheck
     {
-        IDirect3DSurface9* bb = nullptr;
-        if (FAILED(dev->lpVtbl->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb)
+        IDirect3DBaseTexture9* texture = nullptr;
+        bool glyphs = false;
+    };
+    std::array<AtlasCheck, 16> g_atlasChecks{};
+    unsigned g_nextAtlas = 0;
+
+    // Legacy glyph atlases are single-level monochrome ARGB4444 sheets. Require
+    // sparse glyph strokes as well as a matching format before redirecting a draw.
+    bool LooksLikeGlyphAtlas(IDirect3DBaseTexture9* base)
+    {
+        if (!base || base->lpVtbl->GetType(base) != D3DRTYPE_TEXTURE)
+            return false;
+        for (const auto& entry : g_atlasChecks)
+            if (entry.texture == base)
+                return entry.glyphs;
+
+        auto* texture = reinterpret_cast<IDirect3DTexture9*>(base);
+        D3DSURFACE_DESC desc = {};
+        if (FAILED(texture->lpVtbl->GetLevelDesc(texture, 0, &desc)) ||
+            desc.Format != D3DFMT_A4R4G4B4 || desc.Width != 256 || desc.Height != 256 ||
+            texture->lpVtbl->GetLevelCount(texture) != 1)
             return false;
 
-        D3DSURFACE_DESC desc = {};
-        bb->lpVtbl->GetDesc(bb, &desc);
-        bb->lpVtbl->Release(bb);
+        D3DLOCKED_RECT lock = {};
+        if (FAILED(texture->lpVtbl->LockRect(texture, 0, &lock, nullptr, D3DLOCK_READONLY | D3DLOCK_DONOTWAIT)))
+            return false;
+        unsigned white = 0, covered = 0, strokeRows = 0;
+        bool monochrome = true;
+        for (UINT y = 0; y < desc.Height && monochrome; ++y)
+        {
+            const auto* row = reinterpret_cast<const uint16_t*>(static_cast<const char*>(lock.pBits) + y * lock.Pitch);
+            unsigned strokes = 0;
+            bool previousWhite = false;
+            for (UINT x = 0; x < desc.Width; ++x)
+            {
+                const auto pixel = row[x];
+                const auto rgb = pixel & 0x0fff;
+                const bool opaque = (pixel & 0xf000) != 0;
+                const bool lit = opaque && rgb == 0x0fff;
+                if (opaque && rgb != 0 && !lit)
+                {
+                    monochrome = false;
+                    break;
+                }
+                white += lit;
+                covered += opaque;
+                strokes += lit && !previousWhite;
+                previousWhite = lit;
+            }
+            strokeRows += strokes >= 4;
+        }
+        texture->lpVtbl->UnlockRect(texture, 0);
+        const bool glyphs = monochrome && white >= 128 && covered < desc.Width * desc.Height / 2 && strokeRows >= 8;
+        // An atlas can be populated after its first draw, so only cache a positive match.
+        if (glyphs)
+        {
+            auto& entry = g_atlasChecks[g_nextAtlas++ % g_atlasChecks.size()];
+            if (entry.texture)
+                entry.texture->lpVtbl->Release(entry.texture);
+            base->lpVtbl->AddRef(base);
+            entry = { base, true };
+        }
+        return glyphs;
+    }
 
+    bool EnsureTextTarget(IDirect3DDevice9* dev, const D3DSURFACE_DESC& desc)
+    {
         if (desc.Width == 0 || desc.Height == 0)
             return false;
 
         if (g_textTex && (g_textW != desc.Width || g_textH != desc.Height))
-            TextProtectionReset();
+        {
+            g_textRT->lpVtbl->Release(g_textRT);
+            g_textTex->lpVtbl->Release(g_textTex);
+            g_textRT = nullptr;
+            g_textTex = nullptr;
+            g_clearedThisFrame = false;
+            g_hasCapturedText = false;
+        }
 
         if (!g_textTex)
         {
@@ -53,7 +123,9 @@ namespace
             g_textW = desc.Width;
             g_textH = desc.Height;
         }
-        return g_textRT != nullptr;
+        if (!g_compositeState && FAILED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &g_compositeState)))
+            return false;
+        return g_textRT && g_compositeState;
     }
 
     bool IsWorldSpaceTextState(IDirect3DDevice9* dev)
@@ -68,7 +140,7 @@ namespace
         if (!fixedFunc)
             return false;
 
-        DWORD zEnable = 0, zWrite = 0, alphaBlend = 0, srcBlend = 0, dstBlend = 0, lighting = 0, fog = 0;
+        DWORD zEnable = 0, zWrite = 0, alphaBlend = 0, srcBlend = 0, dstBlend = 0, lighting = 0, fog = 0, blendOp = 0;
         dev->lpVtbl->GetRenderState(dev, D3DRS_ZENABLE, &zEnable);
         dev->lpVtbl->GetRenderState(dev, D3DRS_ZWRITEENABLE, &zWrite);
         dev->lpVtbl->GetRenderState(dev, D3DRS_ALPHABLENDENABLE, &alphaBlend);
@@ -79,6 +151,8 @@ namespace
 
         if (!zEnable || zWrite)
             return false;
+        if (FAILED(dev->lpVtbl->GetRenderState(dev, D3DRS_BLENDOP, &blendOp)) || blendOp != D3DBLENDOP_ADD)
+            return false;
         if (!alphaBlend || srcBlend != D3DBLEND_SRCALPHA || dstBlend != D3DBLEND_INVSRCALPHA)
             return false;
         if (lighting || fog)
@@ -86,9 +160,9 @@ namespace
 
         IDirect3DBaseTexture9* tex = nullptr;
         dev->lpVtbl->GetTexture(dev, 0, &tex);
-        const bool hasTex = (tex != nullptr);
+        const bool glyphAtlas = LooksLikeGlyphAtlas(tex);
         if (tex) tex->lpVtbl->Release(tex);
-        return hasTex;
+        return glyphAtlas;
     }
 }
 
@@ -105,6 +179,18 @@ void TextProtectionBeginFrame(IDirect3DDevice9* /*dev*/)
 
 void TextProtectionReset()
 {
+    for (auto& entry : g_atlasChecks)
+    {
+        if (entry.texture)
+            entry.texture->lpVtbl->Release(entry.texture);
+        entry = {};
+    }
+    g_nextAtlas = 0;
+    if (g_compositeState)
+    {
+        g_compositeState->lpVtbl->Release(g_compositeState);
+        g_compositeState = nullptr;
+    }
     if (g_textRT)
     {
         g_textRT->lpVtbl->Release(g_textRT);
@@ -136,40 +222,53 @@ bool TextProtectionTryCaptureDraw(IDirect3DDevice9* dev,
                                   const void* indexData,
                                   D3DFORMAT indexFormat)
 {
-    if (g_capturingText || !dev || !inWorld || primCount == 0)
+    if (!g_cfg.master || !g_cfg.sky.preserveNameColor || g_capturingText || !dev || !inWorld || primCount == 0)
         return false;
     if (prim != D3DPT_TRIANGLELIST && prim != D3DPT_TRIANGLESTRIP)
         return false;
     if (!IsWorldSpaceTextState(dev))
         return false;
-    if (!EnsureTextTarget(dev))
-        return false;
-
     IDirect3DSurface9* oldRT = nullptr;
     if (FAILED(dev->lpVtbl->GetRenderTarget(dev, 0, &oldRT)) || !oldRT)
         return false;
 
-    if (FAILED(dev->lpVtbl->SetRenderTarget(dev, 0, g_textRT)))
+    IDirect3DSurface9* backBuffer = nullptr;
+    D3DSURFACE_DESC desc = {};
+    D3DVIEWPORT9 viewport = {};
+    const bool ready = SUCCEEDED(dev->lpVtbl->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &backBuffer)) &&
+        backBuffer == oldRT && SUCCEEDED(oldRT->lpVtbl->GetDesc(oldRT, &desc)) &&
+        desc.MultiSampleType == D3DMULTISAMPLE_NONE && SUCCEEDED(dev->lpVtbl->GetViewport(dev, &viewport));
+    if (backBuffer)
+        backBuffer->lpVtbl->Release(backBuffer);
+    if (!ready || !EnsureTextTarget(dev, desc) || FAILED(dev->lpVtbl->SetRenderTarget(dev, 0, g_textRT)))
     {
         oldRT->lpVtbl->Release(oldRT);
         return false;
     }
 
-    if (!g_clearedThisFrame)
+    if ((!g_clearedThisFrame && FAILED(dev->lpVtbl->Clear(dev, 0, nullptr, D3DCLEAR_TARGET, 0, 1.0f, 0))) ||
+        FAILED(dev->lpVtbl->SetViewport(dev, &viewport)))
     {
-        dev->lpVtbl->Clear(dev, 0, nullptr, D3DCLEAR_TARGET, 0x00000000, 1.0f, 0);
-        g_clearedThisFrame = true;
+        dev->lpVtbl->SetRenderTarget(dev, 0, oldRT);
+        dev->lpVtbl->SetViewport(dev, &viewport);
+        oldRT->lpVtbl->Release(oldRT);
+        return false;
     }
+    g_clearedThisFrame = true;
 
-    DWORD oldSep = 0, oldSrcA = 0, oldDstA = 0;
+    DWORD oldSep = 0, oldSrcA = 0, oldDstA = 0, oldOpA = 0, oldWrite = 0;
     dev->lpVtbl->GetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, &oldSep);
     dev->lpVtbl->GetRenderState(dev, D3DRS_SRCBLENDALPHA, &oldSrcA);
     dev->lpVtbl->GetRenderState(dev, D3DRS_DESTBLENDALPHA, &oldDstA);
 
+    dev->lpVtbl->GetRenderState(dev, D3DRS_BLENDOPALPHA, &oldOpA);
+    dev->lpVtbl->SetRenderState(dev, D3DRS_BLENDOPALPHA, D3DBLENDOP_ADD);
     dev->lpVtbl->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, TRUE);
     dev->lpVtbl->SetRenderState(dev, D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
     dev->lpVtbl->SetRenderState(dev, D3DRS_DESTBLENDALPHA, D3DBLEND_INVSRCALPHA);
 
+    dev->lpVtbl->GetRenderState(dev, D3DRS_COLORWRITEENABLE, &oldWrite);
+    dev->lpVtbl->SetRenderState(dev, D3DRS_COLORWRITEENABLE, oldWrite | D3DCOLORWRITEENABLE_ALPHA);
     g_capturingText = true;
     HRESULT hr = E_FAIL;
     if (isUP)
@@ -195,11 +294,14 @@ bool TextProtectionTryCaptureDraw(IDirect3DDevice9* dev,
                 : dev->lpVtbl->DrawPrimitive(dev, prim, startIndex, primCount);
     }
     g_capturingText = false;
+    dev->lpVtbl->SetRenderState(dev, D3DRS_COLORWRITEENABLE, oldWrite);
 
     dev->lpVtbl->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, oldSep);
     dev->lpVtbl->SetRenderState(dev, D3DRS_SRCBLENDALPHA, oldSrcA);
     dev->lpVtbl->SetRenderState(dev, D3DRS_DESTBLENDALPHA, oldDstA);
+    dev->lpVtbl->SetRenderState(dev, D3DRS_BLENDOPALPHA, oldOpA);
     dev->lpVtbl->SetRenderTarget(dev, 0, oldRT);
+    dev->lpVtbl->SetViewport(dev, &viewport);
     oldRT->lpVtbl->Release(oldRT);
 
     if (SUCCEEDED(hr))
@@ -229,9 +331,9 @@ void TextProtectionComposite(IDirect3DDevice9* dev)
         { w - 0.5f,  h - 0.5f,  0.0f, 1.0f, 1.0f, 1.0f },
     };
 
-    IDirect3DStateBlock9* sb = nullptr;
-    if (SUCCEEDED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &sb)) && sb)
-        sb->lpVtbl->Capture(sb);
+    auto* sb = g_compositeState;
+    if (!sb || FAILED(sb->lpVtbl->Capture(sb)))
+        return;
 
     dev->lpVtbl->SetPixelShader(dev, nullptr);
     dev->lpVtbl->SetVertexShader(dev, nullptr);
@@ -243,13 +345,22 @@ void TextProtectionComposite(IDirect3DDevice9* dev)
     dev->lpVtbl->SetRenderState(dev, D3DRS_FOGENABLE, FALSE);
     dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHATESTENABLE, FALSE);
     dev->lpVtbl->SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
+    dev->lpVtbl->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
+    dev->lpVtbl->SetRenderState(dev, D3DRS_STENCILENABLE, FALSE);
+    dev->lpVtbl->SetRenderState(dev, D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
     dev->lpVtbl->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, TRUE);
+    dev->lpVtbl->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+    dev->lpVtbl->SetRenderState(dev, D3DRS_BLENDOP, D3DBLENDOP_ADD);
     dev->lpVtbl->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_ONE);
     dev->lpVtbl->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
     dev->lpVtbl->SetTextureStageState(dev, 0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
     dev->lpVtbl->SetTextureStageState(dev, 0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
     dev->lpVtbl->SetTextureStageState(dev, 0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
     dev->lpVtbl->SetTextureStageState(dev, 0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+    dev->lpVtbl->SetTextureStageState(dev, 1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+    dev->lpVtbl->SetTextureStageState(dev, 1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+    dev->lpVtbl->SetSamplerState(dev, 0, D3DSAMP_SRGBTEXTURE, FALSE);
+    dev->lpVtbl->SetRenderState(dev, D3DRS_SRGBWRITEENABLE, FALSE);
     dev->lpVtbl->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
     dev->lpVtbl->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
 
@@ -258,10 +369,6 @@ void TextProtectionComposite(IDirect3DDevice9* dev)
     else
         dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, quad, sizeof(QuadVert));
 
-    if (sb)
-    {
-        sb->lpVtbl->Apply(sb);
-        sb->lpVtbl->Release(sb);
-    }
+    sb->lpVtbl->Apply(sb);
     g_hasCapturedText = false;
 }

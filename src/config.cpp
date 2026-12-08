@@ -339,6 +339,7 @@ void LoadSettings(const wchar_t* ini)
     s.sky.hideRainStreaks = GetB(kSky, L"hideRainStreaks", s.sky.hideRainStreaks, ini);
     s.sky.hideRainClouds = GetB(kSky, L"hideRainClouds", s.sky.hideRainClouds, ini);
     s.sky.hideTexture   = GetX(kSky, L"hideTexture", s.sky.hideTexture, ini);
+    s.sky.preserveNameColor = GetB(kSky, L"preserveNameColor", s.sky.preserveNameColor, ini);
     s.sky.hideRainMist  = GetB(kSky, L"hideRainMist", s.sky.hideRainMist, ini);
     CloudSettings& cl = s.clouds;
     cl.cover      = Clamp(GetF(kClouds, L"cover",      cl.cover,      ini), 0.0f, 1.0f);

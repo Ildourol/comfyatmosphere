@@ -493,6 +493,7 @@ struct SkySettings
     bool hideRainStreaks = false;   // the game's rain streaks left out, for debugging the weather (2026-10-11)
     bool hideRainClouds = false;    // the game's grey puffs drawn over everything in rain left out (2026-10-11)
     DWORD hideTexture = 0;          // the game's draws with this first texture (a probe's tex0) left out, for debugging
+    bool preserveNameColor = true; // Keep eligible world glyphs out of post-processing.
     bool hideRainMist = true;       // the game's grey mist puffs, drawn right after its rain, left out (2026-10-11)
 };
 
