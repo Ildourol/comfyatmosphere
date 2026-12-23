@@ -153,6 +153,9 @@ float4 gInv3 : register(c3);
 float4 gZ    : register(c4);        // the world viewport's MinZ, 1 / (MaxZ - MinZ), the night's factor on the
 float4 gN    : register(c5);        // world (gZ.zw, gN.x) and on the sky (gN.yzw)
 float4 gTexel : register(c6);       // one pixel in uv: 1 / width, 1 / height
+float4 gRoom0 : register(c76);      // the room you stand in: middle camera-relative, w = exemption weight
+float4 gRoom1 : register(c77);      // its half sizes (padded)
+float4 gRoom2 : register(c78);      // turn to room local x and y
 #if NL > 0
 float4 gPos[NL] : register(c8);      // each light: camera-relative position, 1 / reach^2
 float4 gCol[NL] : register(c40);     // each light: colour x gain x fade
@@ -181,6 +184,14 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     N = dot(N, P) > 0.0 ? -N : N;
     float3 dark = float3(gZ.zw, gN.x);
     float3 sky  = gN.yzw;
+    // Inside the room you stand in the world is not darkened; outside (seen through doors/windows) stays dark.
+    [branch] if (gRoom0.w > 0.0)
+    {
+        float3 rd   = P - gRoom0.xyz;
+        float3 loc  = float3(rd.x * gRoom2.x + rd.y * gRoom2.y, rd.x * gRoom2.z + rd.y * gRoom2.w, rd.z);
+        float  out_ = length(max(abs(loc) - gRoom1.xyz, 0.0));
+        dark = lerp(dark, float3(1.0, 1.0, 1.0), gRoom0.w * saturate(1.0 - out_));
+    }
     float  da   = min(min(min(dark.r, dark.g), dark.b), 1.0);
     float  sa   = min(min(min(sky.r, sky.g), sky.b), 1.0);
     if (raw >= 0.99999)
@@ -335,6 +346,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     float  g_dayInside = 0.0f;
     double g_dayLast = 0.0;
     float  g_darkInside = 0.0f;
+    float  g_darkRoom[10] = {};
     struct Faded { float abs[3]; float wg, ws; bool seen, admG, admS; };
     std::vector<Faded> g_faded;
     double g_fadeTime = 0.0;
@@ -364,24 +376,36 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     }
 
     // The night's factor on the world (world[3]) and on the sky (sky[3]), each channel 0..~1.4. False when
-    // it is 1 everywhere: disabled, by day, with [night] darkness and tint at 0, or inside a building.
-    // Walking in or out eases over about half a second, so the change does not jump.
-    bool NightDark(float world[3], float sky[3])
+    // it is 1 everywhere: disabled, by day, or with [night] darkness and tint at 0. When indoors with
+    // [night] indoors off, only the room's own box is exempt so the outside stays dark through doors/windows.
+    bool NightDark(float world[3], float sky[3], const float cam[3], float room[12])
     {
+        for (int i = 0; i < 12; ++i)
+            room[i] = 0.0f;
         const NightSettings& n = g_cfg.night;
         if (!n.enabled)
             return false;
         float hour = 0.0f;
         const float w = (n.darkness > 0.0f || n.tint > 0.0f) && ClientHour(hour) ? NightWeight(hour) : 0.0f;
         const double now = Now();
-        float pl[3];
-        const float target = !n.indoors && ClientPlayer(pl) && MapIndoors(pl) ? 1.0f : 0.0f;
+        float pl[3], box[10];
+        const bool in = !n.indoors && ClientPlayer(pl) && MapIndoors(pl, nullptr, 0, box);
+        if (in)
+            memcpy(g_darkRoom, box, sizeof(g_darkRoom));
+        const float target = in ? 1.0f : 0.0f;
         const float step = g_darkLast > 0.0 ? static_cast<float>(1.0 - exp(-(now - g_darkLast) / 0.15)) : 1.0f;
         g_darkInside += (target - g_darkInside) * (step < 0.0f ? 0.0f : (step > 1.0f ? 1.0f : step));
         g_darkLast = now;
-        const float k = w * (1.0f - g_darkInside);
+        const float k = w;
         if (k <= 1e-3f)
             return false;
+        if (g_darkInside > 1e-3f)
+        {
+            room[0] = g_darkRoom[0] - cam[0]; room[1] = g_darkRoom[1] - cam[1]; room[2] = g_darkRoom[2] - cam[2];
+            room[3] = g_darkInside;
+            room[4] = g_darkRoom[3]; room[5] = g_darkRoom[4]; room[6] = g_darkRoom[5];
+            room[8] = g_darkRoom[6]; room[9] = g_darkRoom[7]; room[10] = g_darkRoom[8]; room[11] = g_darkRoom[9];
+        }
         // The moonlight's hue, at the brightness of white.
         float moon[3] = { ((n.moonColor >> 16) & 0xFF) / 255.0f, ((n.moonColor >> 8) & 0xFF) / 255.0f,
                           (n.moonColor & 0xFF) / 255.0f };
@@ -548,8 +572,8 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     }
     // The night's darkness, drawn in the pass that lights surfaces. Not in a debug view: those show one part
     // alone, over black.
-    float darkWorld[3] = { 1.0f, 1.0f, 1.0f }, darkSky[3] = { 1.0f, 1.0f, 1.0f };
-    const bool dark = !l.debug && NightDark(darkWorld, darkSky);
+    float darkWorld[3] = { 1.0f, 1.0f, 1.0f }, darkSky[3] = { 1.0f, 1.0f, 1.0f }, darkRoom[12] = {};
+    const bool dark = !l.debug && NightDark(darkWorld, darkSky, cam, darkRoom);
 
     const float scale = DayScale();
     // debug shows the same glow, over black, so its shape can be seen as it is drawn.
@@ -797,8 +821,12 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     {
         MapObjectsLog(player, 20.0f);
         if (dark)
+        {
             Log("lampglow: night darkness: the world x (%.2f %.2f %.2f), the sky x (%.2f %.2f %.2f)", darkWorld[0],
                 darkWorld[1], darkWorld[2], darkSky[0], darkSky[1], darkSky[2]);
+            Log("lampglow: night darkness: room exempt %.2f, box half (%.1f %.1f %.1f)", darkRoom[3], darkRoom[4],
+                darkRoom[5], darkRoom[6]);
+        }
         Log("lampglow: %u lights held, %u in the files, %d gathered in view: %d glow, %d light surfaces; the "
             "fullest tile has %d (up to %d), %d split in four, %d left out for full tiles; gain %.2f, on surfaces %.2f (by day "
             "x %.2f), density %.3f, fog %s%.0f..%.0f; our fog %.4f a yard, lampMist %.2f", LampsTracked(),
@@ -959,6 +987,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         const float dk[8] = { pc[16], pc[17], darkWorld[0], darkWorld[1], darkWorld[2], darkSky[0], darkSky[1],
                               darkSky[2] };
         d->SetPixelShaderConstantF(dev, 4, dk, 2);
+        d->SetPixelShaderConstantF(dev, 76, darkRoom, 3);
         const float texel[4] = { 1.0f / td.Width, 1.0f / td.Height, 0.0f, 0.0f };
         d->SetPixelShaderConstantF(dev, 6, texel, 1);
         d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, l.debug ? FALSE : TRUE);
@@ -1077,6 +1106,7 @@ void LampGlowReset()
     g_dayLast = 0.0;
     g_darkInside = 0.0f;
     g_darkLast = 0.0;
+    memset(g_darkRoom, 0, sizeof(g_darkRoom));
     g_weatherDark = 0.0f;
     g_weatherLast = 0.0;
     g_faded.clear();
