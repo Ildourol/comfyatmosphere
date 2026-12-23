@@ -624,6 +624,7 @@ void LoadSettings(const wchar_t* ini)
     s.sunShadows.slope      = Clamp(GetF(kSunShadows, L"slope",      s.sunShadows.slope,      ini), 0.0f, 1.0f);
     s.sunShadows.minGap     = Clamp(GetF(kSunShadows, L"minGap",     s.sunShadows.minGap,     ini), 0.0f, 20.0f);
     s.sunShadows.sunOffset  = Clamp(GetF(kSunShadows, L"sunOffset",  s.sunShadows.sunOffset,  ini), 0.0f, 2.0f);
+    s.sunShadows.gameTerrainShadows = GetB(kSunShadows, L"gameTerrainShadows", s.sunShadows.gameTerrainShadows, ini);
     s.sunShadows.baked      = Clamp(GetF(kSunShadows, L"baked",      s.sunShadows.baked,      ini), 0.0f, 1.0f);
     s.sunShadows.leafShade  = Clamp(GetF(kSunShadows, L"leafShade",  s.sunShadows.leafShade,  ini), 0.0f, 1.0f);
     s.sunShadows.terrainShade = Clamp(GetF(kSunShadows, L"terrainShade", s.sunShadows.terrainShade, ini), 0.0f, 1.0f);
@@ -661,6 +662,7 @@ void LoadSettings(const wchar_t* ini)
     s.lamps.keep         = Clamp(GetF(kLamps, L"keep",         s.lamps.keep,         ini), 0.0f, 30.0f);
     s.lamps.softness     = Clamp(GetF(kLamps, L"softness",     s.lamps.softness,     ini), 0.05f, 5.0f);
     s.lamps.through      = Clamp(GetF(kLamps, L"through",      s.lamps.through,      ini), 0.0f, 10.0f);
+    s.lamps.terrainLights = GetB(kLamps, L"terrainLights", s.lamps.terrainLights, ini);
     s.lamps.sprites      = GetB(kLamps, L"sprites", s.lamps.sprites, ini);
     s.lamps.files        = GetB(kLamps, L"files", s.lamps.files, ini);
     s.lamps.fogReach     = Clamp(GetF(kLamps, L"fogReach", s.lamps.fogReach, ini), 0.5f, 4.0f);

@@ -343,6 +343,7 @@ struct SunShadowSettings
                                   // a model it made patches where the arm shades the body
     float softness   = 2.0f;      // how far apart the nine taps of the soft edge are, in map texels.
                                   // Each tap blends four texels, so 0 is sharp but not stepped
+    bool  gameTerrainShadows = false; // 1 = leave the game's mapShadows CVar as the player has it; 0 = hold at 0 while effects are on
     float baked      = 0.0f;      // 0..1: how much of the terrain's own baked shadow is kept while these
                                   // draw (terrainshade.cpp). It points one way at every hour. Back in
                                   // full as they fade at dusk
@@ -407,6 +408,7 @@ struct LampSettings
     float through      = 1.5f;      // yards the glow runs on past the first surface in the line of sight.
                                     // The client's light sits inside the torch head or the brazier bowl,
                                     // and at 0 the bowl hid it from below or from the side
+    bool  terrainLights = true;     // 0 = switch off the client's point/spot lights around terrain draws (FVF 0x12)
     bool  sprites      = true;      // also glow around lampposts, found by their glow sprite
     float fogReach     = 2.6f;      // how far into the fog a lamp still glows: the fade (over the far half of
                                     // the fog) stretched by this. Lamp Distance, in percent

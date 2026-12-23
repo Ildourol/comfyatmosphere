@@ -172,6 +172,7 @@ namespace
                 kNightDusk, kNightDawn, kNightFade,
                 kShadowsTerrain, kShadowsBuildings, kShadowsTrees, kShadowsDoodads,
                 kBrazierLight, kCampfireLight, kCarriedLight,
+                kTerrainLights, kGameTerrainShadows,
 #define CLOUD_ENUM(key, field, ini, lo, hi) kCloudExtra##key,
                 CLOUD_FLOAT_CONTROLS(CLOUD_ENUM)
 #undef CLOUD_ENUM
@@ -407,6 +408,8 @@ namespace
         "comfyBrazierLight",
         "comfyCampfireLight",
         "comfyCarriedLight",
+        "comfyTerrainLights",
+        "comfyGameTerrainShadows",
 #define CLOUD_NAME(key, field, ini, lo, hi) "comfyCloud" #key,
         CLOUD_FLOAT_CONTROLS(CLOUD_NAME)
 #undef CLOUD_NAME
@@ -677,6 +680,8 @@ namespace
         case kBrazierLight:     snprintf(out, cap, "%.0f", s.lamps.brazierLight * 100.0f); break;
         case kCampfireLight:    snprintf(out, cap, "%.0f", s.lamps.campfireLight * 100.0f); break;
         case kCarriedLight:     snprintf(out, cap, "%.0f", s.lamps.carriedLight * 100.0f); break;
+        case kTerrainLights:    snprintf(out, cap, "%d", s.lamps.terrainLights ? 1 : 0); break;
+        case kGameTerrainShadows: snprintf(out, cap, "%d", s.sunShadows.gameTerrainShadows ? 1 : 0); break;
         case kShadowsUnits:   snprintf(out, cap, "%d", s.sunShadows.units ? 1 : 0); break;
         case kShadowsLock:    snprintf(out, cap, "%d", s.sunShadows.lock ? 1 : 0); break;
         case kShadowsTilt:    snprintf(out, cap, "%.0f", s.sunShadows.lockTilt); break;
@@ -892,6 +897,8 @@ namespace
         if (c[kBrazierLight].seen)     s.lamps.brazierLight  = Clamp(c[kBrazierLight].value * 0.01f, 0.0f, 2.0f);
         if (c[kCampfireLight].seen)    s.lamps.campfireLight = Clamp(c[kCampfireLight].value * 0.01f, 0.0f, 2.0f);
         if (c[kCarriedLight].seen)     s.lamps.carriedLight  = Clamp(c[kCarriedLight].value * 0.01f, 0.0f, 2.0f);
+        if (c[kTerrainLights].seen)    s.lamps.terrainLights = c[kTerrainLights].value != 0.0f;
+        if (c[kGameTerrainShadows].seen) s.sunShadows.gameTerrainShadows = c[kGameTerrainShadows].value != 0.0f;
         if (c[kShadowsUnits].seen)   s.sunShadows.units = c[kShadowsUnits].value != 0.0f;
         if (c[kShadowsLock].seen)    s.sunShadows.lock  = c[kShadowsLock].value != 0.0f;
         if (c[kShadowsTilt].seen)    s.sunShadows.lockTilt = Clamp(c[kShadowsTilt].value, 0.0f, 80.0f);

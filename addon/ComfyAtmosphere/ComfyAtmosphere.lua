@@ -50,12 +50,14 @@ COMFYATMOSPHERE_TORCH_LIGHT    = "Torch Light";
 COMFYATMOSPHERE_BRAZIER_LIGHT  = "Brazier Light";
 COMFYATMOSPHERE_CAMPFIRE_LIGHT = "Campfire Light";
 COMFYATMOSPHERE_CARRIED_LIGHT  = "Carried Torch Light";
+COMFYATMOSPHERE_TERRAIN_LIGHTS = "Game Terrain Lights";
 COMFYATMOSPHERE_INDOOR_LAMPS   = "Indoor Lamps";
 COMFYATMOSPHERE_LAMPS_DAY      = "Lamps by Day";
 COMFYATMOSPHERE_SUN_SHADOWS    = "Sun Shadows";
 COMFYATMOSPHERE_SUN_SHADOW_STRENGTH = "Sun Shadow Strength";
 COMFYATMOSPHERE_SHADOWS_NIGHT  = "Night Shadows";
 COMFYATMOSPHERE_SHADOWS_UNIT_STRENGTH = "Character Shadow Strength";
+COMFYATMOSPHERE_GAME_TERRAIN_SHADOWS = "Game Terrain Shadows";
 COMFYATMOSPHERE_SHADOWS_BODY   = "Character Backside Shadow";
 COMFYATMOSPHERE_SHADOW_ON_WATER = "Shadow on Water";
 COMFYATMOSPHERE_SUN_GLIDE      = "Sun Smoothing";
@@ -668,6 +670,12 @@ local ENTRIES = {
 		numberLabels = 1,
 	},
 	{
+		name = "COMFYATMOSPHERE_TERRAIN_LIGHTS",
+		desc = "On: the game's own point lights (torches, NPC torches) light the ground per vertex. Off: they are switched off for the ground only, removing the bright square under a torch; our light on surfaces still lights the ground.",
+		type = "checkbutton",
+		cvar = "comfyTerrainLights",
+	},
+	{
 		-- Percent: [lamps] indoors.
 		name = "COMFYATMOSPHERE_INDOOR_LAMPS",
 		desc = "How bright lamps, candles and fires are while you are inside a building. A room holds many lights close together.",
@@ -817,6 +825,12 @@ local ENTRIES = {
 		maxval = 100,
 		step = 5,
 		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_GAME_TERRAIN_SHADOWS",
+		desc = "On: the game's own baked terrain shadows (its mapShadows setting) are left as you have them. Off: they are held off while the effects are on, since they disagree with the sun shadows. Needs a logout (or a restart) to take effect.",
+		type = "checkbutton",
+		cvar = "comfyGameTerrainShadows",
 	},
 	{
 		-- Percent: comfyatmos.dll takes it as [sunshadows] bodyShade.
@@ -2948,11 +2962,11 @@ local WINDOW_SECTIONS = {
 	{ "Fog", { "comfyMist", "comfyMistDensity", "comfyMistHeight", "comfyMistBrightness", "comfyMistSun", "comfyMistToward", "comfyMistHorizon",
 	           "comfyMistReach", "comfyMistSky", "comfyMistPatches", "comfyMistLow", "comfyMistWater",
 	           "comfyMistMorning", "comfyMistLamps", "comfyMistWind", "comfyMistWindDir" } },
-	{ "Lamps", { "comfyLamps", "comfyLampGlow", "comfyLampDistance", "comfyLampMaxLights", "comfyLampMaxDistance", "comfyLanternLight", "comfyTorchLight", "comfyBrazierLight", "comfyCampfireLight", "comfyCarriedLight",
+	{ "Lamps", { "comfyLamps", "comfyLampGlow", "comfyLampDistance", "comfyLampMaxLights", "comfyLampMaxDistance", "comfyLanternLight", "comfyTorchLight", "comfyBrazierLight", "comfyCampfireLight", "comfyCarriedLight", "comfyTerrainLights",
 	             "comfyIndoorLamps", "comfyLampsDay", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
 	{ "Shadows", { "comfySunShadows", "comfySunShadowsWorld", "comfySunShadowsTerrain", "comfySunShadowsBuildings", "comfySunShadowsTrees", "comfySunShadowsDoodads", "comfySunShadowsUnits", "comfyShadowLock",
 	               "comfyShadowTilt", "comfyShadowRiseFrom", "comfyShadowHighest", "comfySunShadowStrength", "comfySunShadowsNight",
-	               "comfySunShadowsUnitStrength", "comfySunShadowsBody", "comfyShadowOnWater", "comfySunGlide", "comfyTreeShade", "comfyFoliageShadeSize", "comfyFoliageShadeEdge", "comfyFoliageSelfShade", "comfyFoliageCreatureShadow", "comfySunlight", "comfyShadeTint",
+	               "comfySunShadowsUnitStrength", "comfyGameTerrainShadows", "comfySunShadowsBody", "comfyShadowOnWater", "comfySunGlide", "comfyTreeShade", "comfyFoliageShadeSize", "comfyFoliageShadeEdge", "comfyFoliageSelfShade", "comfyFoliageCreatureShadow", "comfySunlight", "comfyShadeTint",
 	               "comfySunTint", "comfyShadowResolution", "comfyShadowSoftness", "comfyShadowEvery",
 	               "comfyShadowNear", "comfyShadowRange", "comfyShadowMidRange", "comfyShadowMinTriangles", "comfyShadowFarEvery",
 	               "comfyShadowMidEvery", "comfyShadowTerrainLeaves", "comfyShadowHorizonDepth" } },
@@ -4564,6 +4578,36 @@ local function SyncUnitShadow(logout)
 	SetCVar("shadowLOD", off and "0" or GetCVarDefault("shadowLOD"));
 end
 
+-- Terrain shadows (the CVar mapShadows): the terrain's baked shadow disagrees with ours, so while effects are on
+-- it is held at 0 unless Game Terrain Shadows is ticked. Restored on logout / off.
+local mapShadowsSaved = nil;
+local mapShadowsApplied = false;
+
+local function SyncMapShadows(logout)
+	if not ConsoleExec then
+		return;
+	end
+	local now = GetCVar("mapShadows");
+	if now == nil then
+		return;
+	end
+	local on = not logout and (not HasCVar("comfyAtmosphere") or GetCVar("comfyAtmosphere") == "1")
+		and not (HasCVar("comfyGameTerrainShadows") and GetCVar("comfyGameTerrainShadows") == "1");
+	if on then
+		if now ~= "0" or not mapShadowsApplied then
+			if mapShadowsSaved == nil and now ~= "0" then
+				mapShadowsSaved = now;
+			end
+			mapShadowsApplied = true;
+			ConsoleExec("mapShadows 0");
+		end
+	elseif mapShadowsApplied then
+		ConsoleExec("mapShadows " .. (mapShadowsSaved or now or "0"));
+		mapShadowsSaved = nil;
+		mapShadowsApplied = false;
+	end
+end
+
 local syncFrame = CreateFrame("Frame");
 syncFrame:Hide();
 local syncWait = 0;
@@ -4574,6 +4618,7 @@ syncFrame:SetScript("OnUpdate", function()
 	end
 	syncWait = 0.5;
 	SyncUnitShadow(false);
+	SyncMapShadows(false);
 end);
 
 -- The minimap button (2026-10-17, the owner). Left-click opens the settings window, as /atmos does.
@@ -4773,6 +4818,7 @@ frame:SetScript("OnEvent", function()
 	if event == "PLAYER_LOGOUT" then
 		syncFrame:Hide();
 		SyncUnitShadow(true);
+		SyncMapShadows(true);
 		if HasCVar("comfyTimeSet") then
 			SetCVar("comfyTimeSet", "");
 		end
@@ -4783,6 +4829,7 @@ frame:SetScript("OnEvent", function()
 			"|cff88cc88comfyatmosphere|r: this client's options panel has no page for the settings. "
 			.. "Type /atmos to open them.");
 	end
+	SyncMapShadows(false);
 	MinimapButtonBuild();
 	syncFrame:Show();
 end);
