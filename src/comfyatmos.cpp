@@ -1387,12 +1387,12 @@ namespace
         if (g_cfg.rays.placement == 1)             // over the finished frame, UI included
         {
             BenchSectionBegin(dev, kBenchRays);
-            const bool drawn = RaysPresent(dev);
+            const bool drawn = RaysPresent(dev, true);
             BenchSectionEnd(dev, kBenchRays, drawn);
         }
         else
         {
-            RaysPresent(dev);                      // ends the frame for the rays
+            RaysPresent(dev, true);                      // ends the frame for the rays
         }
         g_inPass = false;
         g_raysArmed = false;

@@ -574,7 +574,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
 
     struct QuadVertex { float x, y, z, rhw, u, v; };
 
-    void DrawQuad(IDirect3DDevice9* dev, UINT w, UINT h)
+    bool DrawQuad(IDirect3DDevice9* dev, UINT w, UINT h)
     {
         // Pre-transformed, with D3D9's half-pixel offset so texels land on pixels exactly.
         const float fw = static_cast<float>(w) - 0.5f, fh = static_cast<float>(h) - 0.5f;
@@ -584,21 +584,25 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             { -0.5f,  fh,   0.0f, 1.0f, 0.0f, 1.0f },
             {  fw,    fh,   0.0f, 1.0f, 1.0f, 1.0f },
         };
-        dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(QuadVertex));
+        return SUCCEEDED(dev->lpVtbl->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(QuadVertex)));
     }
 
-    void Pass(IDirect3DDevice9* dev, IDirect3DTexture9* src, IDirect3DSurface9* dst, UINT w, UINT h,
+    bool Pass(IDirect3DDevice9* dev, IDirect3DTexture9* src, IDirect3DSurface9* dst, UINT w, UINT h,
               IDirect3DPixelShader9* ps, const float* consts, UINT nConsts)
     {
-        dev->lpVtbl->SetRenderTarget(dev, 0, dst);
-        dev->lpVtbl->SetTexture(dev, 0, reinterpret_cast<IDirect3DBaseTexture9*>(src));
-        dev->lpVtbl->SetPixelShader(dev, ps);
-        dev->lpVtbl->SetPixelShaderConstantF(dev, 0, consts, nConsts);
-        DrawQuad(dev, w, h);
+        // In the alternating blur passes the previous input becomes the next target.
+        auto* d = dev->lpVtbl;
+        return SUCCEEDED(d->SetTexture(dev, 0, nullptr)) &&
+               SUCCEEDED(d->SetRenderTarget(dev, 0, dst)) &&
+               SUCCEEDED(d->SetTexture(dev, 0, reinterpret_cast<IDirect3DBaseTexture9*>(src))) &&
+               SUCCEEDED(d->SetPixelShader(dev, ps)) &&
+               SUCCEEDED(d->SetPixelShaderConstantF(dev, 0, consts, nConsts)) &&
+               DrawQuad(dev, w, h);
     }
 
     // Render states the pass changes. Also the ones re-set afterwards to keep other hooks' mirrors true.
     const D3DRENDERSTATETYPE kTouched[] = {
+        D3DRS_CLIPPLANEENABLE, D3DRS_FILLMODE, D3DRS_MULTISAMPLEMASK,
         D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_ALPHATESTENABLE, D3DRS_ALPHABLENDENABLE,
         D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_FOGENABLE,
         D3DRS_STENCILENABLE, D3DRS_SCISSORTESTENABLE, D3DRS_COLORWRITEENABLE, D3DRS_SRGBWRITEENABLE,
@@ -629,57 +633,10 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         sys->lpVtbl->Release(sys);
     }
 
-    // One scene copy and one brightness reference; then a mask, a blur and a composite for each sun
-    // (two at night: the moons), added together on the back buffer.
-    void Run(IDirect3DDevice9* dev, IDirect3DSurface9* bb, UINT bbW, UINT bbH, const SunScreen* suns, int nSuns)
+    bool RenderRays(IDirect3DDevice9* dev, IDirect3DSurface9* bb, UINT bbW, UINT bbH, const SunScreen* suns, int nSuns)
     {
         const RaysSettings& r = g_cfg.rays;
         auto* d = dev->lpVtbl;
-
-        // --- save ---------------------------------------------------------------------------------
-        IDirect3DSurface9* oldRT = nullptr;
-        IDirect3DSurface9* oldDS = nullptr;
-        d->GetRenderTarget(dev, 0, &oldRT);
-        d->GetDepthStencilSurface(dev, &oldDS);   // may legitimately be null
-        g_sb->lpVtbl->Capture(g_sb);
-
-        DWORD saved[kTouchedCount];
-        for (int i = 0; i < kTouchedCount; ++i)
-            d->GetRenderState(dev, kTouched[i], &saved[i]);
-        IDirect3DBaseTexture9*       oldTex0 = nullptr;
-        IDirect3DVertexShader9*      oldVS   = nullptr;
-        IDirect3DVertexDeclaration9* oldDecl = nullptr;
-        DWORD                        oldFVF  = 0;
-        d->GetTexture(dev, 0, &oldTex0);
-        d->GetVertexShader(dev, &oldVS);
-        d->GetVertexDeclaration(dev, &oldDecl);
-        d->GetFVF(dev, &oldFVF);
-
-        // --- scene, downsampled -----------------------------------------------------------------
-        d->StretchRect(dev, bb, nullptr, g_scene.surf, nullptr, D3DTEXF_LINEAR);
-
-        const bool began = SUCCEEDED(d->BeginScene(dev));
-
-        d->SetDepthStencilSurface(dev, nullptr);
-        d->SetRenderState(dev, D3DRS_ZENABLE,           D3DZB_FALSE);
-        d->SetRenderState(dev, D3DRS_ZWRITEENABLE,      FALSE);
-        d->SetRenderState(dev, D3DRS_ALPHATESTENABLE,   FALSE);
-        d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE,  FALSE);
-        d->SetRenderState(dev, D3DRS_CULLMODE,          D3DCULL_NONE);
-        d->SetRenderState(dev, D3DRS_FOGENABLE,         FALSE);
-        d->SetRenderState(dev, D3DRS_STENCILENABLE,     FALSE);
-        d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
-        d->SetRenderState(dev, D3DRS_COLORWRITEENABLE,  0xF);
-        d->SetRenderState(dev, D3DRS_SRGBWRITEENABLE,   FALSE);
-        d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSU,  D3DTADDRESS_CLAMP);
-        d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSV,  D3DTADDRESS_CLAMP);
-        d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-        d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-        d->SetSamplerState(dev, 0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-        d->SetSamplerState(dev, 0, D3DSAMP_SRGBTEXTURE, 0);
-        d->SetVertexShader(dev, nullptr);
-        d->SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_TEX1);
-
         // --- only the sky casts ([rays] skyOnly) ---------------------------------------------------
         // The darker of the frame and the sky before the clouds, into g_pong, which the blur does not
         // write before the mask has read it. The blur does write it afterwards, so a second sun needs it
@@ -688,7 +645,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         const auto skyOnly = [&]()
         {
             if (!(r.skyOnly && g_skyCaptured))
-                return;
+                return true;
             d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(g_sky.tex));
             d->SetSamplerState(dev, 1, D3DSAMP_ADDRESSU,  D3DTADDRESS_CLAMP);
             d->SetSamplerState(dev, 1, D3DSAMP_ADDRESSV,  D3DTADDRESS_CLAMP);
@@ -697,11 +654,12 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->SetSamplerState(dev, 1, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
             d->SetSamplerState(dev, 1, D3DSAMP_SRGBTEXTURE, 0);
             const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-            Pass(dev, g_scene.tex, g_pong.surf, g_rw, g_rh, g_psSkyMin, none, 1);
+            if (!Pass(dev, g_scene.tex, g_pong.surf, g_rw, g_rh, g_psSkyMin, none, 1)) return false;
             d->SetTexture(dev, 1, nullptr);
             scene = &g_pong;
+            return true;
         };
-        skyOnly();
+        if (!skyOnly()) return false;
 
         // --- brightest pixel -----------------------------------------------------------------------
         d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
@@ -712,7 +670,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             for (int i = 0; i < g_peakLevels; ++i)
             {
                 const float tc[4] = { 1.0f / sw, 1.0f / sh, 0.0f, 0.0f };
-                Pass(dev, src, g_peak[i].surf, g_peakW[i], g_peakH[i], i == 0 ? g_psMaxLum : g_psMax, tc, 1);
+                if (!Pass(dev, src, g_peak[i].surf, g_peakW[i], g_peakH[i], i == 0 ? g_psMaxLum : g_psMax, tc, 1)) return false;
                 src = g_peak[i].tex;
                 sw = g_peakW[i]; sh = g_peakH[i];
             }
@@ -739,7 +697,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->SetRenderState(dev, D3DRS_SRCBLEND,         D3DBLEND_SRCALPHA);
             d->SetRenderState(dev, D3DRS_DESTBLEND,        D3DBLEND_INVSRCALPHA);
             d->SetRenderState(dev, D3DRS_BLENDOP,          D3DBLENDOP_ADD);
-            Pass(dev, g_peak[g_peakLevels - 1].tex, g_peakSmooth.surf, 1, 1, g_psPeakBlend, ac, 1);
+            if (!Pass(dev, g_peak[g_peakLevels - 1].tex, g_peakSmooth.surf, 1, 1, g_psPeakBlend, ac, 1)) return false;
             d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, FALSE);
         }
         d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
@@ -751,7 +709,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         if (si > 0)
         {
             d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, FALSE);   // the last composite added
-            skyOnly();
+            if (!skyOnly()) return false;
         }
 
         // --- how much of this sun is in view ([rays] occlusion, cover.cpp) -------------------------
@@ -805,7 +763,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->SetSamplerState(dev, 3, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
             d->SetSamplerState(dev, 3, D3DSAMP_SRGBTEXTURE, 0);
         }
-        Pass(dev, scene->tex, g_ping.surf, g_rw, g_rh, depth ? g_psMaskDepth : g_psMask, maskC, depth ? 3 : 2);
+        if (!Pass(dev, scene->tex, g_ping.surf, g_rw, g_rh, depth ? g_psMaskDepth : g_psMask, maskC, depth ? 3 : 2)) return false;
         d->SetTexture(dev, 1, nullptr);
         d->SetTexture(dev, 2, nullptr);
         d->SetTexture(dev, 3, nullptr);
@@ -821,8 +779,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             const float step = r.soften * 0.5f;
             const float across[4] = { step / g_rw, 0.0f, 0.0f, 0.0f };
             const float down[4]   = { 0.0f, step / g_rh, 0.0f, 0.0f };
-            Pass(dev, g_ping.tex, g_pong.surf, g_rw, g_rh, g_psSoften, across, 1);
-            Pass(dev, g_pong.tex, g_ping.surf, g_rw, g_rh, g_psSoften, down, 1);
+            if (!Pass(dev, g_ping.tex, g_pong.surf, g_rw, g_rh, g_psSoften, across, 1)) return false;
+            if (!Pass(dev, g_pong.tex, g_ping.surf, g_rw, g_rh, g_psSoften, down, 1)) return false;
         }
 
         // --- keep part of the last frame's mask ([rays] smooth) ---------------------------------------
@@ -844,9 +802,11 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->SetSamplerState(dev, 1, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
             d->SetSamplerState(dev, 1, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
             d->SetSamplerState(dev, 1, D3DSAMP_SRGBTEXTURE, 0);
-            Pass(dev, g_ping.tex, next.surf, g_rw, g_rh, g_psKeep, kc, 1);
+            if (!Pass(dev, g_ping.tex, next.surf, g_rw, g_rh, g_psKeep, kc, 1)) return false;
             d->SetTexture(dev, 1, nullptr);
-            d->StretchRect(dev, next.surf, nullptr, g_ping.surf, nullptr, D3DTEXF_POINT);
+            if (FAILED(d->SetTexture(dev, 0, nullptr)) ||
+                FAILED(d->StretchRect(dev, next.surf, nullptr, g_ping.surf, nullptr, D3DTEXF_POINT)))
+                return false;
             g_keepCur[id]    = 1 - g_keepCur[id];
             g_keepValid[id]  = sun.front;
             g_keepRaw[id][0] = sun.rawX;
@@ -877,7 +837,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
                     stepR, decay, 1.0f / wsum, 0.0f,
                     -sun.px * stepR + sun.awayX * stepP, -sun.py * stepR + sun.awayY * stepP, 0.0f, 0.0f,
                 };
-                Pass(dev, src->tex, dst->surf, g_rw, g_rh, g_psBlur, blurC, 2);
+                if (!Pass(dev, src->tex, dst->surf, g_rw, g_rh, g_psBlur, blurC, 2)) return false;
                 Target* t = src; src = dst; dst = t;
             }
         }
@@ -897,7 +857,6 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         if (r.debugView)
             gain[0] = gain[1] = gain[2] = 1.0f;
 
-        d->SetRenderTarget(dev, 0, bb);
         if (!r.debugView)
         {
             d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, TRUE);
@@ -906,12 +865,82 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->SetRenderState(dev, D3DRS_BLENDOP,          D3DBLENDOP_ADD);
         }
         const Target* shown = (r.debugView == 3 && g_skyCaptured) ? &g_sky : src;
-        Pass(dev, shown->tex, bb, bbW, bbH, g_psComp, gain, 1);
+        if (!Pass(dev, shown->tex, bb, bbW, bbH, g_psComp, gain, 1)) return false;
         if (r.debugView)
             break;                         // a debug view replaces the frame: one sun only
         }
+        return true;
+    }
 
+    // One scene copy and one brightness reference; then a mask, a blur and a composite for each sun
+    // (two at night: the moons), added together on the back buffer.
+    bool Run(IDirect3DDevice9* dev, IDirect3DSurface9* bb, UINT bbW, UINT bbH, const SunScreen* suns, int nSuns)
+    {
+        auto* d = dev->lpVtbl;
 
+        // --- save ---------------------------------------------------------------------------------
+        IDirect3DSurface9* oldRT = nullptr;
+        IDirect3DSurface9* oldDS = nullptr;
+        if (FAILED(d->GetRenderTarget(dev, 0, &oldRT)) || !oldRT)
+            return false;
+        d->GetDepthStencilSurface(dev, &oldDS);   // may legitimately be null
+        if (FAILED(g_sb->lpVtbl->Capture(g_sb)) ||
+            FAILED(d->StretchRect(dev, bb, nullptr, g_scene.surf, nullptr, D3DTEXF_LINEAR)))
+        {
+            SafeRelease(oldRT);
+            SafeRelease(oldDS);
+            g_keepValid[0] = g_keepValid[1] = false;
+            g_peakSmoothInit = false;
+            return false;
+        }
+
+        DWORD saved[kTouchedCount];
+        for (int i = 0; i < kTouchedCount; ++i)
+            d->GetRenderState(dev, kTouched[i], &saved[i]);
+        IDirect3DBaseTexture9*       oldTex0 = nullptr;
+        IDirect3DVertexShader9*      oldVS   = nullptr;
+        IDirect3DVertexDeclaration9* oldDecl = nullptr;
+        DWORD                        oldFVF  = 0;
+        d->GetTexture(dev, 0, &oldTex0);
+        d->GetVertexShader(dev, &oldVS);
+        d->GetVertexDeclaration(dev, &oldDecl);
+        d->GetFVF(dev, &oldFVF);
+
+        // --- scene, downsampled -----------------------------------------------------------------
+        // The scene copy succeeded. Do not inherit a partial sample mask or clipping from the client.
+        d->SetRenderState(dev, D3DRS_CLIPPLANEENABLE, 0);
+        d->SetRenderState(dev, D3DRS_FILLMODE, D3DFILL_SOLID);
+        d->SetRenderState(dev, D3DRS_MULTISAMPLEMASK, 0xffffffffu);
+
+        const bool began = SUCCEEDED(d->BeginScene(dev));
+
+        d->SetDepthStencilSurface(dev, nullptr);
+        d->SetRenderState(dev, D3DRS_ZENABLE,           D3DZB_FALSE);
+        d->SetRenderState(dev, D3DRS_ZWRITEENABLE,      FALSE);
+        d->SetRenderState(dev, D3DRS_ALPHATESTENABLE,   FALSE);
+        d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE,  FALSE);
+        d->SetRenderState(dev, D3DRS_CULLMODE,          D3DCULL_NONE);
+        d->SetRenderState(dev, D3DRS_FOGENABLE,         FALSE);
+        d->SetRenderState(dev, D3DRS_STENCILENABLE,     FALSE);
+        d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
+        d->SetRenderState(dev, D3DRS_COLORWRITEENABLE,  0xF);
+        d->SetRenderState(dev, D3DRS_SRGBWRITEENABLE,   FALSE);
+        d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSU,  D3DTADDRESS_CLAMP);
+        d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSV,  D3DTADDRESS_CLAMP);
+        d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+        d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+        d->SetSamplerState(dev, 0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+        d->SetSamplerState(dev, 0, D3DSAMP_SRGBTEXTURE, 0);
+        d->SetVertexShader(dev, nullptr);
+        d->SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_TEX1);
+
+        // Never add a stale mask to the scene. The normal state restore also runs after a failed pass.
+        const bool ok = RenderRays(dev, bb, bbW, bbH, suns, nSuns);
+        if (!ok)
+        {
+            g_keepValid[0] = g_keepValid[1] = false;
+            g_peakSmoothInit = false;
+        }
         if (began)
             d->EndScene(dev);
 
@@ -935,6 +964,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         SafeRelease(oldTex0);
         SafeRelease(oldVS);
         SafeRelease(oldDecl);
+        return ok;
     }
 }
 
@@ -979,8 +1009,7 @@ namespace
         }
         else
         {
-            Run(dev, bb, desc.Width, desc.Height, suns, nSuns);
-            drawn = true;
+            drawn = Run(dev, bb, desc.Width, desc.Height, suns, nSuns);
         }
         bb->lpVtbl->Release(bb);
         return drawn;
@@ -1022,10 +1051,11 @@ void RaysBeforeClouds(IDirect3DDevice9* dev)
     }
 }
 
-bool RaysPresent(IDirect3DDevice9* dev)
+bool RaysPresent(IDirect3DDevice9* dev, bool inWorld)
 {
-    // No boundary this frame (a loading screen, say) means no world to put rays on, so nothing is drawn.
-    const bool drawn = g_cfg.rays.placement == 1 && RunIfWanted(dev);
+    if (!inWorld)
+        g_keepValid[0] = g_keepValid[1] = false;
+    const bool drawn = inWorld && g_cfg.rays.placement == 1 && RunIfWanted(dev);
     g_ranThisFrame = false;
     g_skyCaptured  = false;
     return drawn;
@@ -1033,6 +1063,19 @@ bool RaysPresent(IDirect3DDevice9* dev)
 
 void RaysReset()
 {
+    // This also runs on device replacement and hot detach. Shader objects belong
+    // to the old device. Their bytecode remains in the shared shader cache.
+    SafeRelease(g_psMaxLum);
+    SafeRelease(g_psMax);
+    SafeRelease(g_psPeakBlend);
+    SafeRelease(g_psSkyMin);
+    SafeRelease(g_psKeep);
+    SafeRelease(g_psSoften);
+    SafeRelease(g_psMask);
+    SafeRelease(g_psMaskDepth);
+    SafeRelease(g_psBlur);
+    SafeRelease(g_psComp);
+    g_shadersTried = false;
     ReleaseDefaultPool();
     g_failed = false;
 }

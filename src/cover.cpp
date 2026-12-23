@@ -335,6 +335,12 @@ void CoverProbe()
 
 void CoverReset()
 {
+    // This also runs on device replacement and hot detach. Shader objects belong
+    // to the old device. Their bytecode remains in the shared shader cache.
+    SafeRelease(g_psBright);
+    SafeRelease(g_psDepth);
+    SafeRelease(g_psEase);
+    g_shadersTried = false;
     ReleaseTarget(g_raw);
     for (int i = 0; i < kCoverSlots; ++i)
     {

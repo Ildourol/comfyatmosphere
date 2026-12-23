@@ -1428,6 +1428,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_ALPHATESTENABLE, D3DRS_ALPHABLENDENABLE, D3DRS_SRCBLEND,
         D3DRS_DESTBLEND, D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_FOGENABLE, D3DRS_STENCILENABLE,
         D3DRS_SCISSORTESTENABLE, D3DRS_COLORWRITEENABLE, D3DRS_SRGBWRITEENABLE, D3DRS_BLENDFACTOR,
+        D3DRS_CLIPPLANEENABLE, D3DRS_FILLMODE, D3DRS_MULTISAMPLEMASK, D3DRS_SEPARATEALPHABLENDENABLE,
     };
     constexpr int kTouchedCount = sizeof(kTouched) / sizeof(kTouched[0]);
 }
@@ -1518,7 +1519,15 @@ bool VolumeDraw(IDirect3DDevice9* dev)
     // --- save ---------------------------------------------------------------------------------------
     IDirect3DSurface9* oldDS = nullptr;
     d->GetDepthStencilSurface(dev, &oldDS);
-    g_sb->lpVtbl->Capture(g_sb);
+    if (FAILED(g_sb->lpVtbl->Capture(g_sb)))
+    {
+        SafeRelease(oldDS);
+        world->lpVtbl->Release(world);
+        g_histValid = false;
+        if (logThis)
+            Log("volume: could not capture device state, skipped");
+        return false;
+    }
     DWORD saved[kTouchedCount];
     for (int i = 0; i < kTouchedCount; ++i)
         d->GetRenderState(dev, kTouched[i], &saved[i]);
@@ -1543,6 +1552,11 @@ bool VolumeDraw(IDirect3DDevice9* dev)
     d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
     d->SetRenderState(dev, D3DRS_COLORWRITEENABLE,  0xF);
     d->SetRenderState(dev, D3DRS_SRGBWRITEENABLE,   FALSE);
+    // Full-screen passes must cover every sample, independent of the last world draw.
+    d->SetRenderState(dev, D3DRS_CLIPPLANEENABLE, 0);
+    d->SetRenderState(dev, D3DRS_FILLMODE, D3DFILL_SOLID);
+    d->SetRenderState(dev, D3DRS_MULTISAMPLEMASK, 0xffffffffu);
+    d->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
     for (DWORD s = 0; s < 3; ++s)
     {
         d->SetSamplerState(dev, s, D3DSAMP_MINFILTER, D3DTEXF_POINT);
@@ -1848,6 +1862,8 @@ bool VolumeDraw(IDirect3DDevice9* dev)
         d->SetTexture(dev, 0, reinterpret_cast<IDirect3DBaseTexture9*>(g_a.tex));
         d->SetPixelShaderConstantF(dev, 0, across, 1);
         RhwQuad(dev, g_b.w, g_b.h);
+        // Stop sampling the horizontal pass input before making it writable again.
+        d->SetTexture(dev, 0, nullptr);
         d->SetRenderTarget(dev, 0, g_a.surf);
         d->SetTexture(dev, 0, reinterpret_cast<IDirect3DBaseTexture9*>(g_b.tex));
         d->SetPixelShaderConstantF(dev, 0, down, 1);
@@ -2186,6 +2202,15 @@ void VolumeDetach()
 
 void VolumeReset()
 {
+    // This also runs on device replacement and hot detach. Shader objects belong
+    // to the old device. Their bytecode remains in the shared shader cache.
+    SafeRelease(g_vsMarch);
+    SafeRelease(g_psMarch);
+    SafeRelease(g_psBlur);
+    SafeRelease(g_psTemporal);
+    SafeRelease(g_psComp);
+    SafeRelease(g_psPlain);
+    g_shadersTried = false;
     if (g_ground)
     {
         g_ground->lpVtbl->Release(g_ground);
