@@ -142,6 +142,12 @@ COMFYATMOSPHERE_SHADOW_RESOLUTION = "Shadow Resolution";
 COMFYATMOSPHERE_SHADOW_SOFTNESS = "Shadow Softness";
 COMFYATMOSPHERE_SHADOW_EVERY   = "Shadow Redraw";
 COMFYATMOSPHERE_SHADOW_NEAR    = "Near Shadow Distance";
+COMFYATMOSPHERE_AO_ENABLED     = "Ambient Occlusion (SSAO)";
+COMFYATMOSPHERE_AO_STRENGTH    = "AO Strength";
+COMFYATMOSPHERE_AO_RADIUS      = "AO Radius";
+COMFYATMOSPHERE_AO_BIAS        = "AO Bias";
+COMFYATMOSPHERE_AO_DISTANCE    = "AO Distance";
+COMFYATMOSPHERE_AO_QUALITY     = "AO Quality";
 COMFYATMOSPHERE_SHADOW_RANGE   = "Far Shadow Distance";
 COMFYATMOSPHERE_SHADOW_MID_RANGE = "Mid Shadow Distance";
 COMFYATMOSPHERE_SHADOW_MIN_TRIANGLES = "Shadow Model Culling";
@@ -1685,6 +1691,68 @@ local ENTRIES = {
 		numberLabels = 1,
 	},
 	{
+		name = "COMFYATMOSPHERE_AO_ENABLED",
+		desc = "Opt-in screen-space ambient occlusion in crevices and corners. Full-resolution depth pass (8-16 taps per pixel): GPU-heavy; off by default.",
+		type = "checkbutton",
+		cvar = "comfyAOEnabled",
+		dependency = { "comfySunShadows", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_AO_STRENGTH",
+		desc = "Darkening strength of screen-space ambient occlusion (percent).",
+		type = "slider",
+		cvar = "comfyAOStrength",
+		dependency = { "comfyAOEnabled", "1" },
+		minval = 0,
+		maxval = 200,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_AO_RADIUS",
+		desc = "Sampling radius in yards.",
+		type = "slider",
+		cvar = "comfyAORadius",
+		dependency = { "comfyAOEnabled", "1" },
+		minval = 0.2,
+		maxval = 5.0,
+		step = 0.1,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_AO_BIAS",
+		desc = "Angular bias to reduce self-occlusion artifacts on flat surfaces.",
+		type = "slider",
+		cvar = "comfyAOBias",
+		dependency = { "comfyAOEnabled", "1" },
+		minval = 0,
+		maxval = 0.5,
+		step = 0.01,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_AO_DISTANCE",
+		desc = "Maximum distance in yards where ambient occlusion fades out.",
+		type = "slider",
+		cvar = "comfyAODistance",
+		dependency = { "comfyAOEnabled", "1" },
+		minval = 5,
+		maxval = 150,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_AO_QUALITY",
+		desc = "Sample count: 1 = Low (8 taps), 2 = Medium (12 taps), 3 = High (16 taps).",
+		type = "slider",
+		cvar = "comfyAOQuality",
+		dependency = { "comfyAOEnabled", "1" },
+		minval = 1,
+		maxval = 3,
+		step = 1,
+		numberLabels = 1,
+	},
+	{
 		name = "COMFYATMOSPHERE_SHADOW_RANGE",
 		desc = "How far away, in yards, world objects cast shadows into the far map. Shorter runs faster.",
 		type = "slider",
@@ -2969,6 +3037,7 @@ local WINDOW_SECTIONS = {
 	               "comfySunShadowsUnitStrength", "comfyGameTerrainShadows", "comfySunShadowsBody", "comfyShadowOnWater", "comfySunGlide", "comfyTreeShade", "comfyFoliageShadeSize", "comfyFoliageShadeEdge", "comfyFoliageSelfShade", "comfyFoliageCreatureShadow", "comfySunlight", "comfyShadeTint",
 	               "comfySunTint", "comfyShadowResolution", "comfyShadowSoftness", "comfyShadowEvery",
 	               "comfyShadowNear", "comfyShadowRange", "comfyShadowMidRange", "comfyShadowMinTriangles", "comfyShadowFarEvery",
+	               "comfyAOEnabled", "comfyAOStrength", "comfyAORadius", "comfyAOBias", "comfyAODistance", "comfyAOQuality",
 	               "comfyShadowMidEvery", "comfyShadowTerrainLeaves", "comfyShadowHorizonDepth" } },
 	{ "Sky", { "comfyRays", "comfyRaysStrength", "comfyRaysSoften", "comfyRaysSmooth", "comfyRaysPasses" } },
 	{ "Night", { "comfyNightDarknessOn", "comfyNightDarkness", "comfyMoonlight", "comfyNightSky",

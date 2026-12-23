@@ -791,6 +791,74 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         out[0] = r * k; out[1] = g * k; out[2] = b * k;
     }
 
+    const char* kAoHlsl = R"HLSL(
+// Screen-space ambient occlusion (opt-in, adapted from paokkerkir 4e1bc32).
+// Reuses the sun pass's camera, depth, water comparison, and 2x modulation blend.
+sampler2D sceneZ : register(s0);
+sampler2D underZ : register(s9);
+float4 inv0 : register(c0);
+float4 inv1 : register(c1);
+float4 inv2 : register(c2);
+float4 inv3 : register(c3);
+float4 zInfo : register(c4); // viewport min, inverse range, texel size
+float4 waterInfo : register(c34);
+float4 ao : register(c36); // intensity, radius in yards, angular bias, tap count
+float4 limits : register(c37); // projection scales, fade distance, radius cap in pixels
+
+float depthAt(float2 uv)
+{
+    return saturate((tex2Dlod(sceneZ,float4(uv,0,0)).r-zInfo.x)*zInfo.y);
+}
+float3 positionAt(float2 uv, float z)
+{
+    float4 h = (uv.x*2-1)*inv0 + (1-uv.y*2)*inv1 + z*inv2 + inv3;
+    return h.xyz / max(h.w, 1e-6);
+}
+float3 tangentAt(float2 uv, float z, float3 p, float2 stepUV)
+{
+    float a = depthAt(uv+stepUV), b = depthAt(uv-stepUV);
+    return abs(a-z) < abs(b-z) ? positionAt(uv+stepUV,a)-p : p-positionAt(uv-stepUV,b);
+}
+float4 main(float2 uv : TEXCOORD0) : COLOR
+{
+    float z = depthAt(uv);
+    if (z >= 0.99999) return 0.5;
+    if (waterInfo.x > 0.5 && (tex2Dlod(underZ,float4(uv,0,0)).r-zInfo.x)*zInfo.y > z+1e-6)
+        return 0.5;
+    float3 p = positionAt(uv,z);
+    float distanceToEye = length(p);
+    if (distanceToEye >= limits.z) return 0.5;
+    float3 n = cross(tangentAt(uv,z,p,float2(0,zInfo.w)),tangentAt(uv,z,p,float2(zInfo.z,0)));
+    n *= rsqrt(max(dot(n,n),1e-16));
+    if (dot(n,p)>0) n = -n;
+
+    float2 radius = min(limits.xy * (0.5*ao.y*max(z*inv2.w+inv3.w,0)),limits.w*zInfo.zw);
+    float2 axis = float2(0.92387953,0.38268343);
+    float sum = 0;
+    [loop] for (int i=0; i<16; ++i)
+    {
+        if (i >= ao.w) break;
+        float pairIndex = floor(i*0.5);
+        float2 offset = round(axis * radius * ((pairIndex*2+1)/ao.w) / zInfo.zw);
+        float2 q = uv + offset * zInfo.zw;
+        float sampleZ = depthAt(q);
+        float3 v = positionAt(q,sampleZ)-p;
+        float d2 = dot(v,v);
+        float facing = saturate(dot(n,v)*rsqrt(max(d2,1e-8))-ao.z);
+        if (sampleZ < 0.99999 && all(abs(q-0.5)<0.5))
+            sum += facing * saturate(1-d2/(ao.y*ao.y));
+        if (i == pairIndex*2) axis = -axis;
+        else axis = float2(-0.36237489*axis.x+0.93203242*axis.y,
+                           -0.93203242*axis.x-0.36237489*axis.y);
+    }
+    float fade = 1-smoothstep(0.65*limits.z,limits.z,distanceToEye);
+    float shade = 1-min(0.45,ao.x*fade*sum/ao.w);
+    return float4(shade.xxx*0.5,1);
+}
+)HLSL";
+    IDirect3DPixelShader9* g_aoPS = nullptr;
+    bool g_aoTried = false;
+
     IDirect3DVertexShader9* g_vs = nullptr;
     IDirect3DPixelShader9*  g_ps = nullptr;
     bool                    g_shadersTried = false;
@@ -820,6 +888,27 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         }
         if (errs) errs->lpVtbl->Release(errs);
         return code;
+    }
+
+    // Optional: a failed AO shader never disables sun shadows.
+    bool EnsureAO(IDirect3DDevice9* dev)
+    {
+        if (!g_aoTried)
+        {
+            g_aoTried = true;
+            if (OgBlob* code = Compile(kAoHlsl, "ssao_ps", "ps_3_0"))
+            {
+                const DWORD* data = static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code));
+                const HRESULT hr = dev->lpVtbl->CreatePixelShader(dev, data, &g_aoPS);
+                code->lpVtbl->Release(code);
+                if (FAILED(hr))
+                {
+                    g_aoPS = nullptr;
+                    Log("ssao: CreatePixelShader failed hr=0x%08X", hr);
+                }
+            }
+        }
+        return g_aoPS != nullptr;
     }
 
     bool EnsureResources(IDirect3DDevice9* dev)
@@ -1363,6 +1452,17 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
             d->SetSamplerState(dev, st, D3DSAMP_MIPMAPLODBIAS, kGet1);   // off: see kGet4
             d->SetSamplerState(dev, st, D3DSAMP_MIPMAPLODBIAS, 0);
         }
+    // After clearing Fetch4, reuse the quad and state before restoring the client.
+    if (!ss.debug && ss.aoEnabled && ss.aoStrength > 0.0f && EnsureAO(dev))
+    {
+        const float settings[8] = {
+            ss.aoStrength * 0.01f, ss.aoRadius, ss.aoBias, 4.0f * (ss.aoQuality + 1),
+            fabsf(proj.m[0][0]), fabsf(proj.m[1][1]), ss.aoDistance, 48.0f
+        };
+        if (SUCCEEDED(d->SetPixelShaderConstantF(dev, 36, settings, 2)) &&
+            SUCCEEDED(d->SetPixelShader(dev, g_aoPS)))
+            d->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(ClipVertex));
+    }
     d->SetTexture(dev, 1, nullptr);
     d->SetTexture(dev, 2, nullptr);
     d->SetTexture(dev, 3, nullptr);
@@ -1407,6 +1507,8 @@ void SunShadowsReset()
     SafeRelease(g_sb);
     SafeRelease(g_vs);
     SafeRelease(g_ps);
+    SafeRelease(g_aoPS);
+    g_aoTried = false;
     SafeRelease(g_psF4[0]);
     SafeRelease(g_psF4[1]);
     g_psF4Tried[0] = g_psF4Tried[1] = false;
@@ -1424,6 +1526,8 @@ void SunShadowsProbe()
 // The shaders this pass compiles, as it compiles them, for the cache's worker (shadercache.cpp, 2026-10-06).
 void SunShadowsShaderList()
 {
+    if (g_cfg.sunShadows.aoEnabled && g_cfg.sunShadows.aoStrength > 0.0f)
+        ShaderPrecompile("ssao_ps", kAoHlsl, "ps_3_0");
     ShaderPrecompile("sunshadows_vs", kVsHlsl, "vs_3_0");
     // The Fetch4 variant in the order DXVK gives (its gather, swizzled to D3D9's order), which the probe finds.
     for (const char* soft1 : { "0", "1" })

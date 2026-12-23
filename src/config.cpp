@@ -624,6 +624,13 @@ void LoadSettings(const wchar_t* ini)
     s.sunShadows.slope      = Clamp(GetF(kSunShadows, L"slope",      s.sunShadows.slope,      ini), 0.0f, 1.0f);
     s.sunShadows.minGap     = Clamp(GetF(kSunShadows, L"minGap",     s.sunShadows.minGap,     ini), 0.0f, 20.0f);
     s.sunShadows.sunOffset  = Clamp(GetF(kSunShadows, L"sunOffset",  s.sunShadows.sunOffset,  ini), 0.0f, 2.0f);
+    s.sunShadows.aoEnabled  = GetB(kSunShadows, L"aoEnabled",  s.sunShadows.aoEnabled,  ini);
+    s.sunShadows.aoStrength = Clamp(GetF(kSunShadows, L"aoStrength", s.sunShadows.aoStrength, ini), 0.0f, 200.0f);
+    s.sunShadows.aoRadius   = Clamp(GetF(kSunShadows, L"aoRadius",   s.sunShadows.aoRadius,   ini), 0.1f, 5.0f);
+    s.sunShadows.aoBias     = Clamp(GetF(kSunShadows, L"aoBias",     s.sunShadows.aoBias,     ini), 0.0f, 0.5f);
+    s.sunShadows.aoDistance = Clamp(GetF(kSunShadows, L"aoDistance", s.sunShadows.aoDistance, ini), 5.0f, 150.0f);
+    const int aoQuality = GetI(kSunShadows, L"aoQuality", s.sunShadows.aoQuality, ini);
+    s.sunShadows.aoQuality = aoQuality < 1 ? 1 : (aoQuality > 3 ? 3 : aoQuality);
     s.sunShadows.gameTerrainShadows = GetB(kSunShadows, L"gameTerrainShadows", s.sunShadows.gameTerrainShadows, ini);
     s.sunShadows.baked      = Clamp(GetF(kSunShadows, L"baked",      s.sunShadows.baked,      ini), 0.0f, 1.0f);
     s.sunShadows.leafShade  = Clamp(GetF(kSunShadows, L"leafShade",  s.sunShadows.leafShade,  ini), 0.0f, 1.0f);

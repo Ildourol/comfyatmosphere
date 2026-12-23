@@ -331,6 +331,13 @@ struct SunShadowSettings
                                   // in for no shadow on itself (an arm on the body, leaves on leaves); on
                                   // both maps alike, where bias is in texels of each
     float sunOffset  = 0.06f;     // yards each point is moved toward the sun before the test, against
+    // Screen-space ambient occlusion (opt-in, default OFF; adapted from paokkerkir 4e1bc32):
+    bool  aoEnabled  = false;
+    float aoStrength = 80.0f;     // 0..200 percent
+    float aoRadius   = 1.2f;      // 0.1..5 yards
+    float aoBias     = 0.05f;     // 0..0.5 angular bias
+    float aoDistance = 60.0f;     // 5..150 yards
+    int   aoQuality  = 1;         // 1..3 (8, 12, 16 taps)
                                   // the same. Values tuned in game with /atmos (2026-09-29)
     float normalBias = 4.0f;      // texels of the finest map each point is moved along its rebuilt facing,
                                   // up to 4 times that where the sun grazes the surface, and only where it

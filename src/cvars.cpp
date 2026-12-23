@@ -173,6 +173,7 @@ namespace
                 kShadowsTerrain, kShadowsBuildings, kShadowsTrees, kShadowsDoodads,
                 kBrazierLight, kCampfireLight, kCarriedLight,
                 kTerrainLights, kGameTerrainShadows,
+                kAOEnabled, kAOStrength, kAORadius, kAOBias, kAODistance, kAOQuality,
 #define CLOUD_ENUM(key, field, ini, lo, hi) kCloudExtra##key,
                 CLOUD_FLOAT_CONTROLS(CLOUD_ENUM)
 #undef CLOUD_ENUM
@@ -410,6 +411,7 @@ namespace
         "comfyCarriedLight",
         "comfyTerrainLights",
         "comfyGameTerrainShadows",
+        "comfyAOEnabled", "comfyAOStrength", "comfyAORadius", "comfyAOBias", "comfyAODistance", "comfyAOQuality",
 #define CLOUD_NAME(key, field, ini, lo, hi) "comfyCloud" #key,
         CLOUD_FLOAT_CONTROLS(CLOUD_NAME)
 #undef CLOUD_NAME
@@ -682,6 +684,12 @@ namespace
         case kCarriedLight:     snprintf(out, cap, "%.0f", s.lamps.carriedLight * 100.0f); break;
         case kTerrainLights:    snprintf(out, cap, "%d", s.lamps.terrainLights ? 1 : 0); break;
         case kGameTerrainShadows: snprintf(out, cap, "%d", s.sunShadows.gameTerrainShadows ? 1 : 0); break;
+        case kAOEnabled:  snprintf(out, cap, "%d", s.sunShadows.aoEnabled ? 1 : 0); break;
+        case kAOStrength: snprintf(out, cap, "%.6g", s.sunShadows.aoStrength); break;
+        case kAORadius:   snprintf(out, cap, "%.6g", s.sunShadows.aoRadius); break;
+        case kAOBias:     snprintf(out, cap, "%.6g", s.sunShadows.aoBias); break;
+        case kAODistance: snprintf(out, cap, "%.6g", s.sunShadows.aoDistance); break;
+        case kAOQuality:  snprintf(out, cap, "%d", s.sunShadows.aoQuality); break;
         case kShadowsUnits:   snprintf(out, cap, "%d", s.sunShadows.units ? 1 : 0); break;
         case kShadowsLock:    snprintf(out, cap, "%d", s.sunShadows.lock ? 1 : 0); break;
         case kShadowsTilt:    snprintf(out, cap, "%.0f", s.sunShadows.lockTilt); break;
@@ -899,6 +907,12 @@ namespace
         if (c[kCarriedLight].seen)     s.lamps.carriedLight  = Clamp(c[kCarriedLight].value * 0.01f, 0.0f, 2.0f);
         if (c[kTerrainLights].seen)    s.lamps.terrainLights = c[kTerrainLights].value != 0.0f;
         if (c[kGameTerrainShadows].seen) s.sunShadows.gameTerrainShadows = c[kGameTerrainShadows].value != 0.0f;
+        if (c[kAOEnabled].seen)  s.sunShadows.aoEnabled  = c[kAOEnabled].value != 0.0f;
+        if (c[kAOStrength].seen) s.sunShadows.aoStrength = Clamp(c[kAOStrength].value, 0.0f, 200.0f);
+        if (c[kAORadius].seen)   s.sunShadows.aoRadius   = Clamp(c[kAORadius].value, 0.1f, 5.0f);
+        if (c[kAOBias].seen)     s.sunShadows.aoBias     = Clamp(c[kAOBias].value, 0.0f, 0.5f);
+        if (c[kAODistance].seen) s.sunShadows.aoDistance = Clamp(c[kAODistance].value, 5.0f, 150.0f);
+        if (c[kAOQuality].seen)  s.sunShadows.aoQuality  = static_cast<int>(Clamp(c[kAOQuality].value, 1.0f, 3.0f) + 0.5f);
         if (c[kShadowsUnits].seen)   s.sunShadows.units = c[kShadowsUnits].value != 0.0f;
         if (c[kShadowsLock].seen)    s.sunShadows.lock  = c[kShadowsLock].value != 0.0f;
         if (c[kShadowsTilt].seen)    s.sunShadows.lockTilt = Clamp(c[kShadowsTilt].value, 0.0f, 80.0f);
