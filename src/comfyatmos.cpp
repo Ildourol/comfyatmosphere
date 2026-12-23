@@ -1320,6 +1320,7 @@ namespace
     {
         MemTraceReport("at detach, before the clean-up");
         HotHandOver();
+        TimeDetach();
         const size_t slots = g_patched.size();
         const int restored = RestoreSlots();
         GrassDetach();
