@@ -56,7 +56,11 @@ COMFYATMOSPHERE_SHADOWS_UNIT_STRENGTH = "Character Shadow Strength";
 COMFYATMOSPHERE_SHADOWS_BODY   = "Character Backside Shadow";
 COMFYATMOSPHERE_SHADOW_ON_WATER = "Shadow on Water";
 COMFYATMOSPHERE_SUN_GLIDE      = "Sun Smoothing";
-COMFYATMOSPHERE_SHADOWS_WORLD  = "World / Object Shadows";
+COMFYATMOSPHERE_SHADOWS_WORLD  = "All World Shadows";
+COMFYATMOSPHERE_SHADOWS_TERRAIN   = "Terrain Shadows";
+COMFYATMOSPHERE_SHADOWS_BUILDINGS = "Building Shadows";
+COMFYATMOSPHERE_SHADOWS_TREES     = "Tree Shadows";
+COMFYATMOSPHERE_SHADOWS_DOODADS   = "Doodad Shadows";
 COMFYATMOSPHERE_SHADOWS_UNITS  = "Player / Creature Shadows";
 COMFYATMOSPHERE_SHADOW_LOCK    = "Lock Shadow Angle";
 COMFYATMOSPHERE_SHADOW_TILT    = "Shadow Angle";
@@ -662,10 +666,38 @@ local ENTRIES = {
 	},
 	{
 		name = "COMFYATMOSPHERE_SHADOWS_WORLD",
-		desc = "Terrain, buildings, trees and doodads cast shadows. Off, the ground keeps the game's own shadows.",
+		desc = "The world casts shadows: the four below choose which parts. Off, none of them do and the ground keeps the game's own shadows.",
 		type = "checkbutton",
 		cvar = "comfySunShadowsWorld",
 		dependency = { "comfySunShadows", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_SHADOWS_TERRAIN",
+		desc = "Hills and mountains cast shadows.",
+		type = "checkbutton",
+		cvar = "comfySunShadowsTerrain",
+		dependency = { "comfySunShadowsWorld", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_SHADOWS_BUILDINGS",
+		desc = "Buildings cast shadows.",
+		type = "checkbutton",
+		cvar = "comfySunShadowsBuildings",
+		dependency = { "comfySunShadowsWorld", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_SHADOWS_TREES",
+		desc = "Trees and bushes cast shadows.",
+		type = "checkbutton",
+		cvar = "comfySunShadowsTrees",
+		dependency = { "comfySunShadowsWorld", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_SHADOWS_DOODADS",
+		desc = "Fences, rocks, barrels and other doodads cast shadows.",
+		type = "checkbutton",
+		cvar = "comfySunShadowsDoodads",
+		dependency = { "comfySunShadowsWorld", "1" },
 	},
 	{
 		name = "COMFYATMOSPHERE_SHADOWS_UNITS",
@@ -2882,7 +2914,7 @@ local WINDOW_SECTIONS = {
 	           "comfyMistMorning", "comfyMistLamps", "comfyMistWind", "comfyMistWindDir" } },
 	{ "Lamps", { "comfyLamps", "comfyLampGlow", "comfyLampDistance", "comfyLampMaxLights", "comfyLampMaxDistance", "comfyLanternLight", "comfyTorchLight",
 	             "comfyIndoorLamps", "comfyLampsDay", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
-	{ "Shadows", { "comfySunShadows", "comfySunShadowsWorld", "comfySunShadowsUnits", "comfyShadowLock",
+	{ "Shadows", { "comfySunShadows", "comfySunShadowsWorld", "comfySunShadowsTerrain", "comfySunShadowsBuildings", "comfySunShadowsTrees", "comfySunShadowsDoodads", "comfySunShadowsUnits", "comfyShadowLock",
 	               "comfyShadowTilt", "comfyShadowRiseFrom", "comfyShadowHighest", "comfySunShadowStrength", "comfySunShadowsNight",
 	               "comfySunShadowsUnitStrength", "comfySunShadowsBody", "comfyShadowOnWater", "comfySunGlide", "comfyTreeShade", "comfyFoliageShadeSize", "comfyFoliageShadeEdge", "comfyFoliageSelfShade", "comfyFoliageCreatureShadow", "comfySunlight", "comfyShadeTint",
 	               "comfySunTint", "comfyShadowResolution", "comfyShadowSoftness", "comfyShadowEvery",

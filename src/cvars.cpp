@@ -170,6 +170,7 @@ namespace
                 kCloudHideOriginal, kCloudDynamicSun, kCloudDayEnabled, kCloudColorSource,
                 kNightDarknessOn, kNightSky, kNightWeatherCompat, kNightIndoors,
                 kNightDusk, kNightDawn, kNightFade,
+                kShadowsTerrain, kShadowsBuildings, kShadowsTrees, kShadowsDoodads,
 #define CLOUD_ENUM(key, field, ini, lo, hi) kCloudExtra##key,
                 CLOUD_FLOAT_CONTROLS(CLOUD_ENUM)
 #undef CLOUD_ENUM
@@ -398,6 +399,10 @@ namespace
         "comfyNightDusk",
         "comfyNightDawn",
         "comfyNightFade",
+        "comfySunShadowsTerrain",
+        "comfySunShadowsBuildings",
+        "comfySunShadowsTrees",
+        "comfySunShadowsDoodads",
 #define CLOUD_NAME(key, field, ini, lo, hi) "comfyCloud" #key,
         CLOUD_FLOAT_CONTROLS(CLOUD_NAME)
 #undef CLOUD_NAME
@@ -661,6 +666,10 @@ namespace
         case kVolumeDistance: snprintf(out, cap, "%.0f", s.volume.maxDistance); break;
         case kVolumeDirection: snprintf(out, cap, "%.0f", s.volume.anisotropy * 1000.0f); break;
         case kShadowsWorld:   snprintf(out, cap, "%d", s.sunShadows.world ? 1 : 0); break;
+        case kShadowsTerrain:   snprintf(out, cap, "%d", s.sunShadows.worldTerrain ? 1 : 0); break;
+        case kShadowsBuildings: snprintf(out, cap, "%d", s.sunShadows.worldBuildings ? 1 : 0); break;
+        case kShadowsTrees:     snprintf(out, cap, "%d", s.sunShadows.worldTrees ? 1 : 0); break;
+        case kShadowsDoodads:   snprintf(out, cap, "%d", s.sunShadows.worldDoodads ? 1 : 0); break;
         case kShadowsUnits:   snprintf(out, cap, "%d", s.sunShadows.units ? 1 : 0); break;
         case kShadowsLock:    snprintf(out, cap, "%d", s.sunShadows.lock ? 1 : 0); break;
         case kShadowsTilt:    snprintf(out, cap, "%.0f", s.sunShadows.lockTilt); break;
@@ -869,6 +878,10 @@ namespace
         if (c[kVolumeDistance].seen) s.volume.maxDistance = Clamp(c[kVolumeDistance].value, 20.0f, 1000.0f);
         if (c[kVolumeDirection].seen) s.volume.anisotropy = Clamp(c[kVolumeDirection].value * 0.001f, 0.0f, 0.95f);
         if (c[kShadowsWorld].seen)   s.sunShadows.world = c[kShadowsWorld].value != 0.0f;
+        if (c[kShadowsTerrain].seen)   s.sunShadows.worldTerrain   = c[kShadowsTerrain].value != 0.0f;
+        if (c[kShadowsBuildings].seen) s.sunShadows.worldBuildings = c[kShadowsBuildings].value != 0.0f;
+        if (c[kShadowsTrees].seen)     s.sunShadows.worldTrees     = c[kShadowsTrees].value != 0.0f;
+        if (c[kShadowsDoodads].seen)   s.sunShadows.worldDoodads   = c[kShadowsDoodads].value != 0.0f;
         if (c[kShadowsUnits].seen)   s.sunShadows.units = c[kShadowsUnits].value != 0.0f;
         if (c[kShadowsLock].seen)    s.sunShadows.lock  = c[kShadowsLock].value != 0.0f;
         if (c[kShadowsTilt].seen)    s.sunShadows.lockTilt = Clamp(c[kShadowsTilt].value, 0.0f, 80.0f);
