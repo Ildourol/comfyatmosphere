@@ -87,11 +87,13 @@ struct NightSettings
     float fade     = 1.5f;      // hours each change takes
     // Night Darkness (2026-09-30): the world darker at night, by the same clock. Drawn in the lamps' pass
     // (lampglow.cpp), so the ground near a lamp keeps the lamp's light.
-    float darkness = 0.20f;     // 0..0.9: how much darker the world is at full night
+    bool  enabled  = true;      // true = apply Night Darkness & moonlight tint (Darker Nights toggle)
+    float darkness = 0.20f;     // 0..1.0: how much darker the world is at full night
     float tint     = 0.65f;     // 0..1: how far the dark leans toward moonColor
     DWORD moonColor = 0x9CB8FF; // RGB of the moonlight (its hue only: brightness is kept)
     float sky      = 0.5f;      // 0..1: the share of the darkness the sky gets
-    float rain     = 0.3f;      // 0..0.9: how much darker again while it rains at night (Rain Darkness)
+    float rain     = 0.3f;      // 0..1.0: how much darker again while it rains at night (Rain Darkness)
+    bool  weatherCompat = true; // true = also use WeatherEffective() (rain/snow/sand) for night weather darkening
     bool  indoors  = false;     // true = darker inside buildings too
 };
 
@@ -621,7 +623,7 @@ struct CloudSettings
 
     // Zone presets by AreaId
     bool  zonePresets    = true;
-    float zoneBlendSpeed = 0.6f;
+    float zoneBlendSpeed = 0.6f; // Fallback default for per-property zone*BlendSpeed keys during INI load only.
     float zoneDarkenBlendSpeed = 0.6f;
     float zoneSpeedBlendSpeed  = 0.6f;
     float zoneCoverageBlendSpeed = 0.6f;

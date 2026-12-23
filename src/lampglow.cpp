@@ -63,6 +63,7 @@
 #include "sun.h"
 #include "volume.h"
 #include "water.h"
+#include "weather.h"
 #include "shadercache.h"
 
 #include <algorithm>
@@ -330,19 +331,24 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     };
     constexpr int kTouchedCount = sizeof(kTouched) / sizeof(kTouched[0]);
 
+    float  g_dayInside = 0.0f;
+    double g_dayLast = 0.0;
+    float  g_darkInside = 0.0f;
+    double g_darkLast = 0.0;
+    float  g_weatherDark = 0.0f;
+    double g_weatherLast = 0.0;
+
     // By day, [lamps] day of the night strength, by the game clock. Without the clock, full strength.
     float DayScale()
     {
         // Inside a building it is dim at any hour: the candles glow as at night (2026-09-30), at [lamps]
         // indoors of that (Indoor Lamps, 2026-10-01). Eased over about half a second at the door.
-        static float  inside = 0.0f;
-        static double last = 0.0;
         const double now = Now();
         float pl[3];
         const float target = ClientPlayer(pl) && MapIndoors(pl) ? 1.0f : 0.0f;
-        const float step = last > 0.0 ? static_cast<float>(1.0 - exp(-(now - last) / 0.15)) : 1.0f;
-        inside += (target - inside) * (step < 0.0f ? 0.0f : (step > 1.0f ? 1.0f : step));
-        last = now;
+        const float step = g_dayLast > 0.0 ? static_cast<float>(1.0 - exp(-(now - g_dayLast) / 0.15)) : 1.0f;
+        g_dayInside += (target - g_dayInside) * (step < 0.0f ? 0.0f : (step > 1.0f ? 1.0f : step));
+        g_dayLast = now;
         float hour = 0.0f;
         float out = 1.0f;
         if (ClientHour(hour))
@@ -350,26 +356,26 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             const float day = g_cfg.lamps.day * 0.01f;
             out = day + (1.0f - day) * NightWeight(hour);
         }
-        return out + (g_cfg.lamps.indoors - out) * inside;
+        return out + (g_cfg.lamps.indoors - out) * g_dayInside;
     }
 
     // The night's factor on the world (world[3]) and on the sky (sky[3]), each channel 0..~1.4. False when
-    // it is 1 everywhere: by day, with [night] darkness and tint at 0, or inside a building. Walking in or
-    // out eases over about half a second, so the change does not jump.
+    // it is 1 everywhere: disabled, by day, with [night] darkness and tint at 0, or inside a building.
+    // Walking in or out eases over about half a second, so the change does not jump.
     bool NightDark(float world[3], float sky[3])
     {
         const NightSettings& n = g_cfg.night;
+        if (!n.enabled)
+            return false;
         float hour = 0.0f;
         const float w = (n.darkness > 0.0f || n.tint > 0.0f) && ClientHour(hour) ? NightWeight(hour) : 0.0f;
-        static float  inside = 0.0f;
-        static double last = 0.0;
         const double now = Now();
         float pl[3];
         const float target = !n.indoors && ClientPlayer(pl) && MapIndoors(pl) ? 1.0f : 0.0f;
-        const float step = last > 0.0 ? static_cast<float>(1.0 - exp(-(now - last) / 0.15)) : 1.0f;
-        inside += (target - inside) * (step < 0.0f ? 0.0f : (step > 1.0f ? 1.0f : step));
-        last = now;
-        const float k = w * (1.0f - inside);
+        const float step = g_darkLast > 0.0 ? static_cast<float>(1.0 - exp(-(now - g_darkLast) / 0.15)) : 1.0f;
+        g_darkInside += (target - g_darkInside) * (step < 0.0f ? 0.0f : (step > 1.0f ? 1.0f : step));
+        g_darkLast = now;
+        const float k = w * (1.0f - g_darkInside);
         if (k <= 1e-3f)
             return false;
         // The moonlight's hue, at the brightness of white.
@@ -378,10 +384,22 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         const float lum = 0.2126f * moon[0] + 0.7152f * moon[1] + 0.0722f * moon[2];
         for (float& c : moon)
             c = lum > 1e-3f ? c / lum : 1.0f;
-        // Rain at night (2026-10-06, the owner): the game's rain turns the night a lighter grey, which came through
-        // the darkness. While it rains (WaterRainAmount, from the game's own rain draws) the world and the sky are
-        // darker again by Rain Darkness, the sky by all of it: the moons and stars are behind the clouds then.
-        const float rain = 1.0f - n.rain * WaterRainAmount() * k;
+        // Rain/weather at night: WaterRainAmount() catches drawn rain streaks; with weatherCompat enabled,
+        // WeatherEffective() also covers rain, snow, and sandstorms (and avoids streak lag), smoothed over ~0.8s.
+        float wxTarget = WaterRainAmount();
+        if (n.weatherCompat)
+        {
+            float wxGrade = 0.0f;
+            const char* wxSrc = nullptr;
+            const int wxType = WeatherEffective(wxGrade, wxSrc);
+            if (wxType >= 1 && wxType <= 3 && wxGrade > wxTarget)
+                wxTarget = wxGrade;
+        }
+        wxTarget = wxTarget < 0.0f ? 0.0f : (wxTarget > 1.0f ? 1.0f : wxTarget);
+        const float wxStep = g_weatherLast > 0.0 ? static_cast<float>(1.0 - exp(-(now - g_weatherLast) / 0.8)) : 1.0f;
+        g_weatherDark += (wxTarget - g_weatherDark) * (wxStep < 0.0f ? 0.0f : (wxStep > 1.0f ? 1.0f : wxStep));
+        g_weatherLast = now;
+        const float rain = 1.0f - n.rain * g_weatherDark * k;
         for (int c = 0; c < 3; ++c)
         {
             const float hue = 1.0f + (moon[c] - 1.0f) * n.tint * k;
@@ -402,7 +420,7 @@ static bool LampsOn()
 bool LampGlowActive()
 {
     const NightSettings& n = g_cfg.night;
-    return !g_failed && (LampsOn() || n.darkness > 0.0f || n.tint > 0.0f) && VolumeLightActive();
+    return !g_failed && (LampsOn() || (n.enabled && (n.darkness > 0.0f || n.tint > 0.0f))) && VolumeLightActive();
 }
 
 bool LampGlowWantsLights()
@@ -496,7 +514,8 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     D3DMATRIX camVP, inv;
     Mul(view, proj, camVP);
 
-    const int maxGather = (std::min)(kLampsMax, (std::max)(1, g_cfg.lamps.maxLights));
+    // Gather up to kLampsMax nearest lights so per-tile overflow splitting (perTile <= kTileLights) can run.
+    const int maxGather = kLampsMax;
     static LampLight lights[kLampsMax];
     int found = LampsOn() ? LampsGather(cam, camVP, lights, maxGather) : 0;
     // The lighthouses' lamps (2026-10-05, the owner): each lights the surfaces round it, the tower's top and the
@@ -950,6 +969,12 @@ void LampGlowReset()
     }
     g_shadersTried = false;
     g_failed = false;
+    g_dayInside = 0.0f;
+    g_dayLast = 0.0;
+    g_darkInside = 0.0f;
+    g_darkLast = 0.0;
+    g_weatherDark = 0.0f;
+    g_weatherLast = 0.0;
 }
 
 void LampGlowProbe()

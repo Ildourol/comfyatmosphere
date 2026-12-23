@@ -86,7 +86,7 @@ COMFYATMOSPHERE_GAME_GLOW = "Game Glow";
 COMFYATMOSPHERE_WATER_FOAM     = "Foam";
 COMFYATMOSPHERE_WATER_FOAM_DRAWN = "Drawn Foam";
 COMFYATMOSPHERE_WATER_FOAM_SIZE = "Foam Size";
-COMFYATMOSPHERE_WATER_FOAM_REACH = "Foam Reach";
+COMFYATMOSPHERE_WATER_FOAM_REACH = "Drawn Foam Reach";
 COMFYATMOSPHERE_WATER_FOAM_EDGE = "Foam Breakup";
 COMFYATMOSPHERE_WATER_WAKE_FOAM = "Wake Foam";
 COMFYATMOSPHERE_WATER_SHIP_WAKE = "Ship Wake";
@@ -147,8 +147,15 @@ COMFYATMOSPHERE_RAYS_SMOOTH    = "Sun Rays Smoothing";
 COMFYATMOSPHERE_RAYS_PASSES    = "Sun Rays Blur Passes";
 COMFYATMOSPHERE_DEBUG_VIEW     = "Debug View";
 COMFYATMOSPHERE_NIGHT_STRENGTH = "Night Strength";
+COMFYATMOSPHERE_NIGHT_DARKNESS_ON = "Darker Nights";
 COMFYATMOSPHERE_NIGHT_DARKNESS = "Night Darkness";
-COMFYATMOSPHERE_RAIN_DARKNESS = "Rain Darkness";
+COMFYATMOSPHERE_NIGHT_SKY      = "Sky Darkness";
+COMFYATMOSPHERE_RAIN_DARKNESS  = "Rain Darkness";
+COMFYATMOSPHERE_NIGHT_WEATHER  = "Weather Darkness Sync";
+COMFYATMOSPHERE_NIGHT_INDOORS  = "Darken Indoors";
+COMFYATMOSPHERE_NIGHT_DUSK     = "Dusk Hour";
+COMFYATMOSPHERE_NIGHT_DAWN     = "Dawn Hour";
+COMFYATMOSPHERE_NIGHT_FADE     = "Transition Fade (min)";
 COMFYATMOSPHERE_MOONLIGHT      = "Moonlight Colour";
 COMFYATMOSPHERE_COLOR          = "Color Effects";
 COMFYATMOSPHERE_DAY_SATURATION = "Day Saturation";
@@ -216,7 +223,7 @@ COMFYATMOSPHERE_GRASS_SPEED    = "Grass Wave Speed";
 COMFYATMOSPHERE_GRASS_WAVE     = "Grass Wave Length";
 COMFYATMOSPHERE_GRASS_WIND_DIR = "Grass Wind Direction";
 COMFYATMOSPHERE_GRASS_LEAN     = "Grass Lean";
-COMFYATMOSPHERE_GRASS_PARTING  = "Grass Parting";
+COMFYATMOSPHERE_GRASS_PARTING  = "Grass Parting Force";
 COMFYATMOSPHERE_GRASS_RADIUS   = "Grass Parting Radius";
 COMFYATMOSPHERE_FOLIAGE_DENSITY = "Foliage Density";
 
@@ -265,7 +272,7 @@ local ENTRIES = {
 		desc = "Number of light samples along each ray. Lower runs faster; 32 to 48 gives great performance with no visible loss.",
 		type = "slider",
 		cvar = "comfyVolumeSteps",
-		dependency = { "comfyVolume", "1" },
+		dependency = { "comfyVolume", "1", "comfyVolumeQuality", "3" },
 		minval = 16,
 		maxval = 96,
 		step = 8,
@@ -276,7 +283,7 @@ local ENTRIES = {
 		desc = "Work resolution of the volumetric light (1: Full, 2: Half, 3: Third, 4: Quarter). Higher numbers run much faster.",
 		type = "slider",
 		cvar = "comfyVolumeDownscale",
-		dependency = { "comfyVolume", "1" },
+		dependency = { "comfyVolume", "1", "comfyVolumeQuality", "3" },
 		minval = 1,
 		maxval = 4,
 		step = 1,
@@ -1001,10 +1008,12 @@ local ENTRIES = {
 	{
 		-- [water] shipWakeForward: yards ahead of the hull's origin, along its way.
 		name = "COMFYATMOSPHERE_WATER_SHIP_FORWARD",
-		desc = "How far forward along the ship the wake starts, in yards.",
+		desc = "How far forward along the ship the wake starts, in yards. Active when Ship Wake is above 0.",
 		type = "slider",
 		cvar = "comfyWaterShipForward",
 		dependency = { "comfyWater", "1" },
+		isEnabled = function() return (tonumber(GetCVar("comfyWaterShipWake")) or 0) > 0; end,
+		disabledText = "Disabled: set Ship Wake above 0.",
 		minval = 0,
 		maxval = 60,
 		step = 1,
@@ -1013,10 +1022,12 @@ local ENTRIES = {
 	{
 		-- A percentage: comfyatmos.dll divides by 100 for [water] shipWakeDepth.
 		name = "COMFYATMOSPHERE_WATER_SHIP_DEPTH",
-		desc = "How deep the waves of a ship's wake are, against a swimmer's.",
+		desc = "How deep the waves of a ship's wake are, against a swimmer's. Active when Ship Wake is above 0.",
 		type = "slider",
 		cvar = "comfyWaterShipDepth",
 		dependency = { "comfyWater", "1" },
+		isEnabled = function() return (tonumber(GetCVar("comfyWaterShipWake")) or 0) > 0; end,
+		disabledText = "Disabled: set Ship Wake above 0.",
 		minval = 0,
 		maxval = 600,
 		step = 10,
@@ -1267,7 +1278,7 @@ local ENTRIES = {
 		desc = "How much foam the waves out in deep water carry.",
 		type = "slider",
 		cvar = "comfyWaterOpenFoamAmount",
-		dependency = { "comfyWaterOpenFoam", "1" },
+		dependency = { "comfyWater", "1", "comfyWaterOpenFoam", "1" },
 		minval = 0,
 		maxval = 100,
 		step = 5,
@@ -1549,7 +1560,7 @@ local ENTRIES = {
 		-- Three positions: 1024, 2048 and 4096 texels a side. The sun shadows use the volumetric light's
 		-- shadow map, so they need it on.
 		name = "COMFYATMOSPHERE_SHADOW_RESOLUTION",
-		desc = "Higher gives sharper shadows and costs more frame rate. The shadows need Volumetric Light on.",
+		desc = "Higher gives sharper shadows and costs more frame rate. Needs Volumetric Light on. (Near shadow maps stay at least [shadow] nearMinSize in INI.)",
 		type = "slider",
 		cvar = "comfyShadowResolution",
 		dependency = { "comfyVolume", "1" },
@@ -1716,6 +1727,14 @@ local ENTRIES = {
 		numberLabels = 1,
 	},
 	{
+		-- [night] enabled: one-click toggle preserving saved darkness/tint/rain sliders.
+		name = "COMFYATMOSPHERE_NIGHT_DARKNESS_ON",
+		desc = "Enable dynamic Darker Nights and moonlight tint. Off restores stock night colours while keeping your sliders.",
+		type = "checkbutton",
+		cvar = "comfyNightDarknessOn",
+		dependency = { "comfyVolume", "1" },
+	},
+	{
 		-- No dependency: it scales both the rays and the light.
 		name = "COMFYATMOSPHERE_NIGHT_STRENGTH",
 		desc = "Sun rays and volumetric light at night. 100 is as strong as by day. 0 is off.",
@@ -1730,37 +1749,98 @@ local ENTRIES = {
 		-- Percent: comfyatmos.dll divides by 100 for [night] darkness. It is drawn with the lamps, from the
 		-- volumetric light's depth.
 		name = "COMFYATMOSPHERE_NIGHT_DARKNESS",
-		desc = "How much darker the world is at night. Lamps still light the ground near them. Not inside buildings. Needs Volumetric Light on.",
+		desc = "How much darker the world is at night (0-100%). Lamps still light the ground near them. Needs Volumetric Light and Darker Nights on.",
 		type = "slider",
 		cvar = "comfyNightDarkness",
-		dependency = { "comfyVolume", "1" },
+		dependency = { "comfyVolume", "1", "comfyNightDarknessOn", "1" },
 		minval = 0,
-		maxval = 90,
+		maxval = 100,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		-- Percent: [night] sky share of night darkness and moonlight tint.
+		name = "COMFYATMOSPHERE_NIGHT_SKY",
+		desc = "Share of Night Darkness and moonlight applied to the sky, moons and stars. 0 keeps the bright night sky.",
+		type = "slider",
+		cvar = "comfyNightSky",
+		dependency = { "comfyVolume", "1", "comfyNightDarknessOn", "1" },
+		minval = 0,
+		maxval = 100,
 		step = 5,
 		numberLabels = 1,
 	},
 	{
 		-- Percent: comfyatmos.dll divides by 100 for [night] rain.
 		name = "COMFYATMOSPHERE_RAIN_DARKNESS",
-		desc = "How much darker again the night is while it rains, the sky too. The game's rain makes the night a lighter grey.",
+		desc = "How much darker again the night is during rain or storms, the sky too. Stacks with cloud Weather Cloud Darkening.",
 		type = "slider",
 		cvar = "comfyRainDarkness",
-		dependency = { "comfyVolume", "1" },
+		dependency = { "comfyVolume", "1", "comfyNightDarknessOn", "1" },
 		minval = 0,
-		maxval = 90,
+		maxval = 100,
 		step = 5,
 		numberLabels = 1,
 	},
 	{
+		-- [night] weatherCompat: include WeatherEffective() rain, snow, and sandstorms.
+		name = "COMFYATMOSPHERE_NIGHT_WEATHER",
+		desc = "Keep night darkness active during server-reported rain, snow and sandstorms (off uses drawn rain streaks only).",
+		type = "checkbutton",
+		cvar = "comfyNightWeatherCompat",
+		dependency = { "comfyVolume", "1", "comfyNightDarknessOn", "1" },
+	},
+	{
+		-- [night] indoors: apply Night Darkness inside buildings and caves too.
+		name = "COMFYATMOSPHERE_NIGHT_INDOORS",
+		desc = "Apply Darker Nights inside buildings and caves too. Off keeps interiors untouched.",
+		type = "checkbutton",
+		cvar = "comfyNightIndoors",
+		dependency = { "comfyVolume", "1", "comfyNightDarknessOn", "1" },
+	},
+	{
 		-- Percent: [night] tint, toward [night] moonColor.
 		name = "COMFYATMOSPHERE_MOONLIGHT",
-		desc = "How blue the night is, as moonlight. 0 only darkens.",
+		desc = "Intensity of the moonlight hue tint (0 only darkens). The RGB tint colour itself is [night] moonColor in comfyatmos.ini.",
 		type = "slider",
 		cvar = "comfyMoonlight",
-		dependency = { "comfyVolume", "1" },
+		dependency = { "comfyVolume", "1", "comfyNightDarknessOn", "1" },
 		minval = 0,
 		maxval = 100,
 		step = 5,
+		numberLabels = 1,
+	},
+	{
+		-- [night] dusk: hour the dusk transition starts.
+		name = "COMFYATMOSPHERE_NIGHT_DUSK",
+		desc = "In-game hour when the transition into night begins.",
+		type = "slider",
+		cvar = "comfyNightDusk",
+		minval = 0,
+		maxval = 24,
+		step = 1,
+		numberLabels = 1,
+	},
+	{
+		-- [night] dawn: hour the dawn transition starts.
+		name = "COMFYATMOSPHERE_NIGHT_DAWN",
+		desc = "In-game hour when the transition back to day begins.",
+		type = "slider",
+		cvar = "comfyNightDawn",
+		minval = 0,
+		maxval = 24,
+		step = 1,
+		numberLabels = 1,
+	},
+	{
+		-- [night] fade: transition duration in minutes (DLL divides by 60 for hours).
+		name = "COMFYATMOSPHERE_NIGHT_FADE",
+		desc = "Minutes for smooth dusk and dawn transitions.",
+		type = "slider",
+		cvar = "comfyNightFade",
+		minval = 0,
+		maxval = 360,
+		step = 15,
 		numberLabels = 1,
 	},
 	{
@@ -2293,7 +2373,7 @@ local ENTRIES = {
 	{
 		-- Percent: [grass] forceCenter.
 		name = "COMFYATMOSPHERE_GRASS_PARTING",
-		desc = "How far the grass leans away from your character, in percent. 0 is none.",
+		desc = "How far the grass leans away from your character (forceCenter), in percent. 0 is none. Master toggle is [grass] parting in INI.",
 		type = "slider",
 		cvar = "comfyGrassParting",
 		dependency = { "comfyGrass", "1" },
@@ -2748,7 +2828,7 @@ for _, setting in ipairs({
 }) do
     table.insert(ENTRIES, {
         cvar = "comfyCloud" .. setting[1], name = setting[2], desc = setting[3], type = "checkbutton",
-        dependency = setting[1] ~= "HideOriginal" and { "comfyClouds", "1", "comfyCloudStyle", "1" } or nil,
+        dependency = setting[1] ~= "HideOriginal" and { "comfyClouds", "1", "comfyCloudStyle", "1" } or { "comfyClouds", "1" },
     });
 end
 
@@ -2808,8 +2888,10 @@ local WINDOW_SECTIONS = {
 	               "comfySunTint", "comfyShadowResolution", "comfyShadowSoftness", "comfyShadowEvery",
 	               "comfyShadowNear", "comfyShadowRange", "comfyShadowMidRange", "comfyShadowMinTriangles", "comfyShadowFarEvery",
 	               "comfyShadowMidEvery", "comfyShadowTerrainLeaves", "comfyShadowHorizonDepth" } },
-	{ "Sky", { "comfyRays", "comfyRaysStrength", "comfyRaysSoften", "comfyRaysSmooth", "comfyRaysPasses", "comfyNightStrength",
-	           "comfyNightDarkness", "comfyRainDarkness", "comfyMoonlight" } },
+	{ "Sky", { "comfyRays", "comfyRaysStrength", "comfyRaysSoften", "comfyRaysSmooth", "comfyRaysPasses" } },
+	{ "Night", { "comfyNightDarknessOn", "comfyNightDarkness", "comfyMoonlight", "comfyNightSky",
+	             "comfyRainDarkness", "comfyNightWeatherCompat", "comfyNightIndoors",
+	             "comfyNightStrength", "comfyNightDusk", "comfyNightDawn", "comfyNightFade" } },
 	{ "Clouds", {} },
 	{ "Color", { "comfyColor", "comfyDaySaturation", "comfyNightSaturation", "comfyGameGlow" } },
 	{ "Grass", { "comfyGrass", "comfyGrassWind", "comfyGrassSpeed", "comfyGrassWaveLength", "comfyGrassWindDir",
@@ -2971,15 +3053,33 @@ local function WindowRefresh()
 	for _, control in ipairs(windowControls) do
 		local option = control.option;
 		local enabled = true;
+		local reason = nil;
 		-- All comfy* controls (except the master toggle itself) require comfyAtmosphere == "1".
 		if masterOff and option.cvar ~= WINDOW_MASTER and option.cvar and string.sub(option.cvar, 1, 5) == "comfy" then
 			enabled = false;
+			reason = "Disabled: Atmosphere Effects is off.";
 		end
 		-- A dependency is pairs of a CVar and the value it needs; every pair must hold.
 		if enabled and option.dependency then
 			for i = 1, table.getn(option.dependency), 2 do
-				if not HasCVar(option.dependency[i]) or GetCVar(option.dependency[i]) ~= option.dependency[i + 1] then
+				local depKey = option.dependency[i];
+				local depVal = option.dependency[i + 1];
+				if not HasCVar(depKey) or GetCVar(depKey) ~= depVal then
 					enabled = false;
+					if depKey == "comfyVolume" then
+						reason = "Disabled: requires Volumetric Light ON.";
+					elseif depKey == "comfyVolumeQuality" then
+						reason = "Disabled: set Volumetric Light Quality to High (3) to customize.";
+					elseif depKey == "comfyNightDarknessOn" then
+						reason = "Disabled: requires Darker Nights ON.";
+					elseif depKey == "comfyClouds" then
+						reason = "Disabled: requires Clouds ON.";
+					elseif depKey == "comfyCloudStyle" then
+						reason = "Disabled: only applies to the selected Cloud Style.";
+					else
+						reason = "Disabled: requires " .. depKey .. " = " .. depVal .. ".";
+					end
+					break;
 				end
 			end
 		end
@@ -2988,11 +3088,18 @@ local function WindowRefresh()
 			for i = 1, table.getn(option.notDependency), 2 do
 				if GetCVar(option.notDependency[i]) == option.notDependency[i + 1] then
 					enabled = false;
+					reason = "Disabled: overridden by " .. option.notDependency[i] .. ".";
+					break;
 				end
 			end
 		end
 		if enabled and option.isEnabled and not option.isEnabled() then
 			enabled = false;
+			reason = option.disabledText or "Disabled by another setting.";
+		end
+		control.disabledReason = reason;
+		if control.frame then
+			control.frame.comfyDisabledReason = reason;
 		end
 		if option.type == "button" then
 			-- Action button (e.g. Apply Video Changes): always clickable.
@@ -3058,6 +3165,9 @@ local function WindowTooltip()
 	end
 	if option.warning then
 		GameTooltip:AddLine(option.warning, RED_FONT_COLOR.r, RED_FONT_COLOR.g, RED_FONT_COLOR.b, 1);
+	end
+	if this.comfyDisabledReason then
+		GameTooltip:AddLine(this.comfyDisabledReason, GRAY_FONT_COLOR.r, GRAY_FONT_COLOR.g, GRAY_FONT_COLOR.b, 1);
 	end
 	GameTooltip:Show();
 end
@@ -3538,7 +3648,7 @@ local function WindowBuild()
 	for _, option in ipairs(ENTRIES) do
 		if option.cvar ~= WINDOW_MASTER and not WINDOW_LEFT_OUT[option.cvar] and (option.type == "button" or HasCVar(option.cvar)) then
 			local t = sectionOf[option.cvar] or others;
-			if not string.find(option.cvar or "", "^comfyCloud") then
+			if not string.find(option.cvar or "", "^comfyCloud") and WINDOW_SECTIONS[t][1] ~= "Night" then
 				heights[t] = Add(option, contents[t], 0, heights[t], CONTENT_WIDTH);
 			end
 		end
@@ -3598,7 +3708,7 @@ local function WindowBuild()
 			py = py - 4;
 			local hdr2 = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall");
 			hdr2:SetPoint("TOPLEFT", parent, "TOPLEFT", 4, py);
-			hdr2:SetText("Major Systems");
+			hdr2:SetText("Major Systems (Quick Toggles)");
 			py = py - 16;
 
 			local toggles = {
@@ -3623,6 +3733,82 @@ local function WindowBuild()
 				local opt = entryByCvar[cvar];
 				if opt and HasCVar(cvar) then
 					py = Add(opt, parent, 0, py, CONTENT_WIDTH);
+				end
+			end
+
+			heights[t] = py;
+		elseif section[1] == "Night" then
+			local parent = contents[t];
+			local py = heights[t];
+
+			local function NightHeader(text)
+				local hdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall");
+				hdr:SetPoint("TOPLEFT", parent, "TOPLEFT", 4, py - 2);
+				hdr:SetText(text);
+				py = py - 16;
+			end
+
+			NightHeader("Darker Nights");
+			if entryByCvar["comfyNightDarknessOn"] and HasCVar("comfyNightDarknessOn") then
+				py = Add(entryByCvar["comfyNightDarknessOn"], parent, 0, py, CONTENT_WIDTH);
+			end
+
+			local nightPresets = {
+				{ "25",  "25%",  "Mild darkness (75% ambient light)." },
+				{ "50",  "50%",  "Moderate darkness (close to Darker Nights 50%)." },
+				{ "75",  "75%",  "Strong darkness (lamps and torches stand out)." },
+				{ "100", "100%", "Maximum darkness (pitch dark away from lamps; sky & lamps stay visible)." },
+			};
+			for idx = 1, table.getn(nightPresets) do
+				local p = nightPresets[idx];
+				local btn = CreateFrame("Button", "ComfyAtmosphereNightPresetBtn" .. idx, parent, "UIPanelButtonTemplate");
+				btn:SetWidth(45);
+				btn:SetHeight(20);
+				btn:SetPoint("TOPLEFT", parent, "TOPLEFT", 4 + (idx - 1) * 48, py - 2);
+				btn:SetText(p[2]);
+				GreyButton(btn);
+				btn.comfyNightVal = p[1];
+				btn.comfyNightTitle = p[2];
+				btn.comfyNightDesc = p[3];
+				btn:SetScript("OnClick", function()
+					if HasCVar("comfyNightDarknessOn") then
+						SetCVar("comfyNightDarknessOn", "1");
+					end
+					if HasCVar("comfyNightDarkness") then
+						SetCVar("comfyNightDarkness", this.comfyNightVal);
+					end
+					WindowRefresh();
+				end);
+				btn:SetScript("OnEnter", function()
+					GameTooltip:SetOwner(this, "ANCHOR_RIGHT");
+					GameTooltip:SetText("Darker Nights: " .. this.comfyNightTitle, 1, 1, 1);
+					GameTooltip:AddLine(this.comfyNightDesc, NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b, 1);
+					GameTooltip:Show();
+				end);
+				btn:SetScript("OnLeave", function() GameTooltip:Hide(); end);
+			end
+			py = py - 28;
+
+			NightHeader("Darkness & Tint");
+			for _, cvar in ipairs({ "comfyNightDarkness", "comfyMoonlight", "comfyNightSky" }) do
+				if entryByCvar[cvar] and HasCVar(cvar) then
+					py = Add(entryByCvar[cvar], parent, 0, py, CONTENT_WIDTH);
+				end
+			end
+
+			py = py - 4;
+			NightHeader("Weather & Indoors");
+			for _, cvar in ipairs({ "comfyRainDarkness", "comfyNightWeatherCompat", "comfyNightIndoors" }) do
+				if entryByCvar[cvar] and HasCVar(cvar) then
+					py = Add(entryByCvar[cvar], parent, 0, py, CONTENT_WIDTH);
+				end
+			end
+
+			py = py - 4;
+			NightHeader("Day / Night Timing");
+			for _, cvar in ipairs({ "comfyNightStrength", "comfyNightDusk", "comfyNightDawn", "comfyNightFade" }) do
+				if entryByCvar[cvar] and HasCVar(cvar) then
+					py = Add(entryByCvar[cvar], parent, 0, py, CONTENT_WIDTH);
 				end
 			end
 

@@ -168,6 +168,8 @@ namespace
                 kCloudEvolve, kCloudDetail,
                 kCloudLayer2, kCloudLayer2Cover, kCloudLayer3, kCloudLayer3Cover,
                 kCloudHideOriginal, kCloudDynamicSun, kCloudDayEnabled, kCloudColorSource,
+                kNightDarknessOn, kNightSky, kNightWeatherCompat, kNightIndoors,
+                kNightDusk, kNightDawn, kNightFade,
 #define CLOUD_ENUM(key, field, ini, lo, hi) kCloudExtra##key,
                 CLOUD_FLOAT_CONTROLS(CLOUD_ENUM)
 #undef CLOUD_ENUM
@@ -389,6 +391,13 @@ namespace
         "comfyCloudDynamicSun",
         "comfyCloudDayEnabled",
         "comfyCloudColorSource",
+        "comfyNightDarknessOn",
+        "comfyNightSky",
+        "comfyNightWeatherCompat",
+        "comfyNightIndoors",
+        "comfyNightDusk",
+        "comfyNightDawn",
+        "comfyNightFade",
 #define CLOUD_NAME(key, field, ini, lo, hi) "comfyCloud" #key,
         CLOUD_FLOAT_CONTROLS(CLOUD_NAME)
 #undef CLOUD_NAME
@@ -446,7 +455,8 @@ namespace
     {
         void* cvar    = nullptr;
         bool  blocked = false;  // Ignore the old client value after an external INI edit.
-        bool  seen    = false;     // a value was read at least once
+        bool  polled  = false;  // First read completed (used to keep untouched defaults lossless).
+        bool  seen    = false;     // a non-default or user-changed value was read
         float value   = 0.0f;
         char  last[32] = {};
         char  sync[32] = {};  // Mirror of the new INI default sent to the addon.
@@ -730,6 +740,13 @@ namespace
         case kCloudDynamicSun:    snprintf(out, cap, "%d", s.clouds.useDynamicSun ? 1 : 0); break;
         case kCloudColorSource:   snprintf(out, cap, "%d", s.clouds.colorSource); break;
         case kCloudDayEnabled:    snprintf(out, cap, "%d", s.clouds.dayTransparency != 0 ? 1 : 0); break;
+        case kNightDarknessOn:    snprintf(out, cap, "%d", s.night.enabled ? 1 : 0); break;
+        case kNightSky:           snprintf(out, cap, "%.0f", s.night.sky * 100.0f); break;          // percent
+        case kNightWeatherCompat: snprintf(out, cap, "%d", s.night.weatherCompat ? 1 : 0); break;
+        case kNightIndoors:       snprintf(out, cap, "%d", s.night.indoors ? 1 : 0); break;
+        case kNightDusk:          snprintf(out, cap, "%.0f", s.night.dusk); break;                  // hour
+        case kNightDawn:          snprintf(out, cap, "%.0f", s.night.dawn); break;                  // hour
+        case kNightFade:          snprintf(out, cap, "%.0f", s.night.fade * 60.0f); break;          // minutes
 #define CLOUD_DEFAULT(key, field, ini, lo, hi) case kCloudExtra##key: snprintf(out, cap, "%.6g", s.field); break;
         CLOUD_FLOAT_CONTROLS(CLOUD_DEFAULT)
 #undef CLOUD_DEFAULT
@@ -804,7 +821,7 @@ namespace
         if (c[kLhTilt].seen)         s.lighthouse.faceTilt = Clamp(c[kLhTilt].value * 0.001f, 0.0f, 0.3f);
         if (c[kLhSoft].seen)         s.lighthouse.faceSoft = Clamp(c[kLhSoft].value * 0.001f, 0.005f, 0.3f);
         if (c[kLhWaterWidth].seen)   s.lighthouse.waterWidth = Clamp(c[kLhWaterWidth].value * 0.01f, 0.25f, 4.0f);
-        if (c[kRainDarkness].seen)   s.night.rain = Clamp(c[kRainDarkness].value * 0.01f, 0.0f, 0.9f);
+        if (c[kRainDarkness].seen)   s.night.rain = Clamp(c[kRainDarkness].value * 0.01f, 0.0f, 1.0f);
         if (c[kShipWake].seen)       s.water.shipWake = Clamp(c[kShipWake].value, 0.0f, 20.0f);
         if (c[kShipForward].seen)    s.water.shipWakeForward = Clamp(c[kShipForward].value, 0.0f, 60.0f);
         if (c[kShipDepth].seen)      s.water.shipWakeDepth = Clamp(c[kShipDepth].value * 0.01f, 0.0f, 6.0f);
@@ -859,7 +876,14 @@ namespace
         if (c[kSunTint].seen)        s.sunShadows.sunTint   = Clamp(c[kSunTint].value * 0.01f, 0.0f, 1.0f);
         if (c[kLampGlow].seen)       s.lamps.strength = Clamp(c[kLampGlow].value, 0.0f, 100.0f);
         if (c[kLampDistance].seen)   s.lamps.fogReach = Clamp(c[kLampDistance].value * 0.01f, 0.5f, 4.0f);
-        if (c[kNightDarkness].seen)  s.night.darkness = Clamp(c[kNightDarkness].value * 0.01f, 0.0f, 0.9f);
+        if (c[kNightDarkness].seen)  s.night.darkness = Clamp(c[kNightDarkness].value * 0.01f, 0.0f, 1.0f);
+        if (c[kNightDarknessOn].seen) s.night.enabled = c[kNightDarknessOn].value != 0.0f;
+        if (c[kNightSky].seen)       s.night.sky      = Clamp(c[kNightSky].value * 0.01f, 0.0f, 1.0f);
+        if (c[kNightWeatherCompat].seen) s.night.weatherCompat = c[kNightWeatherCompat].value != 0.0f;
+        if (c[kNightIndoors].seen)   s.night.indoors  = c[kNightIndoors].value != 0.0f;
+        if (c[kNightDusk].seen)      s.night.dusk     = Clamp(c[kNightDusk].value, 0.0f, 24.0f);
+        if (c[kNightDawn].seen)      s.night.dawn     = Clamp(c[kNightDawn].value, 0.0f, 24.0f);
+        if (c[kNightFade].seen)      s.night.fade     = Clamp(c[kNightFade].value / 60.0f, 0.0f, 6.0f);
         if (c[kMoonlight].seen)      s.night.tint     = Clamp(c[kMoonlight].value * 0.01f, 0.0f, 1.0f);
         if (c[kDaySaturation].seen)  s.colour.day     = Clamp(c[kDaySaturation].value, 0.0f, 200.0f);
         if (c[kNightSaturation].seen) s.colour.night  = Clamp(c[kNightSaturation].value, 0.0f, 200.0f);
@@ -944,12 +968,12 @@ namespace
         if (c[kRaysPasses].seen)        s.rays.passes = static_cast<int>(Clamp(c[kRaysPasses].value, 1.0f, 4.0f) + 0.5f);
 
         // User explicit steps / downscale overrides: apply when Quality is High (3) or when
-        // the user moved the individual slider more recently than the Quality preset.
+        // the user explicitly moved the individual slider more recently than the Quality preset.
         if (c[kVolumeSteps].seen &&
-            (s.volume.quality >= 3 || c[kVolumeSteps].changeSeq > c[kVolumeQuality].changeSeq))
+            (s.volume.quality >= 3 || (c[kVolumeSteps].changeSeq > 0 && c[kVolumeSteps].changeSeq > c[kVolumeQuality].changeSeq)))
             s.volume.steps = static_cast<int>(Clamp(c[kVolumeSteps].value, 8.0f, 128.0f) + 0.5f);
         if (c[kVolumeDownscale].seen &&
-            (s.volume.quality >= 3 || c[kVolumeDownscale].changeSeq > c[kVolumeQuality].changeSeq))
+            (s.volume.quality >= 3 || (c[kVolumeDownscale].changeSeq > 0 && c[kVolumeDownscale].changeSeq > c[kVolumeQuality].changeSeq)))
             s.volume.downscale = static_cast<int>(Clamp(c[kVolumeDownscale].value, 1.0f, 4.0f) + 0.5f);
         if (c[kVolumeBlur].seen)        s.volume.blur = (c[kVolumeBlur].value != 0.0f);
         if (c[kVolumeOcclusion].seen)   s.volume.occlusion = (c[kVolumeOcclusion].value != 0.0f);
@@ -1004,6 +1028,7 @@ namespace
         {
             s.volume.enabled = s.depth.enabled = s.shadow.enabled = s.fog.enabled = false;
             s.rays.enabled = s.sunShadows.enabled = s.lamps.enabled = s.colour.enabled = false;
+            s.night.enabled = false;
             s.water.enabled = s.grass.enabled = s.sky.clouds = s.lighthouse.enabled = false;
             s.aa.mode = 0; s.aa.sharpen = 0.0f;
         }
@@ -1301,6 +1326,15 @@ bool CVarsPoll()
         if (!s.cvar || !SafeCopy(reinterpret_cast<uintptr_t>(s.cvar) + 0x20, &str, 4) || !str ||
             !SafeString(str, buf, sizeof(buf)))
             continue;
+        if (!s.polled)
+        {
+            s.polled = true;
+            strcpy_s(s.last, buf);
+            char dflt[32];
+            DefaultFor(k, g_base, dflt, sizeof(dflt));
+            if (strcmp(buf, dflt) == 0)
+                continue;   // Untouched default: preserve exact raw INI value (fractions, nearRange=0, etc.).
+        }
         if ((s.seen || s.blocked) && strcmp(buf, s.last) == 0)
             continue;
         if (s.blocked && strcmp(buf, s.sync) == 0)

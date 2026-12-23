@@ -686,15 +686,17 @@ void LoadSettings(const wchar_t* ini)
     if (s.rays.downscale < 1) s.rays.downscale = 1;
     if (s.rays.downscale > 8) s.rays.downscale = 8;
 
+    s.night.enabled  = GetB(kNight, L"enabled",  s.night.enabled,  ini);
     s.night.strength = Clamp(GetF(kNight, L"strength", s.night.strength, ini), 0.0f, 100.0f);
     s.night.dusk     = Clamp(GetF(kNight, L"dusk",     s.night.dusk,     ini), 0.0f, 24.0f);
     s.night.dawn     = Clamp(GetF(kNight, L"dawn",     s.night.dawn,     ini), 0.0f, 24.0f);
     s.night.fade     = Clamp(GetF(kNight, L"fade",     s.night.fade,     ini), 0.0f, 6.0f);
-    s.night.darkness = Clamp(GetF(kNight, L"darkness", s.night.darkness, ini), 0.0f, 0.9f);
+    s.night.darkness = Clamp(GetF(kNight, L"darkness", s.night.darkness, ini), 0.0f, 1.0f);
     s.night.tint     = Clamp(GetF(kNight, L"tint",     s.night.tint,     ini), 0.0f, 1.0f);
     s.night.moonColor = GetX(kNight, L"moonColor", s.night.moonColor, ini) & 0xFFFFFF;
     s.night.sky      = Clamp(GetF(kNight, L"sky",      s.night.sky,      ini), 0.0f, 1.0f);
-    s.night.rain     = Clamp(GetF(kNight, L"rain",     s.night.rain,     ini), 0.0f, 0.9f);
+    s.night.rain     = Clamp(GetF(kNight, L"rain",     s.night.rain,     ini), 0.0f, 1.0f);
+    s.night.weatherCompat = GetB(kNight, L"weatherCompat", s.night.weatherCompat, ini);
     s.night.indoors  = GetB(kNight, L"indoors", s.night.indoors, ini);
 
     s.colour.enabled = GetB(kColour, L"enabled", s.colour.enabled, ini);
