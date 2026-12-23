@@ -953,6 +953,17 @@ namespace
             }
             if (job.kind == kJobQuit)
             {
+                // A job already in progress at detach can still publish a result.
+                // No render thread will drain these queues in the retired copy.
+                {
+                    std::lock_guard<std::mutex> lock(g_mx);
+                    g_done.clear();
+                    g_doneWmo.clear();
+                    g_doneTex.clear();
+                    g_doneObj.clear();
+                    g_doneCreature.clear();
+                    g_doneModelViews.clear();
+                }
                 g_m2.clear();
                 g_m2Reach.clear();
                 g_wmoDoodads.clear();

@@ -430,9 +430,10 @@ namespace
     // dozen draws, the sky and a bird; under 16 the switch did not count, no effect was drawn that frame, and a small
     // turn of the camera made the whole screen darker or lighter as the count crossed it (2026-10-16, the owner, in
     // Westfall: "no world end found" in 591 of 775 frames).
+    bool g_inWorld = false;   // sampled at BeginScene, stable until Present
     bool WorldBegun()
     {
-        return g_frameDraws >= static_cast<uint32_t>(g_cfg.minWorldDraws) || !g_skyPhase;
+        return g_inWorld && (g_frameDraws >= static_cast<uint32_t>(g_cfg.minWorldDraws) || !g_skyPhase);
     }
 
     UINT VertsForPrims(D3DPRIMITIVETYPE prim, UINT primCount)
@@ -1225,6 +1226,17 @@ namespace
         CheckDevice(dev);
         if (!g_inPass)
         {
+            // Character selection also draws a perspective scene, and the camera
+            // can still hold the last map's coordinates after logout.
+            const bool inWorld = ClientInWorld();
+            if (g_inWorld && !inWorld)
+            {
+                g_worldRt = g_bbArmed = nullptr;
+                g_haveWorldFog = g_haveWorldFogColor = g_haveLastFogColor = false;
+                g_raysArmed = g_volumePending = false;
+                CloudsLeaveWorld();
+            }
+            g_inWorld = inWorld;
             // [depth] seeThroughNear: the camera this near your character means the client may be fading it.
             // On a ship the player is not read (ClientPlayer), so this is left off, as before.
             float cam[3], pl[3];
@@ -1241,8 +1253,8 @@ namespace
             DepthBeginScene(dev);
             if (!g_worldEnded)
             {
-                ShadowSetPhase(VolumeLightActive(), VolumeActive());
-                LampsSetTracking(LampGlowWantsLights());
+                ShadowSetPhase(g_inWorld && VolumeLightActive(), g_inWorld && VolumeActive());
+                LampsSetTracking(g_inWorld && LampGlowWantsLights());
             }
         }
         return g_oBeginScene(dev);
@@ -1387,12 +1399,12 @@ namespace
         if (g_cfg.rays.placement == 1)             // over the finished frame, UI included
         {
             BenchSectionBegin(dev, kBenchRays);
-            const bool drawn = RaysPresent(dev, true);
+            const bool drawn = RaysPresent(dev, g_inWorld);
             BenchSectionEnd(dev, kBenchRays, drawn);
         }
         else
         {
-            RaysPresent(dev, true);                      // ends the frame for the rays
+            RaysPresent(dev, g_inWorld);                      // ends the frame for the rays
         }
         g_inPass = false;
         g_raysArmed = false;
@@ -1459,7 +1471,6 @@ namespace
             last = now;
         }
         ShadowFrameEnd();
-        ClientFrameEnd();
         VolumeFrameEnd();
         LampsFrameEnd();
         BodyMarkFrameEnd(dev);
@@ -1467,7 +1478,9 @@ namespace
         GrassFrameEnd();
         LightsFrame();
         WeatherFrameEnd();
-        CloudsFrameEnd();
+        if (g_inWorld)
+            CloudsFrameEnd();
+        ClientFrameEnd();
         MistFileReady();   // the rain mist's texture asked of the loader until it is read
         SplashFileReady(); // and the rain splash's
         g_frameDraws = 0;

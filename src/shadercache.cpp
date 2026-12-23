@@ -16,6 +16,7 @@
 
 #include "shadercache.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -46,6 +47,9 @@ namespace
     std::unordered_map<uint64_t, Entry>     g_entries;
     std::vector<Job>                        g_jobs;
     std::wstring                            g_dir;
+    // Hooks may compile before the attach thread publishes this write-once path.
+    std::atomic<bool> g_dirReady{false};
+    bool g_detached = false;   // protected by g_m, one cache per DLL image
 
     using PFN_D3DCreateBlob = HRESULT(WINAPI*)(SIZE_T, OgBlob**);
 
@@ -90,7 +94,7 @@ namespace
 
     bool ReadDisk(uint64_t key, std::vector<unsigned char>& out)
     {
-        if (g_dir.empty())
+        if (!g_dirReady.load())
             return false;
         FILE* f = nullptr;
         if (_wfopen_s(&f, PathFor(key).c_str(), L"rb") != 0 || !f)
@@ -110,7 +114,7 @@ namespace
 
     void WriteDisk(uint64_t key, const std::vector<unsigned char>& code)
     {
-        if (g_dir.empty() || code.empty())
+        if (!g_dirReady.load() || code.empty())
             return;
         CreateDirectoryW(g_dir.c_str(), nullptr);
         const std::wstring path = PathFor(key), tmp = path + L".tmp";
@@ -170,6 +174,8 @@ namespace
             FAILED(hr) ? "FAILED" : from, (Now() - t0) * 1000.0, who, FAILED(hr) ? " (kept for the session)" : "");
         {
             std::lock_guard<std::mutex> lock(g_m);
+            if (g_detached)
+                return;
             Entry& en = g_entries[key];
             en.state = FAILED(hr) ? Entry::kFailed : Entry::kReady;
             en.code = std::move(code);
@@ -204,6 +210,8 @@ namespace
             const uint64_t key = Key(j.src.data(), j.src.size(), j.name.c_str(), defines, "main", j.profile.c_str(), 0, 0);
             {
                 std::lock_guard<std::mutex> lock(g_m);
+                if (g_detached)
+                    return 0;
                 if (g_entries.count(key))
                     continue;   // the game's thread has it already, or had it
                 g_entries[key].state = Entry::kPending;
@@ -221,6 +229,8 @@ namespace
 void ShaderCacheDetach()
 {
     std::lock_guard<std::mutex> lock(g_m);
+    g_detached = true;
+    g_cv.notify_all();
     std::unordered_map<uint64_t, Entry>().swap(g_entries);
     std::vector<Job>().swap(g_jobs);
 }
@@ -238,12 +248,19 @@ void ShaderPrecompile(const char* name, const char* src, const char* profile, co
             j.defines.push_back(defines[1] ? defines[1] : "");
         }
     std::lock_guard<std::mutex> lock(g_m);
-    g_jobs.push_back(std::move(j));
+    if (!g_detached)
+        g_jobs.push_back(std::move(j));
 }
 
 void ShaderCacheStart(const wchar_t* dir)
 {
-    g_dir = dir;
+    {
+        std::lock_guard<std::mutex> lock(g_m);
+        if (g_detached || g_dirReady.load())
+            return;
+        g_dir = dir;
+        g_dirReady.store(!g_dir.empty());
+    }
     // Load the compiler here, off the loader lock: the worker and the passes both find it loaded.
     if (!GetModuleHandleA("d3dcompiler_47.dll") && !LoadLibraryA("d3dcompiler_47.dll"))
     {
@@ -283,6 +300,8 @@ HRESULT ShaderCacheCompile(PFN_D3DCompile real, LPCVOID src, SIZE_T size, LPCSTR
     bool mine = false;
     {
         std::unique_lock<std::mutex> lock(g_m);
+        if (g_detached)
+            return E_ABORT;
         auto it = g_entries.find(key);
         if (it == g_entries.end())
         {
@@ -292,7 +311,9 @@ HRESULT ShaderCacheCompile(PFN_D3DCompile real, LPCVOID src, SIZE_T size, LPCSTR
         else if (it->second.state == Entry::kPending)
         {
             const double t0 = Now();
-            g_cv.wait(lock, [&] { return g_entries[key].state != Entry::kPending; });
+            g_cv.wait(lock, [&] { return g_detached || g_entries.at(key).state != Entry::kPending; });
+            if (g_detached)
+                return E_ABORT;
             Log("shaders: %s (%s) waited %.0f ms for the worker", name ? name : "(unnamed)", target ? target : "?",
                 (Now() - t0) * 1000.0);
         }
@@ -300,7 +321,9 @@ HRESULT ShaderCacheCompile(PFN_D3DCompile real, LPCVOID src, SIZE_T size, LPCSTR
     if (mine)
         Produce(key, real, src, size, name, defines, include, entry, target, f1, f2, "the game's thread");
     std::lock_guard<std::mutex> lock(g_m);
-    const Entry& en = g_entries[key];
+    if (g_detached)
+        return E_ABORT;
+    const Entry& en = g_entries.at(key);
     if (en.state == Entry::kReady)
     {
         if (code)

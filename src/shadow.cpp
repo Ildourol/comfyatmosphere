@@ -748,6 +748,12 @@ namespace
         g_objects.clear();
     }
 
+    // Render-thread scratch. Each placement writes ok before any read and
+    // only successful placements expose their matrix and position.
+    struct Placed { bool ok; D3DMATRIX absolute; float pos[3]; };
+    std::vector<Placed> g_placements;
+    std::vector<float> g_evictDistances;
+
     void ClearCache()
     {
         ClearObjects();
@@ -759,6 +765,8 @@ namespace
             for (Entry& e : kv.second)
                 ReleaseRec(e.rec);
         g_cache.clear();
+        std::vector<Placed>().swap(g_placements);
+        std::vector<float>().swap(g_evictDistances);
         g_entries = 0;
     }
 
@@ -2155,8 +2163,9 @@ namespace
         // within kMatchRadius. Only then are they matched, and the moving rule may not take an instance
         // another draw this frame has claimed. In one pass, a copy of a tree that came into view before the
         // tree already stored was matched took that tree's entry as "moved" (2026-09-29).
-        struct Placed { bool ok; D3DMATRIX absolute; float pos[3]; };
-        std::vector<Placed> placed(g_frame.size());
+        auto& placed = g_placements;
+        if (placed.size() < g_frame.size())
+            placed.resize(g_frame.size());
         const unsigned long long profPlace = BenchProfBegin();
         for (size_t fi = 0; fi < g_frame.size(); ++fi)
         {
@@ -2806,7 +2815,8 @@ namespace
                 const float dx = e.pos[0] - player[0], dy = e.pos[1] - player[1];
                 return e.lastSeen == now ? -1.0f : dx * dx + dy * dy;
             };
-            std::vector<float> dist;
+            auto& dist = g_evictDistances;
+            dist.clear();
             dist.reserve(g_entries);
             for (auto& kv : g_cache)
                 for (const Entry& e : kv.second)
@@ -4121,31 +4131,29 @@ void ShadowWorldEnded(IDirect3DDevice9* dev)
     // solid and threw a dark bar through the canopy's part shade (2026-09-29).
     const bool doLeaves = s.leaves && g_farLeafSurf && (!doNear || g_nearLeafSurf);
 
-    static std::unordered_map<long long, std::vector<int>> unitCells;   // 2-yard cells: the units in each
-    static float units[512][3];
-    unitCells.clear();
     if (doLeaves)
     {
+        // Merge already collected positions and built the same two-yard grid.
+        // A debug skip or an invalidated map can force replay without a merge.
+        if (!g_fullFrame || (s.debugSkip & 8))
+            TakeUnits();
         std::unordered_set<unsigned long long> touched;
-        std::vector<const Entry*> leafSeen;
+        auto notePart = [&](const Entry& e) {
+            if (!e.rec.vs)
+                return;
+            const unsigned long long key = ModelKey(e.rec.vb[0], e.rec.vs);
+            LeafPart& part = g_leafParts[key][e.rec.startIndex];
+            part.prims = (std::max)(part.prims, e.rec.primCount);
+            part.alpha = part.alpha || e.rec.alphaTest;
+            if (e.rec.alphaTest)
+                touched.insert(key);
+        };
         for (const auto& kv : g_cache)
             for (const Entry& e : kv.second)
-                leafSeen.push_back(&e);
+                notePart(e);
         for (const ObjRec& o : g_objects)
             for (const auto& kv : o.parts)
-                leafSeen.push_back(&kv.second);
-        for (const Entry* ep : leafSeen)
-            {
-                const Entry& e = *ep;
-                if (!e.rec.vs)
-                    continue;
-                const unsigned long long key = ModelKey(e.rec.vb[0], e.rec.vs);
-                LeafPart& part = g_leafParts[key][e.rec.startIndex];
-                part.prims = (std::max)(part.prims, e.rec.primCount);
-                part.alpha = part.alpha || e.rec.alphaTest;
-                if (e.rec.alphaTest)
-                    touched.insert(key);
-            }
+                notePart(kv.second);
         for (unsigned long long key : touched)
         {
             UINT all = 0, alpha = 0;
@@ -4157,11 +4165,7 @@ void ShadowWorldEnded(IDirect3DDevice9* dev)
             if (all && alpha >= kLeafShare * all)
                 g_leafModels.insert(key);
         }
-        const int n = ClientUnits(units, 512);
-        for (int i = 0; i < n; ++i)
-            unitCells[(static_cast<long long>(floorf(units[i][0] * 0.5f)) << 32) ^
-                      (static_cast<long long>(floorf(units[i][1] * 0.5f)) & 0xFFFFFFFFll)].push_back(i);
-        g_unitsSeen = n;
+        g_unitsSeen = g_filesUnitCount;
     }
     // A model seen where a unit stands stays that unit's (2026-09-30). A Northshire peasant carrying lumber
     // lost his shade for one frame at the same point of his walk each time round: the lumber (or his hair)
@@ -4180,24 +4184,7 @@ void ShadowWorldEnded(IDirect3DDevice9* dev)
         // Else a unit within half a yard across the ground and 4 up or down, found through this cell and those
         // around it: a character's reference point is its root bone, at the unit's feet. What is left here is
         // drawn at a unit and is not its model: a weapon in its hand. The files' doodads never get this far.
-        if (unitCells.empty())
-            return false;
-        const long long cx = static_cast<long long>(floorf(e.pos[0] * 0.5f));
-        const long long cy = static_cast<long long>(floorf(e.pos[1] * 0.5f));
-        for (long long ox = -1; ox <= 1; ++ox)
-            for (long long oy = -1; oy <= 1; ++oy)
-            {
-                auto it = unitCells.find(((cx + ox) << 32) ^ ((cy + oy) & 0xFFFFFFFFll));
-                if (it == unitCells.end())
-                    continue;
-                for (int i : it->second)
-                {
-                    const float dx = e.pos[0] - units[i][0], dy = e.pos[1] - units[i][1], dz = e.pos[2] - units[i][2];
-                    if (dx * dx + dy * dy < 0.25f && dz > -4.0f && dz < 4.0f)
-                        return true;
-                }
-            }
-        return false;
+        return !g_filesUnitCells.empty() && UnitAt(e.pos);
     };
     if (doLeaves)
         for (auto& kv : g_cache)

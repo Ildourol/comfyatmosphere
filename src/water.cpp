@@ -2189,13 +2189,12 @@ float4 main(float2 vpos : VPOS) : COLOR
         }
         const double dt = now - g_partLastTime;
         const bool steady = g_partLastTime > 0.0 && dt > 1e-3 && dt < 0.25;
-        float units[256][3];
-        const int n = ClientUnits(units, 256);
+        const UnitPositions& units = ClientUnits();
         float seen[64][3];
         int nSeen = 0;
-        for (int u = 0; u < n && nSeen < 64; ++u)
+        for (int u = 0; u < units.count && nSeen < 64; ++u)
         {
-            const float* p = units[u];
+            const float* p = units.pos[u];
             const float dx = p[0] - cam[0], dy = p[1] - cam[1];
             if (dx * dx + dy * dy > 50.0f * 50.0f || !AtWater(p))
                 continue;
@@ -2280,12 +2279,11 @@ float4 main(float2 vpos : VPOS) : COLOR
             else
                 ++i;
         }
-        float units[256][3];
-        const int n = ClientUnits(units, 256);
+        const UnitPositions& units = ClientUnits();
         const double dt = now - g_lastUnitTime;
-        for (int u = 0; u < n; ++u)
+        for (int u = 0; u < units.count; ++u)
         {
-            const float* p = units[u];
+            const float* p = units.pos[u];
             const float dx = p[0] - cam[0], dy = p[1] - cam[1];
             if (dx * dx + dy * dy > 60.0f * 60.0f || !MaybeInWater(p))
                 continue;
@@ -2360,9 +2358,9 @@ float4 main(float2 vpos : VPOS) : COLOR
             }
         }
         // The wakes: each moving unit in the water extends the trail that ends nearest it, or starts one.
-        for (int u = 0; u < n; ++u)
+        for (int u = 0; u < units.count; ++u)
         {
-            const float* p = units[u];
+            const float* p = units.pos[u];
             const float dx = p[0] - cam[0], dy = p[1] - cam[1];
             if (dx * dx + dy * dy > 60.0f * 60.0f || !MaybeInWater(p))
                 continue;
@@ -2460,8 +2458,8 @@ float4 main(float2 vpos : VPOS) : COLOR
             else
                 ++i;
         }
-        memcpy(g_lastUnits, units, sizeof(float) * 3 * n);
-        g_lastUnitCount = n;
+        memcpy(g_lastUnits, units.pos, sizeof(float) * 3 * units.count);
+        g_lastUnitCount = units.count;
         g_lastUnitTime = now;
         for (int i = 0; i < kRings; ++i)
         {

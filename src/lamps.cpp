@@ -233,10 +233,6 @@ namespace
     float     g_cam[3] = {};
     D3DMATRIX g_vp = {}, g_vpInv = {};
     unsigned  g_reads = 0;
-    // Where every player and creature stands (their feet), read at the frame's first sprite (OnCharacter).
-    constexpr int kMaxUnits = 256;
-    float     g_units[kMaxUnits][3];
-    int       g_unitCount = -1;          // -1: not read this frame
 
     // Counts over the window.
     unsigned g_nDraws = 0, g_nLightable = 0, g_nLit = 0, g_nShaderUnplaced = 0;
@@ -275,7 +271,6 @@ namespace
             return;
         g_frameReady = true;
         g_reads = 0;
-        g_unitCount = -1;
         g_haveCam = ClientCamera(g_cam);
         D3DMATRIX view, proj;
         g_haveVP = SunCamera(view, proj);
@@ -760,8 +755,9 @@ namespace
             base += d.first * stride;
         }
 
-        std::vector<float> pts;
-        pts.reserve(n * 3);
+        // The driver buffer is locked here. Keep this bounded sample on the stack.
+        float pts[kSample * 3];
+        size_t m = 0;
         for (UINT i = 0; i < n; ++i)
         {
             const uint8_t* v = base + i * stride;
@@ -800,14 +796,14 @@ namespace
                 if (!ShaderToCamRel(r0, out))
                     continue;
             }
-            pts.insert(pts.end(), out, out + 3);
+            memcpy(pts + 3 * m, out, sizeof(out));
+            ++m;
         }
         if (locked)
             vb->lpVtbl->Unlock(vb);
         if (vb)
             vb->lpVtbl->Release(vb);
 
-        const size_t m = pts.size() / 3;
         if (!m)
             return false;
         centre[0] = centre[1] = centre[2] = 0.0f;
@@ -989,12 +985,11 @@ namespace
     {
         if (!g_haveCam)
             return false;
-        if (g_unitCount < 0)
-            g_unitCount = ClientUnits(g_units, kMaxUnits);
+        const UnitPositions& units = ClientUnits();
         const float p[3] = { camRel[0] + g_cam[0], camRel[1] + g_cam[1], camRel[2] + g_cam[2] };
-        for (int i = 0; i < g_unitCount; ++i)
+        for (int i = 0; i < units.count; ++i)
         {
-            const float dx = p[0] - g_units[i][0], dy = p[1] - g_units[i][1], dz = p[2] - g_units[i][2];
+            const float dx = p[0] - units.pos[i][0], dy = p[1] - units.pos[i][1], dz = p[2] - units.pos[i][2];
             if (dx * dx + dy * dy <= kOnUnitAcross * kOnUnitAcross && dz >= -kOnUnitBelow && dz <= kOnUnitAbove)
                 return true;
         }
@@ -1004,7 +999,7 @@ namespace
     // A lamppost's glow sprite. The cheap tests come first: most additive draws are particles.
     void TrackSprite(IDirect3DDevice9* dev, const LampDraw& d)
     {
-        if (!g_cfg.lamps.sprites || !d.vs || d.up || d.nv != 4)
+        if (!g_cfg.lamps.sprites || !d.vs || d.up || d.nv != 4 || g_trackReads >= kTrackReads)
             return;
         DWORD blend = 0, dst = 0;
         dev->lpVtbl->GetRenderState(dev, D3DRS_ALPHABLENDENABLE, &blend);
@@ -1026,8 +1021,6 @@ namespace
             tint[i] = g_c[28 * 4 + i] + g_c[29 * 4 + i];
         const float top = std::max(tint[0], std::max(tint[1], tint[2]));
         if (top < 0.2f || tint[0] < tint[2] * 1.3f || tint[0] < tint[1])
-            return;
-        if (g_trackReads >= kTrackReads)
             return;
         ++g_trackReads;
         EnsureFrame();
@@ -1270,12 +1263,17 @@ bool LampsTracking()
 
 bool LampsWanted()
 {
-    return g_active || g_tracking;
+    return g_active || (g_tracking && g_cfg.lamps.sprites);
 }
 
 void LampsConstants(UINT reg, const float* data, UINT count)
 {
-    if (!LampsWanted() || !data || reg >= 256)
+    if (!LampsWanted())
+    {
+        g_cValid = false;
+        return;
+    }
+    if (!data || reg >= 256)
         return;
     if (reg + count > 256)
         count = 256 - reg;

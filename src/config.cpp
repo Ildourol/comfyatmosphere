@@ -1,5 +1,6 @@
 #include "config.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -27,8 +28,9 @@ namespace
         const auto it = g_overrides.find(Narrow(sec) + "." + Narrow(key));
         if (it != g_overrides.end())
         {
-            MultiByteToWideChar(CP_ACP, 0, it->second.c_str(), -1, buf, cap);
-            return kFromTune;
+            if (MultiByteToWideChar(CP_ACP, 0, it->second.c_str(), -1, buf, cap))
+                return kFromTune;
+            // An oversized override cannot be used. Fall back to the INI.
         }
         buf[0] = 0;
         GetPrivateProfileStringW(sec, key, L"", buf, cap, ini);
@@ -83,7 +85,14 @@ namespace
     {
         wchar_t buf[64];
         const ConfigSource src = ReadRaw(sec, key, ini, buf, 64);
-        const float v = src != kFromDefault ? static_cast<float>(_wtof(buf)) : dflt;
+        float v = dflt;
+        if (src != kFromDefault)
+        {
+            wchar_t* end = nullptr;
+            const float parsed = wcstof(buf, &end);
+            if (end != buf && std::isfinite(parsed))
+                v = parsed;
+        }
         char text[32];
         snprintf(text, sizeof(text), "%g", v);
         Note(sec, key, text, src);

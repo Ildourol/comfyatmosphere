@@ -1260,7 +1260,7 @@ void CVarsAfterLoad(bool externalEdit)
         for (int k = 0; k < kKnobs; ++k)
         {
             Slot& slot = g_slots[k];
-            if (!slot.seen && !slot.blocked)
+            if (!slot.polled)
                 continue;
             char before[32], after[32];
             DefaultFor(k, g_base, before, sizeof(before));
@@ -1326,7 +1326,8 @@ bool CVarsPoll()
         if (!s.cvar || !SafeCopy(reinterpret_cast<uintptr_t>(s.cvar) + 0x20, &str, 4) || !str ||
             !SafeString(str, buf, sizeof(buf)))
             continue;
-        if (!s.polled)
+        const bool firstRead = !s.polled;
+        if (firstRead)
         {
             s.polled = true;
             strcpy_s(s.last, buf);
@@ -1335,18 +1336,22 @@ bool CVarsPoll()
             if (strcmp(buf, dflt) == 0)
                 continue;   // Untouched default: preserve exact raw INI value (fractions, nearRange=0, etc.).
         }
-        if ((s.seen || s.blocked) && strcmp(buf, s.last) == 0)
+        else if (strcmp(buf, s.last) == 0)
             continue;
         if (s.blocked && strcmp(buf, s.sync) == 0)
         {
             strcpy_s(s.last, buf);
             continue;
         }
-        if (s.seen || s.blocked)
+        char* end = nullptr;
+        const float parsed = strtof(buf, &end);
+        if (end == buf || !std::isfinite(parsed))
+            continue;
+        if (!firstRead)
             s.changeSeq = ++g_changeSeq;
         s.blocked = false;
         strcpy_s(s.last, buf);
-        s.value = static_cast<float>(atof(buf));
+        s.value = parsed;
         s.seen = true;
         changed = true;
         Log("--- control: %s = %s ---", kNames[k], buf);

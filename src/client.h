@@ -1,6 +1,7 @@
 // Reading the running client: the camera's and the local player's world positions. See client.cpp.
 #pragma once
 
+bool ClientInWorld();   // the local player exists in the object manager
 bool ClientCamera(float cam[3]);      // camera world position
 bool ClientPlayer(float pos[3], bool* onShip = nullptr);   // local player world position (feet); on a ship
                                                           // or zeppelin, the camera's (see client.cpp)
@@ -17,7 +18,9 @@ void ClientFrameEnd();                // at Present: the player's object is look
 // PLAYER_FLAGS_GHOST (0x10), a ghost after the release.
 struct ClientUnit { float pos[3]; unsigned display, mount, bytes1; bool stealthed, self, dead; };
 int  ClientUnitList(ClientUnit* out, int max);   // every unit and player with its display ids; the count
-int  ClientUnits(float (*out)[3], int max);   // every unit and player's world position (feet); the count
+// Position-only snapshot for sprites, wakes and ripples. Render thread, valid until ClientFrameEnd.
+struct UnitPositions { float pos[256][3]; int count; };
+const UnitPositions& ClientUnits();
 bool ClientMapName(char* out, int size);   // the current map's folder name ("Azeroth", "Kalimdor")
 
 // A game object the server spawned (a torch, a lamppost, a brazier no map file places).

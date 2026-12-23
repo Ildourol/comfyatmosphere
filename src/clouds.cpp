@@ -1461,6 +1461,13 @@ void CloudsFrameEnd()
     }
 }
 
+void CloudsLeaveWorld()
+{
+    g_skyValid = g_skyVValid = g_cloudColorValid = false;
+    g_lastFrameAt = -1.0;
+    g_zoneTintInit = false;
+}
+
 void CloudsReset()
 {
     SafeRelease(g_sb);

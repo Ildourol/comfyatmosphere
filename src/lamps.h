@@ -33,7 +33,7 @@ void LampsProbe(IDirect3DDevice9* dev);                  // F12: open a window o
 bool LampsActive();                                      // is a window open?
 void LampsSetTracking(bool on);                          // each frame: does the glow want lights?
 bool LampsTracking();
-bool LampsWanted();                                      // LampsActive() || LampsTracking(): send draws
+bool LampsWanted();                                      // send draws for a probe or sprite tracking
 void LampsConstants(UINT reg, const float* data, UINT count);   // a client vertex-shader constant upload
 void LampsSetLight(DWORD index, const D3DLIGHT9* light, bool inWorld);   // a client SetLight
 void LampsLightEnable(DWORD index, BOOL on);                    // a client LightEnable

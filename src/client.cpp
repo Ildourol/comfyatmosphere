@@ -107,6 +107,12 @@ static DWORD PlayerObject()
         return g_playerObj;
     }
 
+bool ClientInWorld()
+    {
+        // Preserve rendering for configurations that explicitly disable object lookup.
+        return !g_cfg.client.objMgrAddr || PlayerObject() != 0;
+    }
+
 static DWORD PlayerObjectWalk()
     {
         const ClientSettings& b = g_cfg.client;
@@ -157,7 +163,7 @@ bool ClientPlayerMounted(bool& mounted)
 
 // Every unit (creature, NPC) and player out of the object manager: the same walk, keeping each object of
 // type 3 (unit) or 4 (player), its type at +0x14; units keep their position where the player does.
-int ClientUnits(float (*out)[3], int max)
+static int ReadUnitPositions(float (*out)[3], int max)
     {
         const ClientSettings& b = g_cfg.client;
         if (!b.objMgrAddr || !b.playerPosOff || max <= 0)
@@ -182,6 +188,18 @@ int ClientUnits(float (*out)[3], int max)
             obj = next;
         }
         return n;
+    }
+
+const UnitPositions& ClientUnits()
+    {
+        static UnitPositions units = {};
+        static unsigned generation = 1;
+        if (generation != g_clientGen)
+        {
+            units.count = ReadUnitPositions(units.pos, _countof(units.pos));
+            generation = g_clientGen;
+        }
+        return units;
     }
 
 // The same walk with each unit's display ids (2026-10-04), from its update fields (the pointer at +0x8), as
