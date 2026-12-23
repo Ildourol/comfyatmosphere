@@ -69,6 +69,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace
 {
@@ -334,6 +335,9 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     float  g_dayInside = 0.0f;
     double g_dayLast = 0.0;
     float  g_darkInside = 0.0f;
+    struct Faded { float abs[3]; float wg, ws; bool seen, admG, admS; };
+    std::vector<Faded> g_faded;
+    double g_fadeTime = 0.0;
     double g_darkLast = 0.0;
     float  g_weatherDark = 0.0f;
     double g_weatherLast = 0.0;
@@ -538,6 +542,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
             L.reach = ls.surfaceReach;
             L.kind = 1;
             L.fire = false;
+            L.fireKind = 0;
             L.fill = true;
         }
     }
@@ -587,7 +592,10 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         // torch or a brazier stayed dark. A model near one of them is lit by both. Fires and lamps each have a
         // share (Torch Light, Lantern Light): at full strength the fires were too bright, and a camp's torches
         // outshone the lampposts beside it.
-        const float share = L.fire ? l.torchLight : l.lanternLight;
+        // Each kind of fire has its own slider (Torch, Brazier, Campfire, Carried Torch Light).
+        const float fireShare = L.fireKind == 2 ? l.brazierLight : L.fireKind == 3 ? l.campfireLight
+                              : L.fireKind == 4 ? l.carriedLight : l.torchLight;
+        const float share = L.fire ? fireShare : l.lanternLight;
         const float k = gain * l.density * v * share, ks = sgain * (v < 1.0f ? v : 1.0f) * share;
         glows[i]  = (k > 0.0f || l.debug) && !L.fill;
         shines[i] = ks > 0.0f && l.surface > 0.0f;
@@ -613,9 +621,12 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         bool split[kTilesX * kTilesY];
     };
     static Layer glowL, surfL;
+    // The glow is added, so a tile whose lights do not fit in one draw takes them in two more (from no0bi1 183b1ba).
+    static Layer glowP2, glowP3;
+    Layer* const glowPages[3] = { &glowL, &glowP2, &glowP3 };
     static int  spans[kLampsMax][4];
     static bool spanned[kLampsMax];
-    for (Layer* L : { &glowL, &surfL })
+    for (Layer* L : { &glowL, &surfL, &glowP2, &glowP3 })
     {
         for (int t = 0; t < kTilesX * kTilesY; ++t)
             L->tiles[t].count = L->want[t] = 0;
@@ -644,44 +655,135 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
             L->split[t] = L->want[t] > perTile;
             splitCount += L->split[t] ? 1 : 0;
         }
-    // A light goes into every tile it reaches or into none (2026-10-17, the owner: boxes of light round the same
-    // candles). Left out of a full tile and drawn in the one beside it, its light ended in a straight line on the
-    // tile's edge. The lights come nearest first, so where even a quarter is full the farthest go out whole. The
-    // count is of lights left out. In a split tile a light takes the quarters its reach shows in.
+    for (Layer* P : { &glowP2, &glowP3 })
+        for (int t = 0; t < kTilesX * kTilesY; ++t)
+            P->split[t] = glowL.split[t];
+    // Lights that lose their tile slot fade out instead of popping (from no0bi1 db4e2f4 + 8b3625d).
+    constexpr int   kFadeSlots = 4;      // places in a tile kept for lights fading out
+    constexpr float kLampFade  = 0.35f;  // seconds to fade out or back in
+    const double fadeNow = Now();
+    const bool   fadeFresh = g_fadeTime <= 0.0 || fadeNow - g_fadeTime > 1.0 || fadeNow < g_fadeTime;
+    const float  fadeStep = fadeFresh ? 1.0f : static_cast<float>((std::min)(fadeNow - g_fadeTime, 0.25)) / kLampFade;
+    g_fadeTime = fadeNow;
+    if (fadeFresh)
+        g_faded.clear();
+    for (Faded& f : g_faded)
+        f.seen = false;
+    static int fadeIdx[kLampsMax];
+    for (int i = 0; i < found; ++i)
+    {
+        fadeIdx[i] = -1;
+        const float a[3] = { lights[i].pos[0] + cam[0], lights[i].pos[1] + cam[1], lights[i].pos[2] + cam[2] };
+        float bestD = 1.0f;
+        for (size_t k = 0; k < g_faded.size(); ++k)
+        {
+            if (g_faded[k].seen)
+                continue;
+            const float dx = g_faded[k].abs[0] - a[0], dy = g_faded[k].abs[1] - a[1], dz = g_faded[k].abs[2] - a[2];
+            const float d = sqrtf(dx * dx + dy * dy + dz * dz);
+            if (d < bestD) { bestD = d; fadeIdx[i] = static_cast<int>(k); }
+        }
+        if (fadeIdx[i] < 0)
+        {
+            Faded f = { { a[0], a[1], a[2] }, -1.0f, -1.0f, false, false, false };
+            g_faded.push_back(f);
+            fadeIdx[i] = static_cast<int>(g_faded.size()) - 1;
+        }
+        g_faded[fadeIdx[i]].seen = true;
+        for (int c = 0; c < 3; ++c)
+            g_faded[fadeIdx[i]].abs[c] = a[c];
+    }
+    static bool placedG[kLampsMax], placedS[kLampsMax];
+    auto eachIn = [&](const int* sp, Layer& L, auto&& fn) {
+        for (int ty = sp[2] / 2; ty <= sp[3] / 2; ++ty)
+            for (int tx = sp[0] / 2; tx <= sp[1] / 2; ++tx)
+            {
+                const int t = ty * kTilesX + tx;
+                if (!L.split[t])
+                {
+                    if (!fn(L.tiles[t]))
+                        return false;
+                    continue;
+                }
+                for (int fy = (std::max)(sp[2], ty * 2); fy <= (std::min)(sp[3], ty * 2 + 1); ++fy)
+                    for (int fx = (std::max)(sp[0], tx * 2); fx <= (std::min)(sp[1], tx * 2 + 1); ++fx)
+                        if (!fn(L.fine[fy * kFineX + fx]))
+                            return false;
+            }
+        return true;
+    };
+    auto placeIn = [&](int i, Layer& L, int limit) {
+        const int* sp = spans[i];
+        if (!eachIn(sp, L, [&](TileList& tl) { return tl.count < limit; }))
+            return false;
+        eachIn(sp, L, [&](TileList& tl) { tl.index[tl.count++] = i; return true; });
+        return true;
+    };
+    auto placeGlow = [&](int i, int limit) {
+        for (Layer* P : glowPages)
+            if (placeIn(i, *P, limit))
+                return true;
+        return false;
+    };
+    const int admitCap = perTile > 2 * kFadeSlots ? perTile - kFadeSlots : perTile;
+    static int admitOrder[kLampsMax];
+    for (int i = 0; i < found; ++i)
+        admitOrder[i] = i;
+    auto admitKey = [&](int i) {
+        const Faded& f = g_faded[fadeIdx[i]];
+        return lights[i].dist * ((glows[i] && f.admG) || (shines[i] && f.admS) ? 0.67f : 1.0f);
+    };
+    std::stable_sort(admitOrder, admitOrder + found, [&](int a, int b) { return admitKey(a) < admitKey(b); });
+    for (int i = 0; i < found; ++i)
+        placedG[i] = placedS[i] = false;
+    for (int n = 0; n < found; ++n)
+    {
+        const int i = admitOrder[n];
+        if (!spanned[i])
+            continue;
+        placedG[i] = glows[i]  && placeGlow(i, admitCap);
+        placedS[i] = shines[i] && placeIn(i, surfL, admitCap);
+    }
+    for (int i = 0; i < found; ++i)
+    {
+        g_faded[fadeIdx[i]].admG = placedG[i];
+        g_faded[fadeIdx[i]].admS = placedS[i];
+    }
+    for (int i = 0; i < found; ++i)
+    {
+        Faded& f = g_faded[fadeIdx[i]];
+        if (f.wg < 0.0f) f.wg = placedG[i] ? 1.0f : 0.0f;
+        else f.wg = placedG[i] ? (std::min)(1.0f, f.wg + fadeStep) : (std::max)(0.0f, f.wg - fadeStep);
+        if (f.ws < 0.0f) f.ws = placedS[i] ? 1.0f : 0.0f;
+        else f.ws = placedS[i] ? (std::min)(1.0f, f.ws + fadeStep) : (std::max)(0.0f, f.ws - fadeStep);
+    }
     for (int i = 0; i < found; ++i)
     {
         if (!spanned[i])
             continue;
-        const int* sp = spans[i];
-        auto each = [&](Layer& L, auto&& fn) {
-            for (int ty = sp[2] / 2; ty <= sp[3] / 2; ++ty)
-                for (int tx = sp[0] / 2; tx <= sp[1] / 2; ++tx)
-                {
-                    const int t = ty * kTilesX + tx;
-                    if (!L.split[t])
-                    {
-                        if (!fn(L.tiles[t]))
-                            return false;
-                        continue;
-                    }
-                    for (int fy = (std::max)(sp[2], ty * 2); fy <= (std::min)(sp[3], ty * 2 + 1); ++fy)
-                        for (int fx = (std::max)(sp[0], tx * 2); fx <= (std::min)(sp[1], tx * 2 + 1); ++fx)
-                            if (!fn(L.fine[fy * kFineX + fx]))
-                                return false;
-                }
-            return true;
-        };
-        auto place = [&](Layer& L) {
-            if (!each(L, [&](TileList& tl) { return tl.count < perTile; }))
-                return false;
-            each(L, [&](TileList& tl) { tl.index[tl.count++] = i; return true; });
-            return true;
-        };
-        if (glows[i] && !place(glowL))
-            ++overflow;
-        if (shines[i] && !place(surfL))
-            ++overflow;
+        Faded& f = g_faded[fadeIdx[i]];
+        if (glows[i] && !placedG[i])
+        {
+            if (f.wg > 0.0f && placeGlow(i, perTile)) placedG[i] = true;
+            else { f.wg = 0.0f; ++overflow; }
+        }
+        if (shines[i] && !placedS[i])
+        {
+            if (f.ws > 0.0f && placeIn(i, surfL, perTile)) placedS[i] = true;
+            else { f.ws = 0.0f; ++overflow; }
+        }
     }
+    for (int i = 0; i < found; ++i)
+    {
+        const Faded& f = g_faded[fadeIdx[i]];
+        const float sg = f.wg * f.wg * (3.0f - 2.0f * f.wg), ss = f.ws * f.ws * (3.0f - 2.0f * f.ws);
+        for (int c = 0; c < 3; ++c)
+        {
+            col[i * 4 + c]  *= sg;
+            scol[i * 4 + c] *= ss;
+        }
+    }
+    g_faded.erase(std::remove_if(g_faded.begin(), g_faded.end(), [](const Faded& f) { return !f.seen; }), g_faded.end());
     int fullest = 0;
     for (const Layer* L : { &glowL, &surfL })
     {
@@ -845,6 +947,8 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     auto drawGlow = [&]() {
         d->SetPixelShaderConstantF(dev, 4, pc + 16, 2);
         drawLayer(glowL, l.debug != 0, g_ps, col);
+        drawLayer(glowP2, false, g_ps, col);   // lights that did not fit the first draw, added on
+        drawLayer(glowP3, false, g_ps, col);
     };
 
     // The surfaces first, as scene x (darkness + light); then the glow in the air, added. debug 1 shows the
@@ -975,6 +1079,8 @@ void LampGlowReset()
     g_darkLast = 0.0;
     g_weatherDark = 0.0f;
     g_weatherLast = 0.0;
+    g_faded.clear();
+    g_fadeTime = 0.0;
 }
 
 void LampGlowProbe()

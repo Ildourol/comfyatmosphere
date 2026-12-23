@@ -171,6 +171,7 @@ namespace
                 kNightDarknessOn, kNightSky, kNightWeatherCompat, kNightIndoors,
                 kNightDusk, kNightDawn, kNightFade,
                 kShadowsTerrain, kShadowsBuildings, kShadowsTrees, kShadowsDoodads,
+                kBrazierLight, kCampfireLight, kCarriedLight,
 #define CLOUD_ENUM(key, field, ini, lo, hi) kCloudExtra##key,
                 CLOUD_FLOAT_CONTROLS(CLOUD_ENUM)
 #undef CLOUD_ENUM
@@ -403,6 +404,9 @@ namespace
         "comfySunShadowsBuildings",
         "comfySunShadowsTrees",
         "comfySunShadowsDoodads",
+        "comfyBrazierLight",
+        "comfyCampfireLight",
+        "comfyCarriedLight",
 #define CLOUD_NAME(key, field, ini, lo, hi) "comfyCloud" #key,
         CLOUD_FLOAT_CONTROLS(CLOUD_NAME)
 #undef CLOUD_NAME
@@ -670,6 +674,9 @@ namespace
         case kShadowsBuildings: snprintf(out, cap, "%d", s.sunShadows.worldBuildings ? 1 : 0); break;
         case kShadowsTrees:     snprintf(out, cap, "%d", s.sunShadows.worldTrees ? 1 : 0); break;
         case kShadowsDoodads:   snprintf(out, cap, "%d", s.sunShadows.worldDoodads ? 1 : 0); break;
+        case kBrazierLight:     snprintf(out, cap, "%.0f", s.lamps.brazierLight * 100.0f); break;
+        case kCampfireLight:    snprintf(out, cap, "%.0f", s.lamps.campfireLight * 100.0f); break;
+        case kCarriedLight:     snprintf(out, cap, "%.0f", s.lamps.carriedLight * 100.0f); break;
         case kShadowsUnits:   snprintf(out, cap, "%d", s.sunShadows.units ? 1 : 0); break;
         case kShadowsLock:    snprintf(out, cap, "%d", s.sunShadows.lock ? 1 : 0); break;
         case kShadowsTilt:    snprintf(out, cap, "%.0f", s.sunShadows.lockTilt); break;
@@ -882,6 +889,9 @@ namespace
         if (c[kShadowsBuildings].seen) s.sunShadows.worldBuildings = c[kShadowsBuildings].value != 0.0f;
         if (c[kShadowsTrees].seen)     s.sunShadows.worldTrees     = c[kShadowsTrees].value != 0.0f;
         if (c[kShadowsDoodads].seen)   s.sunShadows.worldDoodads   = c[kShadowsDoodads].value != 0.0f;
+        if (c[kBrazierLight].seen)     s.lamps.brazierLight  = Clamp(c[kBrazierLight].value * 0.01f, 0.0f, 2.0f);
+        if (c[kCampfireLight].seen)    s.lamps.campfireLight = Clamp(c[kCampfireLight].value * 0.01f, 0.0f, 2.0f);
+        if (c[kCarriedLight].seen)     s.lamps.carriedLight  = Clamp(c[kCarriedLight].value * 0.01f, 0.0f, 2.0f);
         if (c[kShadowsUnits].seen)   s.sunShadows.units = c[kShadowsUnits].value != 0.0f;
         if (c[kShadowsLock].seen)    s.sunShadows.lock  = c[kShadowsLock].value != 0.0f;
         if (c[kShadowsTilt].seen)    s.sunShadows.lockTilt = Clamp(c[kShadowsTilt].value, 0.0f, 80.0f);
