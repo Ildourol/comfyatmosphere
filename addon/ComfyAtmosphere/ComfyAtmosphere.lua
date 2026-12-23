@@ -2989,7 +2989,7 @@ local WINDOW_MASTER = "comfyAtmosphere";
 -- Left out of this window: Debug View has the debug window (/atmos debug, the Debug button below).
 local WINDOW_LEFT_OUT = { comfyDebugView = true };
 local WINDOW_WIDTH = 246;
-local WINDOW_HEIGHT = 480;
+local WINDOW_HEIGHT = 528;    -- 480 until Off as ghost / Off in instances and search box
 local CONTENT_WIDTH = 198;
 local CHIP_HEIGHT = 20;     -- a section's word, as the ComfyUI bank's filters
 local CHIP_GAP = 0;
@@ -3579,6 +3579,7 @@ local function WindowBuild()
 	local controlId = 0;
 	local function Add(option, parent, x, y, width)
 		controlId = controlId + 1;
+		local y0 = y;
 		local name = "ComfyAtmosphereWindowControl" .. controlId;
 		local control = { option = option };
 		if option.type == "button" then
@@ -3592,6 +3593,7 @@ local function WindowBuild()
 					this.comfyOption.onClick();
 				end
 			end);
+			control.dx, control.dy, control.height = 6, -4, 34;
 			control.frame = btn;
 			y = y - 34;
 		elseif option.type == "checkbutton" then
@@ -3604,6 +3606,7 @@ local function WindowBuild()
 				SetCVar(this.comfyOption.cvar, this:GetChecked() and "1" or "0");
 				WindowRefresh();
 			end);
+			control.dx, control.dy, control.height = 0, 0, 30;
 			control.frame = box;
 			y = y - 30;
 		else
@@ -3611,6 +3614,7 @@ local function WindowBuild()
 			slider:SetWidth(width - 16);
 			slider:SetHeight(17);
 			slider:SetPoint("TOPLEFT", parent, "TOPLEFT", x + 8, y - 16);
+			control.dx, control.dy, control.height = 8, -16, 50;
 			slider:SetMinMaxValues(option.minval, option.maxval);
 			slider:SetValueStep(option.step);
 			local names = WINDOW_VALUE_TEXT[option.cvar];
@@ -3682,6 +3686,7 @@ local function WindowBuild()
 			y = y - 50;
 		end
 		control.frame.comfyOption = option;
+		control.home, control.homeX, control.homeY = parent, x, y0;
 		control.frame:SetScript("OnEnter", WindowTooltip);
 		control.frame:SetScript("OnLeave", WindowTooltipHide);
 		table.insert(windowControls, control);
@@ -3697,9 +3702,58 @@ local function WindowBuild()
 		end
 		if option.cvar == WINDOW_MASTER and HasCVar(option.cvar) then
 			Add(option, window, 12, chipTop, CONTENT_WIDTH);
-			chipTop = chipTop - 30;
+			chipTop = chipTop - 26;
 		end
 	end
+
+	-- Off as ghost and Off in instances (saved in ComfyAtmosphereDB; synced by ComfyAtmosphereSyncDead).
+	do
+		local function MakeOffBox(name, x, label, field, tip)
+			local box = CreateFrame("CheckButton", name, window, "UICheckButtonTemplate");
+			box:SetWidth(22);
+			box:SetHeight(22);
+			box:SetPoint("TOPLEFT", window, "TOPLEFT", x, chipTop);
+			local text = getglobal(name .. "Text");
+			text:SetFontObject(GameFontNormalSmall);
+			text:SetText(label);
+			box:SetScript("OnShow", function()
+				this:SetChecked(ComfyAtmosphereDB and ComfyAtmosphereDB[field]);
+			end);
+			box:SetScript("OnClick", function()
+				if not ComfyAtmosphereDB then
+					ComfyAtmosphereDB = {};
+				end
+				ComfyAtmosphereDB[field] = this:GetChecked() and true or false;
+				ComfyAtmosphereSyncDead(false);
+			end);
+			box:SetScript("OnEnter", function()
+				GameTooltip:SetOwner(this, "ANCHOR_RIGHT");
+				GameTooltip:SetText(label, 1, 1, 1);
+				GameTooltip:AddLine(tip, NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b, 1);
+				GameTooltip:Show();
+			end);
+			box:SetScript("OnLeave", WindowTooltipHide);
+			box:SetChecked(ComfyAtmosphereDB and ComfyAtmosphereDB[field]);
+		end
+		MakeOffBox("ComfyAtmosphereWindowOffWhenDead", 16, "Off as ghost", "offWhenDead",
+			"Turns every atmosphere effect off while you are a ghost, and back on when you are alive.");
+		MakeOffBox("ComfyAtmosphereWindowOffInInstances", 116, "Off in instances", "offInInstances",
+			"Turns every atmosphere effect off inside dungeons, raids and battlegrounds.");
+		chipTop = chipTop - 24;
+	end
+
+	-- Search box above the section tabs.
+	local search = CreateFrame("EditBox", "ComfyAtmosphereWindowSearch", window, "InputBoxTemplate");
+	search:SetWidth(WINDOW_WIDTH - 48);
+	search:SetHeight(20);
+	search:SetPoint("TOPLEFT", window, "TOPLEFT", 20, chipTop - 2);
+	search:SetAutoFocus(false);
+	search:SetMaxLetters(40);
+	local searchHint = search:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall");
+	searchHint:SetPoint("LEFT", search, "LEFT", 2, 0);
+	searchHint:SetText("Search settings");
+	search.hint = searchHint;
+	chipTop = chipTop - 26;
 
 	-- The sections: a word each, as the ComfyUI bank's filters are (Storage.lua), flowing across and
 	-- wrapping. The chosen one has a gold ground of its own: LockHighlight draws what hovering draws.
@@ -3749,6 +3803,7 @@ local function WindowBuild()
 			local t = sectionOf[option.cvar] or others;
 			if not string.find(option.cvar or "", "^comfyCloud") and WINDOW_SECTIONS[t][1] ~= "Night" then
 				heights[t] = Add(option, contents[t], 0, heights[t], CONTENT_WIDTH);
+				windowControls[table.getn(windowControls)].tab = t;
 			end
 		end
 	end
@@ -3892,6 +3947,7 @@ local function WindowBuild()
 			for _, cvar in ipairs({ "comfyNightDarkness", "comfyMoonlight", "comfyNightSky" }) do
 				if entryByCvar[cvar] and HasCVar(cvar) then
 					py = Add(entryByCvar[cvar], parent, 0, py, CONTENT_WIDTH);
+					windowControls[table.getn(windowControls)].tab = t;
 				end
 			end
 
@@ -3900,6 +3956,7 @@ local function WindowBuild()
 			for _, cvar in ipairs({ "comfyRainDarkness", "comfyNightWeatherCompat", "comfyNightIndoors" }) do
 				if entryByCvar[cvar] and HasCVar(cvar) then
 					py = Add(entryByCvar[cvar], parent, 0, py, CONTENT_WIDTH);
+					windowControls[table.getn(windowControls)].tab = t;
 				end
 			end
 
@@ -3908,12 +3965,50 @@ local function WindowBuild()
 			for _, cvar in ipairs({ "comfyNightStrength", "comfyNightDusk", "comfyNightDawn", "comfyNightFade" }) do
 				if entryByCvar[cvar] and HasCVar(cvar) then
 					py = Add(entryByCvar[cvar], parent, 0, py, CONTENT_WIDTH);
+					windowControls[table.getn(windowControls)].tab = t;
 				end
 			end
 
 			heights[t] = py;
 		elseif WINDOW_SECTIONS[t][1] == "Time" then
 			heights[t] = TimeSectionBuild(contents[t], heights[t], CONTENT_WIDTH);
+		end
+	end
+	-- A "Reset this page" button at the foot of each non-Clouds page (Clouds manages its own dynamic height).
+	if GetCVarDefault then
+		for t = 1, count do
+			if WINDOW_SECTIONS[t][1] ~= "Clouds" and WINDOW_SECTIONS[t][1] ~= "Presets" then
+				local reset = CreateFrame("Button", "ComfyAtmosphereWindowReset" .. t, contents[t], "UIPanelButtonTemplate");
+				reset:SetWidth(120);
+				reset:SetHeight(22);
+				reset:SetPoint("TOPLEFT", contents[t], "TOPLEFT", 8, heights[t] - 8);
+				reset:SetText("Reset this page");
+				GreyButton(reset);
+				reset.comfyTab = t;
+				reset:SetScript("OnClick", function()
+					for _, control in ipairs(windowControls) do
+						if control.tab == this.comfyTab and control.option.cvar then
+							local ok, value = pcall(GetCVarDefault, control.option.cvar);
+							if ok and value then
+								if control.option.cvar == "gxMultisample" then
+									pendingMsaaFormatIndex = nil;
+								end
+								SetCVar(control.option.cvar, value);
+							end
+						end
+					end
+					WindowRefresh();
+				end);
+				reset:SetScript("OnEnter", function()
+					GameTooltip:SetOwner(this, "ANCHOR_RIGHT");
+					GameTooltip:SetText("Reset this page", 1, 1, 1);
+					GameTooltip:AddLine("Puts every setting on this page back to its default. Other pages are left as they are.",
+						NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b, 1);
+					GameTooltip:Show();
+				end);
+				reset:SetScript("OnLeave", WindowTooltipHide);
+				heights[t] = heights[t] - 34;
+			end
 		end
 	end
 	for t = 1, count do
@@ -3957,10 +4052,86 @@ local function WindowBuild()
 		getglobal(scroll:GetName() .. "ScrollBar"):SetValue(0);
 		window.comfyTab = t;
 	end
-	for t = 1, count do
-		chips[t]:SetScript("OnClick", function() Choose(this.comfyTab); end);
-	end
 	Choose(window.comfyTab or 1);
+
+	-- Search results frame: reparents matching non-master settings temporarily while searching.
+	local results = CreateFrame("Frame", "ComfyAtmosphereWindowResults", scroll);
+	results:SetWidth(CONTENT_WIDTH);
+	results:Hide();
+	local searching = false;
+	local function Place(control, parent, x, y)
+		local f = control.frame;
+		f:SetParent(parent);
+		f:ClearAllPoints();
+		f:SetPoint("TOPLEFT", parent, "TOPLEFT", x + control.dx, y + control.dy);
+		f:SetFrameLevel(parent:GetFrameLevel() + 1);
+		if control.edit then
+			control.edit:SetParent(parent);
+			control.edit:SetFrameLevel(parent:GetFrameLevel() + 1);
+		end
+	end
+	local function SearchApply()
+		local raw = search:GetText() or "";
+		local text = string.lower(raw);
+		search.hint:SetText(raw == "" and "Search settings" or "");
+		if text == "" then
+			if searching then
+				searching = false;
+				for _, control in ipairs(windowControls) do
+					if control.option.cvar and control.option.cvar ~= WINDOW_MASTER then
+						Place(control, control.home, control.homeX, control.homeY);
+					end
+				end
+				results:Hide();
+				Choose(window.comfyTab or 1);
+			end
+			return;
+		end
+		searching = true;
+		for k = 1, count do
+			contents[k]:Hide();
+			chips[k].sel:Hide();
+			chips[k].text:SetTextColor(0.7, 0.7, 0.7);
+		end
+		local y = -4;
+		for _, control in ipairs(windowControls) do
+			local option = control.option;
+			if option.cvar and option.cvar ~= WINDOW_MASTER then
+				local hay = string.lower(WindowLabel(option) .. " " .. (option.desc or ""));
+				if string.find(hay, text, 1, true) then
+					Place(control, results, 0, y);
+					control.frame:Show();
+					if control.edit then control.edit:Show(); end
+					y = y - control.height;
+				else
+					Place(control, control.home, control.homeX, control.homeY);
+				end
+			end
+		end
+		results:SetHeight(-y + 8);
+		results:Show();
+		scroll:SetScrollChild(results);
+		scroll:UpdateScrollChildRect();
+		getglobal(scroll:GetName() .. "ScrollBar"):SetValue(0);
+	end
+	search:SetScript("OnTextChanged", SearchApply);
+	search:SetScript("OnEscapePressed", function()
+		if this:GetText() ~= "" then
+			this:SetText("");
+		end
+		this:ClearFocus();
+	end);
+	search:SetScript("OnEnterPressed", function() this:ClearFocus(); end);
+	for t = 1, count do
+		chips[t]:SetScript("OnClick", function()
+			local tab = this.comfyTab;
+			if searching then
+				search:SetText("");
+				SearchApply();
+			end
+			Choose(tab);
+		end);
+	end
 
 	-- The values comfyatmos.dll registered the CVars with, which are comfyatmos.ini's. GetCVarDefault is
 	-- not in every 1.12 client, so the button is only there where it is.
@@ -4608,6 +4779,56 @@ local function SyncMapShadows(logout)
 	end
 end
 
+-- Off as ghost / Off in instances: saved in ComfyAtmosphereDB. deadForced is true only while this code holds
+-- comfyAtmosphere at 0, so a master toggled off manually is never turned back on.
+local deadForced = false;
+local INSTANCE_ZONES = {};
+for _, zone in ipairs({
+	"Ragefire Chasm", "Wailing Caverns", "The Deadmines", "Shadowfang Keep", "Blackfathom Deeps",
+	"The Stockade", "Gnomeregan", "Razorfen Kraul", "Razorfen Downs", "Scarlet Monastery", "Uldaman",
+	"Zul'Farrak", "Maraudon", "The Temple of Atal'Hakkar", "Blackrock Depths", "Blackrock Spire",
+	"Dire Maul", "Scholomance", "Stratholme", "Molten Core", "Blackwing Lair", "Onyxia's Lair",
+	"Zul'Gurub", "Ruins of Ahn'Qiraj", "Ahn'Qiraj", "Temple of Ahn'Qiraj", "Naxxramas",
+	"Warsong Gulch", "Arathi Basin", "Alterac Valley",
+	"Stormwind Vault", "Hateforge Quarry", "Dragonmaw Retreat", "Lower Karazhan Halls", "Karazhan",
+	"Gilneas City", "Crescent Grove", "The Black Morass", "Emerald Sanctum", "Tower of Karazhan",
+	"Karazhan Crypt", "Stormwrought Ruins", "Glittermurk Mines", "Timbermaw Hold",
+}) do
+	INSTANCE_ZONES[zone] = true;
+end
+
+local function InInstance()
+	if IsInInstance then
+		local inside = IsInInstance();
+		return inside and inside ~= 0 and true or false;
+	end
+	return INSTANCE_ZONES[GetRealZoneText() or ""] and true or false;
+end
+
+function ComfyAtmosphereSyncDead(logout)
+	if not HasCVar("comfyAtmosphere") then
+		return;
+	end
+	local db = ComfyAtmosphereDB;
+	local want = not logout and db and ((db.offWhenDead and UnitIsGhost("player"))
+		or (db.offInInstances and InInstance())) and true or false;
+	if want and not deadForced then
+		if GetCVar("comfyAtmosphere") == "1" then
+			deadForced = true;
+			SetCVar("comfyAtmosphere", "0");
+			if WindowRefresh then
+				WindowRefresh();
+			end
+		end
+	elseif not want and deadForced then
+		deadForced = false;
+		SetCVar("comfyAtmosphere", "1");
+		if WindowRefresh then
+			WindowRefresh();
+		end
+	end
+end
+
 local syncFrame = CreateFrame("Frame");
 syncFrame:Hide();
 local syncWait = 0;
@@ -4619,6 +4840,7 @@ syncFrame:SetScript("OnUpdate", function()
 	syncWait = 0.5;
 	SyncUnitShadow(false);
 	SyncMapShadows(false);
+	ComfyAtmosphereSyncDead(false);
 end);
 
 -- The minimap button (2026-10-17, the owner). Left-click opens the settings window, as /atmos does.
@@ -4817,6 +5039,7 @@ frame:SetScript("OnEvent", function()
 	end
 	if event == "PLAYER_LOGOUT" then
 		syncFrame:Hide();
+		ComfyAtmosphereSyncDead(true);
 		SyncUnitShadow(true);
 		SyncMapShadows(true);
 		if HasCVar("comfyTimeSet") then
