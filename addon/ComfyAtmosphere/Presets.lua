@@ -176,9 +176,12 @@ function ComfyAtmosphere_ApplyPreset(key, onDone)
 
     local cvar, val
     for cvar, val in pairs(target.cvars) do
-        local ok = pcall(GetCVar, cvar)
-        if ok then
-            pcall(SetCVar, cvar, tostring(val))
+        -- Leave stock WoW display CVars (farClip, weatherDensity) to the player.
+        if string.sub(cvar, 1, 5) == "comfy" then
+            local ok = pcall(GetCVar, cvar)
+            if ok then
+                pcall(SetCVar, cvar, tostring(val))
+            end
         end
     end
 
@@ -192,23 +195,8 @@ function ComfyAtmosphere_ApplyPreset(key, onDone)
     return true
 end
 
--- The DLL and INI supply the Medium defaults for its own controls. Initialize the
--- game's preset settings once, so later logins preserve the player's adjustments.
+-- Keep stock WoW CVars (farClip, weatherDensity) untouched on first run so existing client settings stay intact.
 function ComfyAtmosphere_InitPresetDefaults()
     ComfyAtmosphereDB = ComfyAtmosphereDB or {}
-    if ComfyAtmosphereDB.mediumDefaultsApplied then
-        return
-    end
-    for _, preset in ipairs(ComfyAtmosphere_Presets) do
-        if preset.key == "medium" then
-            for _, cvar in ipairs({ "farClip", "weatherDensity" }) do
-                local ok, value = pcall(GetCVar, cvar)
-                if ok and value ~= nil then
-                    SetCVar(cvar, tostring(preset.cvars[cvar]))
-                end
-            end
-            break
-        end
-    end
     ComfyAtmosphereDB.mediumDefaultsApplied = true
 end

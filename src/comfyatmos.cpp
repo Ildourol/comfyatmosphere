@@ -1195,6 +1195,7 @@ namespace
             ForgetMistTextures();
             BeaconReset();
             GrassReset();
+            TextProtectionReset();
             MapTerrainRelease();
             g_waterPs.clear();
             g_fog       = ClientFog();

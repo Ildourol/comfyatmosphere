@@ -1119,8 +1119,8 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
     const float keep     = 1.0f - inside * (1.0f - ss.indoor);
     const float strength = ss.debug ? 1.0f : ss.strength * 0.01f * sunset * keep;
     const float sunlight = ss.debug ? 0.0f : ss.sunlight * sunset * keep;
-    // World shadows off: the terrain's baked shadow is kept, the ground's only shade then.
-    g_share = ss.debug ? 1.0f : ss.world ? sunset : 0.0f;
+    // World shadows off or faded indoors: keep the terrain's baked shadow proportional to remaining share.
+    g_share = ss.debug ? 1.0f : ss.world ? sunset * keep : 0.0f;
     if (strength <= 0.0f && sunlight <= 0.0f)
     {
         if (logThis)
@@ -1413,6 +1413,7 @@ void SunShadowsReset()
     g_f4State = 0;   // probed again on the new device
     g_shadersTried = false;
     g_failed = false;
+    g_share = 0.0f;
 }
 
 void SunShadowsProbe()
