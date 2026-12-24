@@ -252,6 +252,153 @@ int ClientUnitList(ClientUnit* out, int max)
         return n;
     }
 
+// Every unit (type 3) and player (type 4) with spell-relevant update fields (OBJECT_END = 6):
+// UNIT_FIELD_TARGET (0x10), UNIT_FIELD_HEALTH (0x16), UNIT_FIELD_AURA (0x2F..0x5E),
+// UNIT_FIELD_DISPLAYID (0x83), UNIT_FIELD_BYTES_1 (0x8A), UNIT_CHANNEL_SPELL (0x90),
+// UNIT_CREATED_BY_SPELL (0x92), and PLAYER_FLAGS (0xBE) for ghost detection.
+int ClientSpellUnits(ClientSpellUnit* out, int max)
+    {
+        const ClientSettings& b = g_cfg.client;
+        if (!out || !b.objMgrAddr || !b.playerPosOff || max <= 0)
+            return 0;
+        DWORD mgr = 0;
+        if (!SafeCopy(static_cast<uintptr_t>(b.objMgrAddr + Slide()), &mgr, 4) || !mgr)
+            return 0;
+        DWORD link = 0, obj = 0, me[2] = {};
+        if (!SafeCopy(mgr + 0xA4, &link, 4) || !SafeCopy(mgr + 0xAC, &obj, 4) || !SafeCopy(mgr + 0xC0, me, 8))
+            return 0;
+        int n = 0;
+        for (int i = 0; i < 16384 && obj && !(obj & 1) && n < max; ++i)
+        {
+            DWORD type = 0;
+            if (!SafeCopy(obj + 0x14, &type, 4))
+                break;
+            float pos[3];
+            if ((type == 3 || type == 4) && SafeCopy(obj + b.playerPosOff, pos, 12) && SaneWorld(pos))
+            {
+                ClientSpellUnit& u = out[n];
+                memset(&u, 0, sizeof(u));
+                memcpy(u.pos, pos, 12);
+                u.isPlayer = (type == 4);
+
+                DWORD fields = 0, guid[2] = {};
+                if (SafeCopy(obj + 0x30, guid, 8))
+                {
+                    u.guidLo = guid[0];
+                    u.guidHi = guid[1];
+                    u.self   = (guid[0] == me[0] && guid[1] == me[1]);
+                }
+                // CGUnit_C::m_castingSpellID (verified in WoW.exe 1.12.1.5875 at 0x60D028, 0x612995, 0x624AB6).
+                uint32_t castId = 0;
+                if (SafeCopy(obj + 0xC8C, &castId, 4) && castId > 0 && castId < 200000u)
+                    u.castingSpell = castId;
+                if (SafeCopy(obj + 0x8, &fields, 4) && fields)
+                {
+                    uint32_t target[2] = {};
+                    if (SafeCopy(fields + 0x10 * 4, target, sizeof(target)))
+                    {
+                        u.targetLo = target[0];
+                        u.targetHi = target[1];
+                    }
+
+                    uint32_t rawAuras[48] = {};
+                    uint32_t auraFlags[6] = {};
+                    const bool haveAuraFlags = SafeCopy(fields + 0x5F * 4, auraFlags, sizeof(auraFlags));
+                    if (SafeCopy(fields + 0x2F * 4, rawAuras, sizeof(rawAuras)))
+                    {
+                        for (int a = 0; a < 48; ++a)
+                        {
+                            if (rawAuras[a] == 0)
+                                continue;
+                            if (haveAuraFlags && ((auraFlags[a >> 3] >> ((a & 7) * 4)) & 0xFu) == 0)
+                                continue;   // cleared/inactive slot
+                            u.auras[u.auraCount++] = rawAuras[a];
+                        }
+                    }
+
+                    uint32_t tail[16] = {};   // 0x83..0x92 inclusive
+                    if (SafeCopy(fields + 0x83 * 4, tail, sizeof(tail)))
+                    {
+                        u.display        = tail[0];
+                        u.bytes1         = tail[0x8A - 0x83];
+                        u.stealthed      = ((u.bytes1 >> 24) & 0x02) != 0;
+                        u.channelSpell   = tail[0x90 - 0x83];
+                        u.createdBySpell = tail[0x92 - 0x83];
+                    }
+
+                    DWORD health = 1, playerFlags = 0;
+                    SafeCopy(fields + 0x16 * 4, &health, 4);
+                    if (u.self)
+                        SafeCopy(fields + 0xBE * 4, &playerFlags, 4);
+                    u.dead = (health == 0) || ((playerFlags & 0x10) != 0);
+
+                    if (u.isPlayer)
+                    {
+                        uint32_t mh[2] = {};
+                        if (SafeCopy(fields + 0x1B9 * 4, mh, sizeof(mh)))
+                        {
+                            u.mainHandPermEnchant = mh[0];
+                            u.mainHandTempEnchant = mh[1];
+                        }
+                        uint32_t oh[2] = {};
+                        if (SafeCopy(fields + 0x1C5 * 4, oh, sizeof(oh)))
+                        {
+                            u.offHandPermEnchant = oh[0];
+                            u.offHandTempEnchant = oh[1];
+                        }
+                    }
+                }
+                ++n;
+            }
+            DWORD next = 0;
+            if (!SafeCopy(obj + link + 4, &next, 4))
+                break;
+            obj = next;
+        }
+        return n;
+    }
+
+// Every dynamic object (type 6) out of the object manager (OBJECT_END = 6):
+// DYNAMICOBJECT_SPELLID (0x09), DYNAMICOBJECT_RADIUS (0x0A), DYNAMICOBJECT_POS_X/Y/Z (0x0B..0x0D).
+int ClientDynamicObjects(ClientDynamicObject* out, int max)
+    {
+        const ClientSettings& b = g_cfg.client;
+        if (!out || !b.objMgrAddr || max <= 0)
+            return 0;
+        DWORD mgr = 0;
+        if (!SafeCopy(static_cast<uintptr_t>(b.objMgrAddr + Slide()), &mgr, 4) || !mgr)
+            return 0;
+        DWORD link = 0, obj = 0;
+        if (!SafeCopy(mgr + 0xA4, &link, 4) || !SafeCopy(mgr + 0xAC, &obj, 4))
+            return 0;
+        int n = 0;
+        for (int i = 0; i < 16384 && obj && !(obj & 1) && n < max; ++i)
+        {
+            DWORD type = 0;
+            if (!SafeCopy(obj + 0x14, &type, 4))
+                break;
+            DWORD fields = 0;
+            uint32_t f[5] = {};
+            if (type == 6 && SafeCopy(obj + 0x8, &fields, 4) && fields &&
+                SafeCopy(fields + 0x09 * 4, f, sizeof(f)))
+            {
+                ClientDynamicObject& d = out[n];
+                d.spellId = f[0];
+                memcpy(&d.radius, &f[1], 4);
+                memcpy(d.pos, &f[2], 12);
+                if (d.spellId > 0 && d.spellId < 200000u &&
+                    d.radius == d.radius && d.radius > 0.1f && d.radius < 100.0f &&
+                    SaneWorld(d.pos))
+                    ++n;
+            }
+            DWORD next = 0;
+            if (!SafeCopy(obj + link + 4, &next, 4))
+                break;
+            obj = next;
+        }
+        return n;
+    }
+
 // Every game object (type 5) out of the object manager, by the same walk (2026-10-01). Its fields (the pointer at
 // +0x8) are 1.12's update fields: the scale at 0x4, then GAMEOBJECT_DISPLAYID at 0x8 and POS_X, POS_Y, POS_Z,
 // FACING at 0xF..0x12. In Stormwind's Trade District a torch and two lampposts are game objects: no map file

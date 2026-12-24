@@ -39,6 +39,7 @@
 #include "lights.h"
 #include "lampglow.h"
 #include "lamps.h"
+#include "spells_light.h"
 #include "rays.h"
 #include "shadercache.h"
 #include "shadow.h"
@@ -785,7 +786,7 @@ namespace
         }
         BenchSectionBegin(dev, kBenchMask);
         BodyMarkWorldEnded(dev);               // the body mask, from the stencil, before anything is rebound
-        DepthWorldEnded(dev, VolumeActive());   // a multisampled depth buffer is resolved only for the pass
+        DepthWorldEnded(dev, VolumeActive() || SpellLightActive());   // a multisampled depth buffer is resolved only for the pass
         BenchSectionEnd(dev, kBenchMask, true);
         if (VolumeLightActive())     // the map costs more than the light does; it is only for the light
         {
@@ -796,7 +797,7 @@ namespace
         }
         else
         {
-            if (VolumeActive())      // the fog alone: the world camera, and no map
+            if (VolumeActive() || SpellLightActive())      // the fog or spells alone: the world camera, and no map
             {
                 ShadowVotesEnded();
                 g_volumePending = true;
@@ -1184,6 +1185,7 @@ namespace
             BenchReset();
             LampsReset();
             LampGlowReset();
+            SpellsReset();
             SunShadowsReset();
             BodyMaskReset();
             TerrainShadeReset();
@@ -1253,7 +1255,7 @@ namespace
             DepthBeginScene(dev);
             if (!g_worldEnded)
             {
-                ShadowSetPhase(g_inWorld && VolumeLightActive(), g_inWorld && VolumeActive());
+                ShadowSetPhase(g_inWorld && VolumeLightActive(), g_inWorld && (VolumeActive() || SpellLightActive()));
                 LampsSetTracking(g_inWorld && LampGlowWantsLights());
             }
         }
@@ -1345,6 +1347,7 @@ namespace
         BenchReset();
         LampsReset();
         LampGlowReset();
+        SpellsReset();
         SunShadowsReset();
         BodyMaskReset();
         TerrainShadeReset();
@@ -1477,6 +1480,7 @@ namespace
         WaterFrameEnd(dev);
         GrassFrameEnd();
         LightsFrame();
+        SpellsFrame();
         WeatherFrameEnd();
         if (g_inWorld)
             CloudsFrameEnd();
@@ -1613,6 +1617,7 @@ namespace
         BenchReset();
         LampsReset();
         LampGlowReset();
+        SpellsReset();
         SunShadowsReset();
         BodyMaskReset();
         TerrainShadeReset();

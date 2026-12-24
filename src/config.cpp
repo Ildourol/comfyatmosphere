@@ -68,6 +68,7 @@ namespace
     const wchar_t* kShadow  = L"shadow";
     const wchar_t* kVolume  = L"volume";
     const wchar_t* kLamps   = L"lamps";
+    const wchar_t* kSpells  = L"spells";
     const wchar_t* kSunShadows = L"sunshadows";
     const wchar_t* kRays    = L"rays";
     const wchar_t* kNight   = L"night";
@@ -676,6 +677,25 @@ void LoadSettings(const wchar_t* ini)
     s.lamps.spriteReach  = Clamp(GetF(kLamps, L"spriteReach",  s.lamps.spriteReach,  ini), 1.0f, 60.0f);
     s.lamps.spriteGain   = Clamp(GetF(kLamps, L"spriteGain",   s.lamps.spriteGain,   ini), 0.0f, 10.0f);
     s.lamps.debug        = GetI(kLamps, L"debug", s.lamps.debug, ini);
+
+    s.spells.enabled     = GetB(kSpells, L"enabled", s.spells.enabled, ini);
+    s.spells.quality     = GetI(kSpells, L"quality", s.spells.quality, ini);
+    if (s.spells.quality < 1) s.spells.quality = 1;
+    if (s.spells.quality > 3) s.spells.quality = 3;
+    s.spells.intensity   = Clamp(GetF(kSpells, L"intensity",   s.spells.intensity,   ini), 0.0f, 200.0f);
+    s.spells.radiusScale = Clamp(GetF(kSpells, L"radiusScale", s.spells.radiusScale, ini), 0.0f, 200.0f);
+    s.spells.maxLights   = GetI(kSpells, L"maxLights", s.spells.maxLights, ini);
+    if (s.spells.maxLights < 1)  s.spells.maxLights = 1;
+    if (s.spells.maxLights > 16) s.spells.maxLights = 16;
+    s.spells.casting     = GetB(kSpells, L"casting",     s.spells.casting,     ini);
+    s.spells.projectiles = GetB(kSpells, L"projectiles", s.spells.projectiles, ini);
+    s.spells.auras       = GetB(kSpells, L"auras",       s.spells.auras,       ini);
+    s.spells.totems      = GetB(kSpells, L"totems",  s.spells.totems,  ini);
+    s.spells.airGlow     = GetB(kSpells, L"airGlow", s.spells.airGlow, ini);
+    s.spells.surface     = GetB(kSpells, L"surface", s.spells.surface, ini);
+    s.spells.includeBuffs   = GetB(kSpells, L"includeBuffs",   s.spells.includeBuffs,   ini);
+    s.spells.weaponEnchants = GetB(kSpells, L"weaponEnchants", s.spells.weaponEnchants, ini);
+    s.spells.groundAoe      = GetB(kSpells, L"groundAoe",      s.spells.groundAoe,      ini);
 
     s.rays.enabled      = GetB(kRays, L"enabled",      s.rays.enabled,      ini);
     s.rays.strength     = Clamp(GetF(kRays, L"strength",     s.rays.strength,     ini), 0.0f, 100.0f);

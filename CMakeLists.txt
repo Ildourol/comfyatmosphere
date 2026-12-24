@@ -29,6 +29,7 @@ add_library(comfyatmos SHARED
     src/cover.cpp
     src/lamps.cpp
     src/lampglow.cpp
+    src/spells_light.cpp
     src/sunshadows.cpp
     src/tune.cpp
     src/terrainshade.cpp

@@ -174,6 +174,9 @@ namespace
                 kBrazierLight, kCampfireLight, kCarriedLight,
                 kTerrainLights, kGameTerrainShadows,
                 kAOEnabled, kAOStrength, kAORadius, kAOBias, kAODistance, kAOQuality,
+                kSpells, kSpellQuality, kSpellIntensity, kSpellRadius, kSpellMaxLights,
+                kSpellCasting, kSpellProjectiles, kSpellAuras, kSpellTotems, kSpellAirGlow, kSpellSurface,
+                kSpellIncludeBuffs, kSpellWeaponEnchants, kSpellGroundAoe,
 #define CLOUD_ENUM(key, field, ini, lo, hi) kCloudExtra##key,
                 CLOUD_FLOAT_CONTROLS(CLOUD_ENUM)
 #undef CLOUD_ENUM
@@ -412,6 +415,9 @@ namespace
         "comfyTerrainLights",
         "comfyGameTerrainShadows",
         "comfyAOEnabled", "comfyAOStrength", "comfyAORadius", "comfyAOBias", "comfyAODistance", "comfyAOQuality",
+        "comfySpells", "comfySpellQuality", "comfySpellIntensity", "comfySpellRadius", "comfySpellMaxLights",
+        "comfySpellCasting", "comfySpellProjectiles", "comfySpellAuras", "comfySpellTotems", "comfySpellAirGlow", "comfySpellSurface",
+        "comfySpellIncludeBuffs", "comfySpellWeaponEnchants", "comfySpellGroundAoe",
 #define CLOUD_NAME(key, field, ini, lo, hi) "comfyCloud" #key,
         CLOUD_FLOAT_CONTROLS(CLOUD_NAME)
 #undef CLOUD_NAME
@@ -690,6 +696,20 @@ namespace
         case kAOBias:     snprintf(out, cap, "%.6g", s.sunShadows.aoBias); break;
         case kAODistance: snprintf(out, cap, "%.6g", s.sunShadows.aoDistance); break;
         case kAOQuality:  snprintf(out, cap, "%d", s.sunShadows.aoQuality); break;
+        case kSpells:         snprintf(out, cap, "%d", s.spells.enabled ? 1 : 0); break;
+        case kSpellQuality:   snprintf(out, cap, "%d", s.spells.quality); break;
+        case kSpellIntensity: snprintf(out, cap, "%.0f", s.spells.intensity); break;
+        case kSpellRadius:    snprintf(out, cap, "%.0f", s.spells.radiusScale); break;
+        case kSpellMaxLights: snprintf(out, cap, "%d", s.spells.maxLights); break;
+        case kSpellCasting:     snprintf(out, cap, "%d", s.spells.casting ? 1 : 0); break;
+        case kSpellProjectiles: snprintf(out, cap, "%d", s.spells.projectiles ? 1 : 0); break;
+        case kSpellAuras:     snprintf(out, cap, "%d", s.spells.auras ? 1 : 0); break;
+        case kSpellTotems:    snprintf(out, cap, "%d", s.spells.totems ? 1 : 0); break;
+        case kSpellAirGlow:   snprintf(out, cap, "%d", s.spells.airGlow ? 1 : 0); break;
+        case kSpellSurface:   snprintf(out, cap, "%d", s.spells.surface ? 1 : 0); break;
+        case kSpellIncludeBuffs:   snprintf(out, cap, "%d", s.spells.includeBuffs ? 1 : 0); break;
+        case kSpellWeaponEnchants: snprintf(out, cap, "%d", s.spells.weaponEnchants ? 1 : 0); break;
+        case kSpellGroundAoe:      snprintf(out, cap, "%d", s.spells.groundAoe ? 1 : 0); break;
         case kShadowsUnits:   snprintf(out, cap, "%d", s.sunShadows.units ? 1 : 0); break;
         case kShadowsLock:    snprintf(out, cap, "%d", s.sunShadows.lock ? 1 : 0); break;
         case kShadowsTilt:    snprintf(out, cap, "%.0f", s.sunShadows.lockTilt); break;
@@ -913,6 +933,44 @@ namespace
         if (c[kAOBias].seen)     s.sunShadows.aoBias     = Clamp(c[kAOBias].value, 0.0f, 0.5f);
         if (c[kAODistance].seen) s.sunShadows.aoDistance = Clamp(c[kAODistance].value, 5.0f, 150.0f);
         if (c[kAOQuality].seen)  s.sunShadows.aoQuality  = static_cast<int>(Clamp(c[kAOQuality].value, 1.0f, 3.0f) + 0.5f);
+        if (c[kSpells].seen)         s.spells.enabled     = c[kSpells].value != 0.0f;
+        if (c[kSpellQuality].seen)
+        {
+            s.spells.quality = static_cast<int>(Clamp(c[kSpellQuality].value, 1.0f, 3.0f) + 0.5f);
+            if (s.spells.quality <= 1)
+            {
+                s.spells.maxLights = 4;
+                s.spells.airGlow   = false;
+            }
+            else if (s.spells.quality == 2)
+            {
+                s.spells.maxLights = 6;
+                s.spells.airGlow   = false;
+            }
+            else
+            {
+                s.spells.maxLights = 8;
+                s.spells.airGlow   = true;
+            }
+        }
+        if (c[kSpellIntensity].seen) s.spells.intensity   = Clamp(c[kSpellIntensity].value, 0.0f, 200.0f);
+        if (c[kSpellRadius].seen)    s.spells.radiusScale = Clamp(c[kSpellRadius].value, 0.0f, 200.0f);
+        if (c[kSpellMaxLights].seen &&
+            (!c[kSpellQuality].seen || c[kSpellQuality].changeSeq == 0 ||
+             c[kSpellMaxLights].changeSeq > c[kSpellQuality].changeSeq))
+            s.spells.maxLights = static_cast<int>(Clamp(c[kSpellMaxLights].value, 1.0f, 16.0f) + 0.5f);
+        if (c[kSpellCasting].seen)     s.spells.casting     = c[kSpellCasting].value != 0.0f;
+        if (c[kSpellProjectiles].seen) s.spells.projectiles = c[kSpellProjectiles].value != 0.0f;
+        if (c[kSpellAuras].seen)     s.spells.auras       = c[kSpellAuras].value != 0.0f;
+        if (c[kSpellTotems].seen)    s.spells.totems      = c[kSpellTotems].value != 0.0f;
+        if (c[kSpellAirGlow].seen &&
+            (!c[kSpellQuality].seen || c[kSpellQuality].changeSeq == 0 ||
+             c[kSpellAirGlow].changeSeq > c[kSpellQuality].changeSeq))
+            s.spells.airGlow = c[kSpellAirGlow].value != 0.0f;
+        if (c[kSpellSurface].seen)   s.spells.surface     = c[kSpellSurface].value != 0.0f;
+        if (c[kSpellIncludeBuffs].seen)   s.spells.includeBuffs   = c[kSpellIncludeBuffs].value != 0.0f;
+        if (c[kSpellWeaponEnchants].seen) s.spells.weaponEnchants = c[kSpellWeaponEnchants].value != 0.0f;
+        if (c[kSpellGroundAoe].seen)      s.spells.groundAoe      = c[kSpellGroundAoe].value != 0.0f;
         if (c[kShadowsUnits].seen)   s.sunShadows.units = c[kShadowsUnits].value != 0.0f;
         if (c[kShadowsLock].seen)    s.sunShadows.lock  = c[kShadowsLock].value != 0.0f;
         if (c[kShadowsTilt].seen)    s.sunShadows.lockTilt = Clamp(c[kShadowsTilt].value, 0.0f, 80.0f);
@@ -1074,6 +1132,7 @@ namespace
             s.rays.enabled = s.sunShadows.enabled = s.lamps.enabled = s.colour.enabled = false;
             s.night.enabled = false;
             s.water.enabled = s.grass.enabled = s.sky.clouds = s.lighthouse.enabled = false;
+            s.spells.enabled = false;
             s.aa.mode = 0; s.aa.sharpen = 0.0f;
         }
     }

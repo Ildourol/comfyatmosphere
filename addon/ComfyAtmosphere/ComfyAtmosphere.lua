@@ -53,6 +53,20 @@ COMFYATMOSPHERE_CARRIED_LIGHT  = "Carried Torch Light";
 COMFYATMOSPHERE_TERRAIN_LIGHTS = "Game Terrain Lights";
 COMFYATMOSPHERE_INDOOR_LAMPS   = "Indoor Lamps";
 COMFYATMOSPHERE_LAMPS_DAY      = "Lamps by Day";
+COMFYATMOSPHERE_SPELLS         = "Spell Effects";
+COMFYATMOSPHERE_SPELL_QUALITY  = "Spell Light Quality";
+COMFYATMOSPHERE_SPELL_INTENSITY = "Intensity";
+COMFYATMOSPHERE_SPELL_RADIUS   = "Radius Scale";
+COMFYATMOSPHERE_SPELL_MAX_LIGHTS = "Max Active Lights";
+COMFYATMOSPHERE_SPELL_CASTING  = "Casts & Channels";
+COMFYATMOSPHERE_SPELL_PROJECTILES = "Projectiles & Impacts";
+COMFYATMOSPHERE_SPELL_TOTEMS   = "Totems";
+COMFYATMOSPHERE_SPELL_AURAS    = "Active Auras";
+COMFYATMOSPHERE_SPELL_INCLUDE_BUFFS = "Include All Buffs";
+COMFYATMOSPHERE_SPELL_AIR_GLOW = "Air Glow";
+COMFYATMOSPHERE_SPELL_SURFACE  = "Surface Illumination";
+COMFYATMOSPHERE_SPELL_WEAPON_ENCHANTS = "Weapon Enchants";
+COMFYATMOSPHERE_SPELL_GROUND_AOE = "Ground AoE Effects";
 COMFYATMOSPHERE_SUN_SHADOWS    = "Sun Shadows";
 COMFYATMOSPHERE_SUN_SHADOW_STRENGTH = "Sun Shadow Strength";
 COMFYATMOSPHERE_SHADOWS_NIGHT  = "Night Shadows";
@@ -1315,6 +1329,121 @@ local ENTRIES = {
 		maxval = 400,
 		step = 5,
 		numberLabels = 1,
+	},
+	{
+		-- [spells] enabled: opt-in dynamic point lights for spells, casts, totems and auras.
+		name = "COMFYATMOSPHERE_SPELLS",
+		desc = "Spells, channeled casts, totems and auras cast dynamic coloured light into the air and onto nearby surfaces.",
+		type = "checkbutton",
+		cvar = "comfySpells",
+	},
+	{
+		name = "COMFYATMOSPHERE_SPELL_QUALITY",
+		desc = "Quality of magical spell lighting (1 Low: 4 lights/45 yd, 2 Medium: 6 lights/55 yd, 3 High: 8 lights/65 yd + subtle air glow).",
+		type = "slider",
+		cvar = "comfySpellQuality",
+		dependency = { "comfySpells", "1" },
+		minval = 1,
+		maxval = 3,
+		step = 1,
+	},
+	{
+		-- Percent: comfyatmos.dll divides by 100 for [spells] intensity.
+		name = "COMFYATMOSPHERE_SPELL_INTENSITY",
+		desc = "Brightness of magical spell lights as a percentage (0-200%).",
+		type = "slider",
+		cvar = "comfySpellIntensity",
+		dependency = { "comfySpells", "1" },
+		minval = 0,
+		maxval = 200,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		-- Percent: comfyatmos.dll divides by 100 for [spells] radiusScale (100% centered).
+		name = "COMFYATMOSPHERE_SPELL_RADIUS",
+		desc = "Radius scale of magical spell lights as a percentage (0-200%, 100% default).",
+		type = "slider",
+		cvar = "comfySpellRadius",
+		dependency = { "comfySpells", "1" },
+		minval = 0,
+		maxval = 200,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_SPELL_MAX_LIGHTS",
+		desc = "Maximum number of active magical spell lights drawn at once (1-16). Lowering this saves GPU time in raids or cities.",
+		type = "slider",
+		cvar = "comfySpellMaxLights",
+		dependency = { "comfySpells", "1" },
+		minval = 1,
+		maxval = 16,
+		step = 1,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_SPELL_CASTING",
+		desc = "Cast dynamic spell light from all active cast-bar spells (Fireball, Frostbolt, Holy Light, Shadow Bolt, etc.) and channeled spells on you, other players, and NPCs.",
+		type = "checkbutton",
+		cvar = "comfySpellCasting",
+		dependency = { "comfySpells", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_SPELL_PROJECTILES",
+		desc = "Emit colored light from flying spell projectiles, cast-bar glows, and impacts (Fireball, Frostbolt, Shadow Bolt, Arcane Missiles). Filters out static lamps and torches.",
+		type = "checkbutton",
+		cvar = "comfySpellProjectiles",
+		dependency = { "comfySpells", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_SPELL_TOTEMS",
+		desc = "Cast dynamic spell light from shaman totems.",
+		type = "checkbutton",
+		cvar = "comfySpellTotems",
+		dependency = { "comfySpells", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_SPELL_AURAS",
+		desc = "Cast dynamic spell light from active magical auras and buffs.",
+		type = "checkbutton",
+		cvar = "comfySpellAuras",
+		dependency = { "comfySpells", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_SPELL_INCLUDE_BUFFS",
+		desc = "When Active Auras is ON, also light visible buffs without a continuous 3D aura effect (Frost Armor, Fortitude, Arcane Intellect). Hidden/stance/target-ring draws remain excluded.",
+		type = "checkbutton",
+		cvar = "comfySpellIncludeBuffs",
+		dependency = { "comfySpells", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_SPELL_AIR_GLOW",
+		desc = "Show volumetric glow in the air around magical spell lights.",
+		type = "checkbutton",
+		cvar = "comfySpellAirGlow",
+		dependency = { "comfySpells", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_SPELL_SURFACE",
+		desc = "Illuminate nearby terrain, walls and characters with magical spell light.",
+		type = "checkbutton",
+		cvar = "comfySpellSurface",
+		dependency = { "comfySpells", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_SPELL_WEAPON_ENCHANTS",
+		desc = "Emit subtle colored light from enchanted player weapons (Fiery Weapon, Icy Chill, Crusader, Lifestealing, etc.). Default OFF.",
+		type = "checkbutton",
+		cvar = "comfySpellWeaponEnchants",
+		dependency = { "comfySpells", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_SPELL_GROUND_AOE",
+		desc = "Emit colored ground light from persistent AoE spell objects (Consecration, Rain of Fire, Flamestrike, Blizzard). Default OFF.",
+		type = "checkbutton",
+		cvar = "comfySpellGroundAoe",
+		dependency = { "comfySpells", "1" },
 	},
 	{
 		-- A percentage: comfyatmos.dll divides by 100 for [water] rain.
@@ -2896,6 +3025,7 @@ end
 -- one is never lost. Debug View is left out: the debug window has it.
 local WINDOW_VALUE_TEXT = {
 	comfyVolumeQuality = { "Low", "Medium", "High" },
+	comfySpellQuality = { "Low", "Medium", "High" },
 	comfyShadowResolution = { "1024", "2048", "4096" },
 	comfyVolumeDownscale = { "Full", "Half", "Third", "Quarter" },
 	comfyAA = { "Off", "FXAA", "SMAA" },
@@ -3032,6 +3162,7 @@ local WINDOW_SECTIONS = {
 	           "comfyMistMorning", "comfyMistLamps", "comfyMistWind", "comfyMistWindDir" } },
 	{ "Lamps", { "comfyLamps", "comfyLampGlow", "comfyLampDistance", "comfyLampMaxLights", "comfyLampMaxDistance", "comfyLanternLight", "comfyTorchLight", "comfyBrazierLight", "comfyCampfireLight", "comfyCarriedLight", "comfyTerrainLights",
 	             "comfyIndoorLamps", "comfyLampsDay", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
+	{ "Spells", { "comfySpells", "comfySpellQuality", "comfySpellIntensity", "comfySpellRadius", "comfySpellMaxLights", "comfySpellCasting", "comfySpellProjectiles", "comfySpellTotems", "comfySpellAuras", "comfySpellIncludeBuffs", "comfySpellAirGlow", "comfySpellSurface", "comfySpellWeaponEnchants", "comfySpellGroundAoe" } },
 	{ "Shadows", { "comfySunShadows", "comfySunShadowsWorld", "comfySunShadowsTerrain", "comfySunShadowsBuildings", "comfySunShadowsTrees", "comfySunShadowsDoodads", "comfySunShadowsUnits", "comfyShadowLock",
 	               "comfyShadowTilt", "comfyShadowRiseFrom", "comfyShadowHighest", "comfySunShadowStrength", "comfySunShadowsNight",
 	               "comfySunShadowsUnitStrength", "comfyGameTerrainShadows", "comfySunShadowsBody", "comfyShadowOnWater", "comfySunGlide", "comfyTreeShade", "comfyFoliageShadeSize", "comfyFoliageShadeEdge", "comfyFoliageSelfShade", "comfyFoliageCreatureShadow", "comfySunlight", "comfyShadeTint",
@@ -3227,6 +3358,8 @@ local function WindowRefresh()
 						reason = "Disabled: requires Clouds ON.";
 					elseif depKey == "comfyCloudStyle" then
 						reason = "Disabled: only applies to the selected Cloud Style.";
+					elseif depKey == "comfySpells" then
+						reason = "Disabled: requires Spell Effects ON.";
 					else
 						reason = "Disabled: requires " .. depKey .. " = " .. depVal .. ".";
 					end
@@ -3870,7 +4003,7 @@ local function WindowBuild()
 	for _, option in ipairs(ENTRIES) do
 		if option.cvar ~= WINDOW_MASTER and not WINDOW_LEFT_OUT[option.cvar] and (option.type == "button" or HasCVar(option.cvar)) then
 			local t = sectionOf[option.cvar] or others;
-			if not string.find(option.cvar or "", "^comfyCloud") and WINDOW_SECTIONS[t][1] ~= "Night" then
+			if not string.find(option.cvar or "", "^comfyCloud") and WINDOW_SECTIONS[t][1] ~= "Night" and WINDOW_SECTIONS[t][1] ~= "Spells" then
 				heights[t] = Add(option, contents[t], 0, heights[t], CONTENT_WIDTH);
 				windowControls[table.getn(windowControls)].tab = t;
 			end
@@ -4032,6 +4165,42 @@ local function WindowBuild()
 			py = py - 4;
 			NightHeader("Day / Night Timing");
 			for _, cvar in ipairs({ "comfyNightStrength", "comfyNightDusk", "comfyNightDawn", "comfyNightFade" }) do
+				if entryByCvar[cvar] and HasCVar(cvar) then
+					py = Add(entryByCvar[cvar], parent, 0, py, CONTENT_WIDTH);
+					windowControls[table.getn(windowControls)].tab = t;
+				end
+			end
+
+			heights[t] = py;
+		elseif section[1] == "Spells" then
+			local parent = contents[t];
+			local py = heights[t];
+
+			local function SpellHeader(text)
+				local hdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall");
+				hdr:SetPoint("TOPLEFT", parent, "TOPLEFT", 4, py - 2);
+				hdr:SetText(text);
+				py = py - 16;
+			end
+
+			SpellHeader("Spell Effects");
+			if entryByCvar["comfySpells"] and HasCVar("comfySpells") then
+				py = Add(entryByCvar["comfySpells"], parent, 0, py, CONTENT_WIDTH);
+				windowControls[table.getn(windowControls)].tab = t;
+			end
+
+			py = py - 4;
+			SpellHeader("Quality & Range");
+			for _, cvar in ipairs({ "comfySpellQuality", "comfySpellIntensity", "comfySpellRadius", "comfySpellMaxLights" }) do
+				if entryByCvar[cvar] and HasCVar(cvar) then
+					py = Add(entryByCvar[cvar], parent, 0, py, CONTENT_WIDTH);
+					windowControls[table.getn(windowControls)].tab = t;
+				end
+			end
+
+			py = py - 4;
+			SpellHeader("Sources & Effects");
+			for _, cvar in ipairs({ "comfySpellCasting", "comfySpellProjectiles", "comfySpellTotems", "comfySpellAuras", "comfySpellIncludeBuffs", "comfySpellAirGlow", "comfySpellSurface", "comfySpellWeaponEnchants", "comfySpellGroundAoe" }) do
 				if entryByCvar[cvar] and HasCVar(cvar) then
 					py = Add(entryByCvar[cvar], parent, 0, py, CONTENT_WIDTH);
 					windowControls[table.getn(windowControls)].tab = t;

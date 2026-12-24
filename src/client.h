@@ -1,6 +1,8 @@
 // Reading the running client: the camera's and the local player's world positions. See client.cpp.
 #pragma once
 
+#include <cstdint>
+
 bool ClientInWorld();   // the local player exists in the object manager
 bool ClientCamera(float cam[3]);      // camera world position
 bool ClientPlayer(float pos[3], bool* onShip = nullptr);   // local player world position (feet); on a ship
@@ -18,6 +20,40 @@ void ClientFrameEnd();                // at Present: the player's object is look
 // PLAYER_FLAGS_GHOST (0x10), a ghost after the release.
 struct ClientUnit { float pos[3]; unsigned display, mount, bytes1; bool stealthed, self, dead; };
 int  ClientUnitList(ClientUnit* out, int max);   // every unit and player with its display ids; the count
+// Unit or player snapshot for semantic spell-light gathering (Phase 1).
+struct ClientSpellUnit
+{
+    float    pos[3];
+    uint32_t guidLo;
+    uint32_t guidHi;
+    uint32_t targetLo;
+    uint32_t targetHi;
+    uint32_t auras[48];
+    int      auraCount;
+    uint32_t display;
+    uint32_t bytes1;
+    uint32_t channelSpell;
+    uint32_t castingSpell;
+    uint32_t createdBySpell;
+    uint32_t mainHandPermEnchant;
+    uint32_t mainHandTempEnchant;
+    uint32_t offHandPermEnchant;
+    uint32_t offHandTempEnchant;
+    bool     isPlayer;
+    bool     stealthed;
+    bool     self;
+    bool     dead;
+};
+int  ClientSpellUnits(ClientSpellUnit* out, int max);
+
+// DynamicObject (type == 6) snapshot for ground AoE spell-light gathering.
+struct ClientDynamicObject
+{
+    float    pos[3];
+    uint32_t spellId;
+    float    radius;
+};
+int  ClientDynamicObjects(ClientDynamicObject* out, int max);
 // Position-only snapshot for sprites, wakes and ripples. Render thread, valid until ClientFrameEnd.
 struct UnitPositions { float pos[256][3]; int count; };
 const UnitPositions& ClientUnits();

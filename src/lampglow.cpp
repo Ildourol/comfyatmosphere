@@ -58,6 +58,7 @@
 #include "depth.h"
 #include "lampglow.h"
 #include "lamps.h"
+#include "spells_light.h"
 #include "beacon.h"
 #include "shadow.h"
 #include "sun.h"
@@ -135,8 +136,10 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         }
     }
 #endif
-    // Nothing but a plain number in 0..16 leaves here: a NaN fails both tests.
-    sum = (sum >= 0.0 && sum < 16.0) ? sum : 0.0;
+    // Soft-knee above 2.0 prevents >= 16 blackout cliff and burst whiteout while leaving 0..2 lamps bit-identical.
+    sum = (sum >= 0.0 && sum < 64.0) ? sum : 0.0;
+    float3 excess = max(sum - 2.0, 0.0);
+    sum = min(sum, 2.0) + excess / (1.0 + excess * 0.5);
     return float4(sum, 0.0);
 }
 )HLSL";
@@ -212,7 +215,10 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         }
     }
 #endif
-    sum = (sum >= 0.0 && sum < 16.0) ? sum : 0.0;
+    // Soft-knee above 2.0 prevents >= 16 blackout cliff and burst whiteout while leaving 0..2 lamps bit-identical.
+    sum = (sum >= 0.0 && sum < 64.0) ? sum : 0.0;
+    float3 excess = max(sum - 2.0, 0.0);
+    sum = min(sum, 2.0) + excess / (1.0 + excess * 0.5);
     return float4(sum + dark - da, da);
 }
 )HLSL";
@@ -340,6 +346,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_ALPHATESTENABLE, D3DRS_ALPHABLENDENABLE, D3DRS_SRCBLEND,
         D3DRS_DESTBLEND, D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_FOGENABLE, D3DRS_STENCILENABLE,
         D3DRS_SCISSORTESTENABLE, D3DRS_COLORWRITEENABLE, D3DRS_SRGBWRITEENABLE,
+        D3DRS_CLIPPLANEENABLE, D3DRS_FILLMODE, D3DRS_MULTISAMPLEMASK, D3DRS_SEPARATEALPHABLENDENABLE,
     };
     constexpr int kTouchedCount = sizeof(kTouched) / sizeof(kTouched[0]);
 
@@ -447,8 +454,12 @@ static bool LampsOn()
 
 bool LampGlowActive()
 {
+    if (g_failed)
+        return false;
     const NightSettings& n = g_cfg.night;
-    return !g_failed && (LampsOn() || (n.enabled && (n.darkness > 0.0f || n.tint > 0.0f))) && VolumeLightActive();
+    const bool lampsOrNight = (LampsOn() || (n.enabled && (n.darkness > 0.0f || n.tint > 0.0f))) && VolumeLightActive();
+    const bool spells = SpellLightActive() && DepthWorldTexture() != nullptr;
+    return lampsOrNight || spells;
 }
 
 bool LampGlowWantsLights()
@@ -542,13 +553,14 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     D3DMATRIX camVP, inv;
     Mul(view, proj, camVP);
 
+    const bool allowLampsOrNight = (LampsOn() || (g_cfg.night.enabled && (g_cfg.night.darkness > 0.0f || g_cfg.night.tint > 0.0f))) && VolumeLightActive();
     // Gather up to kLampsMax nearest lights so per-tile overflow splitting (perTile <= kTileLights) can run.
     const int maxGather = kLampsMax;
     static LampLight lights[kLampsMax];
-    int found = LampsOn() ? LampsGather(cam, camVP, lights, maxGather) : 0;
+    int found = (allowLampsOrNight && LampsOn()) ? LampsGather(cam, camVP, lights, maxGather) : 0;
     // The lighthouses' lamps (2026-10-05, the owner): each lights the surfaces round it, the tower's top and the
     // rocks below, so Night Darkness is cut round it as round a street lamp. A fill light: the glow is beacon.cpp's.
-    if (LampsOn())
+    if (allowLampsOrNight && LampsOn())
     {
         float lh[4][3], fades[4];
         const int nl = BeaconLamps(lh, 4, fades);
@@ -568,12 +580,17 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
             L.fire = false;
             L.fireKind = 0;
             L.fill = true;
+            L.spell = false;
         }
     }
+    const int staticFound = found;
+    if (SpellLightActive() && found < maxGather)
+        found += SpellsGather(cam, camVP, lights + found, maxGather - found, lights, staticFound);
     // The night's darkness, drawn in the pass that lights surfaces. Not in a debug view: those show one part
-    // alone, over black.
+    // alone, over black. Keep gated on allowLampsOrNight so enabling Spell Effects alone with Volume off
+    // does not unexpectedly turn on Night Darkness.
     float darkWorld[3] = { 1.0f, 1.0f, 1.0f }, darkSky[3] = { 1.0f, 1.0f, 1.0f }, darkRoom[12] = {};
-    const bool dark = !l.debug && NightDark(darkWorld, darkSky, cam, darkRoom);
+    const bool dark = allowLampsOrNight && !l.debug && NightDark(darkWorld, darkSky, cam, darkRoom);
 
     const float scale = DayScale();
     // debug shows the same glow, over black, so its shape can be seen as it is drawn.
@@ -596,7 +613,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         {
             // Faded over the far half of the fog, stretched by [lamps] fogReach (Lamp Distance): in Duskwood's
             // short fog a lamppost 96 yards off was left at 8% and looked unlit (2026-09-30).
-            const float end = fogEnd * l.fogReach;
+            const float end = L.spell ? fogEnd * (std::max)(l.fogReach, 1.0f) : fogEnd * l.fogReach;
             v = (end - L.dist) / (0.5f * end);
             v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
         }
@@ -607,22 +624,37 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         {
             const float half[3] = { 0.5f * L.pos[0], 0.5f * L.pos[1], 0.5f * L.pos[2] };
             const float at = FogThicknessAt(L.pos);
-            v *= expf(-fogDensity * FogThicknessAt(half) * L.dist) * (1.0f + g_cfg.fog.lampMist * at);
+            const float mistMul = L.spell ? (std::min)(1.0f + g_cfg.fog.lampMist * at, 2.0f) : (1.0f + g_cfg.fog.lampMist * at);
+            v *= expf(-fogDensity * FogThicknessAt(half) * L.dist) * mistMul;
             mist[i] = at;
         }
         vis[i] = v;
-        // Every light lights surfaces. Until 2026-10-01 the client's own lights did not, since the client lights
-        // with them already: but only its models, never the ground or a wall, so the street round a guard's
-        // torch or a brazier stayed dark. A model near one of them is lit by both. Fires and lamps each have a
-        // share (Torch Light, Lantern Light): at full strength the fires were too bright, and a camp's torches
-        // outshone the lampposts beside it.
-        // Each kind of fire has its own slider (Torch, Brazier, Campfire, Carried Torch Light).
-        const float fireShare = L.fireKind == 2 ? l.brazierLight : L.fireKind == 3 ? l.campfireLight
-                              : L.fireKind == 4 ? l.carriedLight : l.torchLight;
-        const float share = L.fire ? fireShare : l.lanternLight;
-        const float k = gain * l.density * v * share, ks = sgain * (v < 1.0f ? v : 1.0f) * share;
-        glows[i]  = (k > 0.0f || l.debug) && !L.fill;
-        shines[i] = ks > 0.0f && l.surface > 0.0f;
+        float k = 0.0f, ks = 0.0f;
+        if (L.spell)
+        {
+            const float sInt = g_cfg.spells.intensity * 0.01f;
+            // Match street lamps' density-scaled air glow (~0.078) so High tier casts a soft halo instead of a bright ball.
+            k  = sInt * 0.045f * v;
+            ks = sInt * 1.15f * (v < 1.0f ? v : 1.0f);
+            glows[i]  = g_cfg.spells.airGlow && k > 0.0f;
+            shines[i] = g_cfg.spells.surface && ks > 0.0f;
+        }
+        else
+        {
+            // Every light lights surfaces. Until 2026-10-01 the client's own lights did not, since the client lights
+            // with them already: but only its models, never the ground or a wall, so the street round a guard's
+            // torch or a brazier stayed dark. A model near one of them is lit by both. Fires and lamps each have a
+            // share (Torch Light, Lantern Light): at full strength the fires were too bright, and a camp's torches
+            // outshone the lampposts beside it.
+            // Each kind of fire has its own slider (Torch, Brazier, Campfire, Carried Torch Light).
+            const float fireShare = L.fireKind == 2 ? l.brazierLight : L.fireKind == 3 ? l.campfireLight
+                                  : L.fireKind == 4 ? l.carriedLight : l.torchLight;
+            const float share = L.fire ? fireShare : l.lanternLight;
+            k  = gain * l.density * v * share;
+            ks = sgain * (v < 1.0f ? v : 1.0f) * share;
+            glows[i]  = (k > 0.0f || l.debug) && !L.fill;
+            shines[i] = ks > 0.0f && l.surface > 0.0f;
+        }
         pos[i * 4 + 0] = L.pos[0]; pos[i * 4 + 1] = L.pos[1]; pos[i * 4 + 2] = L.pos[2];
         pos[i * 4 + 3] = 1.0f / (L.reach * L.reach);
         for (int c = 0; c < 3; ++c)
@@ -658,6 +690,9 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
             L->fine[t].count = 0;
     }
     int glowing = 0, shining = 0, overflow = 0;
+    // Cap per-tile spell contributions to [spells] maxLights so a burst of spell lights cannot force a 4-way split when capped.
+    int spellWantG[kTilesX * kTilesY] = {}, spellWantS[kTilesX * kTilesY] = {};
+    const int spellCap = (std::max)(0, g_cfg.spells.maxLights);
     for (int i = 0; i < found; ++i)
     {
         spanned[i] = (glows[i] || shines[i]) && TileSpan(camVP, lights[i].pos, lights[i].reach, spans[i]);
@@ -668,8 +703,11 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         for (int ty = spans[i][2] / 2; ty <= spans[i][3] / 2; ++ty)
             for (int tx = spans[i][0] / 2; tx <= spans[i][1] / 2; ++tx)
             {
-                if (glows[i])  ++glowL.want[ty * kTilesX + tx];
-                if (shines[i]) ++surfL.want[ty * kTilesX + tx];
+                const int t = ty * kTilesX + tx;
+                if (glows[i] && (!lights[i].spell || spellWantG[t]++ < spellCap))
+                    ++glowL.want[t];
+                if (shines[i] && (!lights[i].spell || spellWantS[t]++ < spellCap))
+                    ++surfL.want[t];
             }
     }
     int splitCount = 0;
@@ -820,6 +858,8 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     if (logThis)
     {
         MapObjectsLog(player, 20.0f);
+        if (SpellLightActive())
+            SpellsProbe();
         if (dark)
         {
             Log("lampglow: night darkness: the world x (%.2f %.2f %.2f), the sky x (%.2f %.2f %.2f)", darkWorld[0],
@@ -835,7 +875,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         for (int i = 0; i < found && i < 40; ++i)
             Log("lampglow:   %s %s %6.1f yd  camera-relative (%.1f %.1f %.1f)  colour (%.2f %.2f %.2f)  reach %.1f  "
                 "fog %.2f, mist x%.2f", lights[i].kind ? "sprite" : "light ",
-                lights[i].fill ? "floor" : lights[i].fire ? "fire" : "lamp", lights[i].dist, lights[i].pos[0],
+                lights[i].spell ? "spell" : lights[i].fill ? "floor" : lights[i].fire ? "fire" : "lamp", lights[i].dist, lights[i].pos[0],
                 lights[i].pos[1], lights[i].pos[2], lights[i].colour[0], lights[i].colour[1], lights[i].colour[2],
                 lights[i].reach, vis[i], mist[i]);
     }
@@ -888,6 +928,10 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     d->SetRenderState(dev, D3DRS_STENCILENABLE,     FALSE);
     d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
     d->SetRenderState(dev, D3DRS_SRGBWRITEENABLE,   FALSE);
+    d->SetRenderState(dev, D3DRS_CLIPPLANEENABLE,   0);
+    d->SetRenderState(dev, D3DRS_FILLMODE,          D3DFILL_SOLID);
+    d->SetRenderState(dev, D3DRS_MULTISAMPLEMASK,   0xFFFFFFFF);
+    d->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
     d->SetRenderState(dev, D3DRS_COLORWRITEENABLE,  D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN |
                                                     D3DCOLORWRITEENABLE_BLUE);
     d->SetRenderState(dev, D3DRS_BLENDOP,           D3DBLENDOP_ADD);
@@ -1111,6 +1155,7 @@ void LampGlowReset()
     g_weatherLast = 0.0;
     g_faded.clear();
     g_fadeTime = 0.0;
+    SpellsReset();
 }
 
 void LampGlowProbe()

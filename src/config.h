@@ -425,8 +425,28 @@ struct LampSettings
                                     // lights carry their own). 10 until 2026-09-28
     float spriteGain   = 1.5f;      // a lamppost's brightness: its sprite's colour (0.95 0.60 0.22) x this.
                                     // 1.5 is about a torch's (1.40 0.87 0.40)
-    int   debug        = 0;         // 1 = the glow alone, over black; 2 = the distance it reads (white = 50 yd);
+    float debug        = 0;         // 1 = the glow alone, over black; 2 = the distance it reads (white = 50 yd);
                                     // 3 = the light on surfaces alone
+};
+
+// Spell Effects (spells_light.cpp): semantic spell lights from casts, heals, totems, enchants, AoEs, and opt-in auras.
+// Shares LampGlowDraw's tiled surface and air-glow passes; default OFF.
+struct SpellSettings
+{
+    bool  enabled     = false;  // master toggle (default OFF)
+    int   quality     = 1;      // 1 = Low (default), 2 = Medium, 3 = High
+    float intensity   = 100.0f; // 0..200: global gain (%)
+    float radiusScale = 100.0f; // 0..200: radius multiplier (%) (100 = middle)
+    int   maxLights   = 4;      // 1..16: max active spell lights gathered/submitted
+    bool  casting     = true;   // casts & channels (UNIT_CHANNEL_SPELL + CGUnit_C::m_castingSpellID)
+    bool  projectiles = true;   // flying projectiles, cast glows, and impacts (additive draw capture)
+    bool  auras       = false;  // active auras (UNIT_FIELD_AURA, opt-in)
+    bool  totems      = true;   // summoned totems (UNIT_CREATED_BY_SPELL)
+    bool  airGlow     = false;  // analytical air glow halo (kPsHlsl); off on Low/Medium for natural look
+    bool  surface     = true;   // surface illumination (kSurfPsHlsl)
+    bool  includeBuffs   = false;  // allow SpellVisual != 0 buffs under Active Auras (default OFF = StateKit only)
+    bool  weaponEnchants = false;  // player weapon enchant glows (Fiery/Icy/Crusader/etc., default OFF)
+    bool  groundAoe      = false;  // DynamicObject type 6 ground AoEs (Consecration/Rain of Fire/etc., default OFF)
 };
 
 // Sun rays (rays.cpp): a radial blur of the bright sky toward the sun, drawn after the world and before
@@ -860,6 +880,7 @@ struct Settings
     ShadowSettings shadow;
     VolumeSettings volume;
     LampSettings lamps;
+    SpellSettings spells;
     SunShadowSettings sunShadows;
     FogSettings  fog;
     SunSettings  sun;
