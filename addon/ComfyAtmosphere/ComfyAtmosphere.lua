@@ -1333,13 +1333,13 @@ local ENTRIES = {
 	{
 		-- [spells] enabled: opt-in dynamic point lights for spells, casts, totems and auras.
 		name = "COMFYATMOSPHERE_SPELLS",
-		desc = "Spells, channeled casts, totems and auras cast dynamic coloured light into the air and onto nearby surfaces.",
+		desc = "Spells, channeled casts, totems and auras cast dynamic coloured light into the air and onto nearby surfaces. Default OFF. Active Auras is opt-in.",
 		type = "checkbutton",
 		cvar = "comfySpells",
 	},
 	{
 		name = "COMFYATMOSPHERE_SPELL_QUALITY",
-		desc = "Quality of magical spell lighting (1 Low: 4 lights/45 yd, 2 Medium: 6 lights/55 yd, 3 High: 8 lights/65 yd + subtle air glow).",
+		desc = "Quality of magical spell lighting; sets starting defaults for Max Active Lights and Air Glow (1 Low: 4 lights, 2 Medium: 6 lights, 3 High: 8 lights + Air Glow ON; distance cap 45/55/65 yd).",
 		type = "slider",
 		cvar = "comfySpellQuality",
 		dependency = { "comfySpells", "1" },
@@ -1415,18 +1415,18 @@ local ENTRIES = {
 		desc = "When Active Auras is ON, also light visible buffs without a continuous 3D aura effect (Frost Armor, Fortitude, Arcane Intellect). Hidden/stance/target-ring draws remain excluded.",
 		type = "checkbutton",
 		cvar = "comfySpellIncludeBuffs",
-		dependency = { "comfySpells", "1" },
+		dependency = { "comfySpells", "1", "comfySpellAuras", "1" },
 	},
 	{
 		name = "COMFYATMOSPHERE_SPELL_AIR_GLOW",
-		desc = "Show volumetric glow in the air around magical spell lights.",
+		desc = "Show volumetric glow in the air around magical spell lights. At least one of Air Glow or Surface Illumination must be ON.",
 		type = "checkbutton",
 		cvar = "comfySpellAirGlow",
 		dependency = { "comfySpells", "1" },
 	},
 	{
 		name = "COMFYATMOSPHERE_SPELL_SURFACE",
-		desc = "Illuminate nearby terrain, walls and characters with magical spell light.",
+		desc = "Illuminate nearby terrain, walls and characters with magical spell light. At least one of Air Glow or Surface Illumination must be ON.",
 		type = "checkbutton",
 		cvar = "comfySpellSurface",
 		dependency = { "comfySpells", "1" },
@@ -3299,6 +3299,21 @@ local function WindowSliderText(control)
 	getglobal(control.frame:GetName() .. "Text"):SetText(WindowLabel(o) .. ": " .. shown);
 end
 
+-- Changing Spell Light Quality resets the derived starting values for Max Active Lights and Air Glow.
+local function SyncSpellQualityDefaults()
+	local quality = GetCVar("comfySpellQuality");
+	if quality == "1" then
+		SetCVar("comfySpellMaxLights", "4");
+		SetCVar("comfySpellAirGlow", "0");
+	elseif quality == "2" then
+		SetCVar("comfySpellMaxLights", "6");
+		SetCVar("comfySpellAirGlow", "0");
+	elseif quality == "3" then
+		SetCVar("comfySpellMaxLights", "8");
+		SetCVar("comfySpellAirGlow", "1");
+	end
+end
+
 local function WindowRefresh()
 	if not window then
 		return;
@@ -3360,6 +3375,8 @@ local function WindowRefresh()
 						reason = "Disabled: only applies to the selected Cloud Style.";
 					elseif depKey == "comfySpells" then
 						reason = "Disabled: requires Spell Effects ON.";
+					elseif depKey == "comfySpellAuras" then
+						reason = "Disabled: requires Active Auras ON.";
 					else
 						reason = "Disabled: requires " .. depKey .. " = " .. depVal .. ".";
 					end
@@ -3841,6 +3858,9 @@ local function WindowBuild()
 					end
 				end
 				SetCVar(o.cvar, tostring(outVal));
+				if o.cvar == "comfySpellQuality" then
+					SyncSpellQualityDefaults();
+				end
 				WindowSliderText(this.comfyControl);
 				WindowRefresh();
 			end);
@@ -3854,6 +3874,9 @@ local function WindowBuild()
 							pendingMsaaFormatIndex = nil;
 						end
 						SetCVar(o.cvar, value);
+						if o.cvar == "comfySpellQuality" then
+							SyncSpellQualityDefaults();
+						end
 						WindowRefresh();
 					end
 				end

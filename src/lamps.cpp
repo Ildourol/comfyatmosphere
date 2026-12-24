@@ -1051,8 +1051,8 @@ namespace
     {
         if (!g_haveCam)
             return false;
-        const float maxZSpan = std::max(0.65f, size * 0.45f);
-        const float maxDz    = std::max(0.90f, size * 0.45f);
+        const float maxZSpan = std::max(0.45f, size * 0.25f);
+        const float maxDz    = std::max(0.70f, size * 0.25f);
         const bool  flatRing = zSpan <= maxZSpan;
         if (!flatRing && !fixedFunction)
             return false;
@@ -1068,7 +1068,7 @@ namespace
             const float dxy2 = dx * dx + dy * dy;
             if (flatRing && dxy2 <= r2 && fabsf(dz) <= maxDz)
                 return true;
-            if (fixedFunction && dxy2 <= 2.2f * 2.2f && dz >= -0.6f && dz <= 3.5f)
+            if (fixedFunction && dxy2 <= 2.0f * 2.0f && dz >= -0.6f && dz <= 3.0f)
                 return true;
         }
         return false;
@@ -1370,8 +1370,6 @@ void LampsProbe(IDirect3DDevice9* dev)
         "then summed up in one report", g_probeNumber, kWindow);
 }
 
-static void ClearHeldLights();
-
 bool LampsActive()
 {
     return g_active;
@@ -1388,7 +1386,6 @@ void LampsSetTracking(bool on)
         g_cValid = false;
         g_sightings.clear();
         g_tracked.clear();
-        ClearHeldLights();
     }
 }
 
@@ -1471,8 +1468,7 @@ void LampsWorldEnded()
     g_projReads = 0;
     if (g_tracking)
         Merge();
-    if (SpellsWantsDraws())
-        SpellsWorldEnded();
+    SpellsWorldEnded();
 }
 
 // A light is drawn when the sphere its light reaches can show on screen (2026-10-01): its centre within its reach
@@ -1710,16 +1706,21 @@ unsigned LampsTracked()
 void LampsFrameEnd()
 {
     g_frameReady = false;
-    if (g_tracking)
+    g_projReads = 0;
+    if (g_tracking || SpellsWantsDraws())
     {
-        Merge();              // a frame with no world end: its sightings still count
-        g_merged = false;
-        g_trackReads = 0;
+        if (g_tracking)
+        {
+            Merge();              // a frame with no world end: its sightings still count
+            g_merged = false;
+            g_trackReads = 0;
+        }
         if (++g_cacheAge >= kCacheFrames && !g_active)
         {
             g_cacheAge = 0;
             g_shaders.clear();
             g_decls.clear();
+            g_texs.clear();
         }
     }
     if (!g_active)
@@ -1741,6 +1742,6 @@ void LampsReset()
     g_merged = false;
     g_sightings.clear();
     g_tracked.clear();
-    g_held.clear();
-    g_heldTime = 0.0;
+    g_projReads = 0;
+    ClearHeldLights();
 }

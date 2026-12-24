@@ -322,8 +322,10 @@ int ClientSpellUnits(ClientSpellUnit* out, int max)
                         u.display        = tail[0];
                         u.bytes1         = tail[0x8A - 0x83];
                         u.stealthed      = ((u.bytes1 >> 24) & 0x02) != 0;
-                        u.channelSpell   = tail[0x90 - 0x83];
-                        u.createdBySpell = tail[0x92 - 0x83];
+                        const uint32_t channelId = tail[0x90 - 0x83];
+                        const uint32_t createdId = tail[0x92 - 0x83];
+                        u.channelSpell   = (channelId > 0 && channelId < 200000u) ? channelId : 0;
+                        u.createdBySpell = (createdId > 0 && createdId < 200000u) ? createdId : 0;
                     }
 
                     DWORD health = 1, playerFlags = 0;

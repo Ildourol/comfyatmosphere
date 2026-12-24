@@ -464,7 +464,7 @@ bool LampGlowActive()
 
 bool LampGlowWantsLights()
 {
-    return LampsOn() && LampGlowActive();
+    return !g_failed && LampsOn() && VolumeLightActive();
 }
 
 namespace
@@ -632,10 +632,8 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         float k = 0.0f, ks = 0.0f;
         if (L.spell)
         {
-            const float sInt = g_cfg.spells.intensity * 0.01f;
-            // Match street lamps' density-scaled air glow (~0.078) so High tier casts a soft halo instead of a bright ball.
-            k  = sInt * 0.045f * v;
-            ks = sInt * 1.15f * (v < 1.0f ? v : 1.0f);
+            k  = 0.045f * v;
+            ks = (v < 1.0f ? v : 1.0f);
             glows[i]  = g_cfg.spells.airGlow && k > 0.0f;
             shines[i] = g_cfg.spells.surface && ks > 0.0f;
         }
@@ -690,9 +688,6 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
             L->fine[t].count = 0;
     }
     int glowing = 0, shining = 0, overflow = 0;
-    // Cap per-tile spell contributions to [spells] maxLights so a burst of spell lights cannot force a 4-way split when capped.
-    int spellWantG[kTilesX * kTilesY] = {}, spellWantS[kTilesX * kTilesY] = {};
-    const int spellCap = (std::max)(0, g_cfg.spells.maxLights);
     for (int i = 0; i < found; ++i)
     {
         spanned[i] = (glows[i] || shines[i]) && TileSpan(camVP, lights[i].pos, lights[i].reach, spans[i]);
@@ -704,9 +699,9 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
             for (int tx = spans[i][0] / 2; tx <= spans[i][1] / 2; ++tx)
             {
                 const int t = ty * kTilesX + tx;
-                if (glows[i] && (!lights[i].spell || spellWantG[t]++ < spellCap))
+                if (glows[i])
                     ++glowL.want[t];
-                if (shines[i] && (!lights[i].spell || spellWantS[t]++ < spellCap))
+                if (shines[i])
                     ++surfL.want[t];
             }
     }
@@ -795,7 +790,9 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         const Faded& f = g_faded[fadeIdx[i]];
         return lights[i].dist * ((glows[i] && f.admG) || (shines[i] && f.admS) ? 0.67f : 1.0f);
     };
-    std::stable_sort(admitOrder, admitOrder + found, [&](int a, int b) { return admitKey(a) < admitKey(b); });
+    std::stable_sort(admitOrder, admitOrder + found, [&](int a, int b) {
+        return lights[a].spell != lights[b].spell ? !lights[a].spell : admitKey(a) < admitKey(b);
+    });
     for (int i = 0; i < found; ++i)
         placedG[i] = placedS[i] = false;
     for (int n = 0; n < found; ++n)

@@ -159,11 +159,13 @@ namespace
         uint8_t flags = 0;
         if (ContainsCI(path, "fire") || ContainsCI(path, "flame") || ContainsCI(path, "molten"))
             flags |= kFxFire;
-        if (ContainsCI(path, "frost") || ContainsCI(path, "ice") || ContainsCI(path, "blizz"))
+        if (ContainsCI(path, "frost") || ContainsCI(path, "_ice") || ContainsCI(path, "ice_") ||
+            ContainsCI(path, "icebarrier") || ContainsCI(path, "iceblock") || ContainsCI(path, "blizz"))
             flags |= kFxFrost;
         if (ContainsCI(path, "shadow") || ContainsCI(path, "curse") || ContainsCI(path, "void") || ContainsCI(path, "dark"))
             flags |= kFxShadow;
-        if (ContainsCI(path, "holy") || ContainsCI(path, "divine") || ContainsCI(path, "light") || ContainsCI(path, "heal"))
+        const bool holyLight = ContainsCI(path, "light") && !ContainsCI(path, "lightning");
+        if (ContainsCI(path, "holy") || ContainsCI(path, "divine") || holyLight || ContainsCI(path, "heal"))
             flags |= kFxHoly;
         if (ContainsCI(path, "heal"))
             flags |= kFxHeal;
@@ -305,11 +307,24 @@ namespace
                     const uint32_t eff = d.U(r, f);
                     if (eff >= 87 && eff <= 90)
                         isTotem = true;
-                    // Heal (10), Resurrect (18/113), Dispel/Cleanse (38), Lay on Hands / Heal Max Health (67),
-                    // Heal Pct (75), Tranquility (132), and Flash of Light (77, Holy).
-                    if (eff == 10 || eff == 18 || eff == 38 || eff == 67 || eff == 75 || eff == 113 ||
-                        eff == 132 || (eff == 77 && school == 1))
+                    // Heal (10), Resurrect (18/113), Lay on Hands / Heal Max Health (67), Heal Pct (75).
+                    if (eff == 10 || eff == 18 || eff == 67 || eff == 75 || eff == 113)
                         isHeal = true;
+                }
+                // Scripted heals that use non-heal effect types: Flash of Light, Holy Shock, Earth Shield.
+                if (!isHeal)
+                {
+                    switch (id)
+                    {
+                        case 19750: case 19939: case 19940: case 19941:
+                        case 19942: case 19943: case 51743:
+                        case 20473: case 20929: case 20930: case 51786:
+                        case 45525: case 51525: case 51526:
+                            isHeal = true;
+                            break;
+                        default:
+                            break;
+                    }
                 }
                 // EffectApplyAuraName[0..2] at f[91..93]: PERIODIC_HEAL (8: Renew/Rejuv/Mend Pet/Health Funnel/Healing Rain),
                 // SCHOOL_ABSORB (69: Power Word: Shield and custom shields).
@@ -347,7 +362,7 @@ namespace
 
                 SpellMeta m;
                 m.isTotem = isTotem;
-                m.isHeal  = isHeal || ((fl & kFxHeal) != 0);
+                m.isHeal  = isHeal;
                 SchoolColor(school, m.r, m.g, m.b, m.hasColor);
 
                 if (!m.hasColor && fl != 0)
@@ -385,7 +400,14 @@ namespace
                 if (m.hasAuraGlow)
                     ++auraCount;
 
-                if (m.hasColor || m.isTotem)
+                if (m.isHeal && !m.hasColor)
+                {
+                    m.r = 1.00f;
+                    m.g = 0.88f;
+                    m.b = 0.55f;
+                }
+
+                if (m.hasColor || m.isTotem || m.isHeal)
                     g_spells[id] = m;
             }
             Log("spells_light: cached %zu active spells (%zu with persistent aura StateKit)", g_spells.size(), auraCount);
@@ -400,7 +422,8 @@ namespace
         EnchantMeta em;
         if (!path || !*path)
             return em;
-        if (ContainsCI(path, "redflame") || ContainsCI(path, "fire") || ContainsCI(path, "molten"))
+        if (ContainsCI(path, "redflame") || ContainsCI(path, "redglow") ||
+            ContainsCI(path, "fire") || ContainsCI(path, "molten"))
         {
             em.r = 1.00f; em.g = 0.48f; em.b = 0.14f; em.hasColor = true;
         }
@@ -413,10 +436,19 @@ namespace
         {
             em.r = 0.35f; em.g = 0.92f; em.b = 0.35f; em.hasColor = true;
         }
-        else if (ContainsCI(path, "shadow") || ContainsCI(path, "skull") ||
+        else if (ContainsCI(path, "blackflame") || ContainsCI(path, "blackglow") ||
+                 ContainsCI(path, "black") || ContainsCI(path, "shadow") || ContainsCI(path, "skull") ||
                  ContainsCI(path, "purple") || ContainsCI(path, "unholy"))
         {
             em.r = 0.62f; em.g = 0.28f; em.b = 0.95f; em.hasColor = true;
+        }
+        else if (ContainsCI(path, "shaman_rock"))
+        {
+            em.r = 0.85f; em.g = 0.65f; em.b = 0.35f; em.hasColor = true;
+        }
+        else if (ContainsCI(path, "shaman_wind"))
+        {
+            em.r = 0.65f; em.g = 0.85f; em.b = 1.00f; em.hasColor = true;
         }
         else if (ContainsCI(path, "yellow") || ContainsCI(path, "holy") ||
                  ContainsCI(path, "crusader") || ContainsCI(path, "golden"))
@@ -595,6 +627,7 @@ namespace
     constexpr float  kClusterDist   = 2.5f;
     constexpr float  kProjCluster   = 3.0f;
     constexpr float  kFadeTau       = 0.18f;
+    constexpr float  kHealFadeTau   = 0.09f;
     constexpr float  kProjFadeTau   = 0.08f;
     constexpr size_t kMaxHeldLights = 128;
     constexpr size_t kMaxProjSight  = 96;
@@ -643,6 +676,21 @@ namespace
             cell[i] = static_cast<int>(floorf(p[i] / kClusterDist));
     }
 
+    void ResetLastStats()
+    {
+        g_lastProjSight = g_lastProjClust = g_lastProjEmit = g_lastProjSkipStatic = 0;
+        g_lastUnits = 0;
+        g_lastCastRaw = g_lastHealTgt = g_lastChanRaw = g_lastTotemRaw = g_lastAuraRaw = 0;
+        g_lastDynRaw = g_lastEnchCand = g_lastAoeCand = 0;
+        g_lastDropDist = g_lastDropView = 0;
+        g_lastCandidates = g_lastClustered = g_lastEmitted = 0;
+        g_lastSelfFound = g_lastSelfDead = g_lastSelfStealth = false;
+        g_lastSelfCast = g_lastSelfChan = g_lastSelfCreated = 0;
+        g_lastSelfAuraCount = 0;
+        memset(g_lastSelfAuras, 0, sizeof(g_lastSelfAuras));
+        g_lastLights.clear();
+    }
+
     void ClearFadeState()
     {
         g_held.clear();
@@ -650,18 +698,7 @@ namespace
         g_projHeld.clear();
         g_lastTime = 0.0;
         g_projLastTime = 0.0;
-        g_lastProjSight = g_lastProjClust = g_lastProjEmit = g_lastProjSkipStatic = 0;
-        g_lastUnits = g_lastCastRaw = g_lastChanRaw = g_lastTotemRaw = g_lastAuraRaw = 0;
-        g_lastDynRaw = g_lastEnchCand = g_lastAoeCand = 0;
-        g_lastDropDist = g_lastDropView = 0;
-        g_lastCandidates = 0;
-        g_lastClustered  = 0;
-        g_lastEmitted    = 0;
-        g_lastSelfFound = g_lastSelfDead = g_lastSelfStealth = false;
-        g_lastSelfCast = g_lastSelfChan = g_lastSelfCreated = 0;
-        g_lastSelfAuraCount = 0;
-        memset(g_lastSelfAuras, 0, sizeof(g_lastSelfAuras));
-        g_lastLights.clear();
+        ResetLastStats();
     }
 }
 
@@ -696,11 +733,15 @@ void SpellsWorldEnded()
         g_projSightings.clear();
         g_projHeld.clear();
         g_projLastTime = 0.0;
+        ResetLastStats();
         return;
     }
     g_lastProjSight = static_cast<int>(g_projSightings.size());
     struct PCluster { float abs[3], col[3], size, w; };
-    std::vector<PCluster> clusters;
+    static std::vector<PCluster> clusters;
+    clusters.clear();
+    if (clusters.capacity() < kMaxProjSight)
+        clusters.reserve(kMaxProjSight);
     const float c2 = kProjCluster * kProjCluster;
     for (const ProjSighting& s : g_projSightings)
     {
@@ -811,8 +852,29 @@ void SpellsFrame()
     {
         g_prevEnabled = false;
         g_prevAuras   = g_cfg.spells.auras;
-        if (!g_held.empty())
-            ClearFadeState();
+        ClearFadeState();
+        if (!g_ready)
+        {
+            for (int i = 0; i < kFiles; ++i)
+            {
+                if (g_state[i] != 0)
+                {
+                    g_dbc[i].Free();
+                    g_state[i] = 0;
+                }
+            }
+        }
+        if (!g_cfg.spells.weaponEnchants && !g_enchReady)
+        {
+            for (int i = 0; i < kEnchFiles; ++i)
+            {
+                if (g_enchState[i] != 0)
+                {
+                    g_enchDbc[i].Free();
+                    g_enchState[i] = 0;
+                }
+            }
+        }
         return;
     }
     if (!g_prevEnabled || g_prevAuras != g_cfg.spells.auras)
@@ -870,6 +932,17 @@ void SpellsFrame()
             g_enchReady = true;
         }
     }
+    else if (!g_cfg.spells.weaponEnchants && !g_enchReady)
+    {
+        for (int i = 0; i < kEnchFiles; ++i)
+        {
+            if (g_enchState[i] != 0)
+            {
+                g_enchDbc[i].Free();
+                g_enchState[i] = 0;
+            }
+        }
+    }
 }
 
 int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, int max,
@@ -877,17 +950,13 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
 {
     if (!g_cfg.spells.enabled)
     {
-        if (!g_held.empty())
-            ClearFadeState();
+        ClearFadeState();
         return 0;
     }
     if (!g_ready || !out || max <= 0 || g_cfg.spells.intensity <= 0.0f || g_cfg.spells.radiusScale <= 0.0f ||
         (!g_cfg.spells.airGlow && !g_cfg.spells.surface))
     {
-        g_lastCandidates = 0;
-        g_lastClustered  = 0;
-        g_lastEmitted    = 0;
-        g_lastLights.clear();
+        ClearFadeState();
         return 0;
     }
 
@@ -907,8 +976,10 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
     const float maxDist        = g_cfg.spells.quality <= 1 ? 45.0f : (g_cfg.spells.quality == 2 ? 55.0f : 65.0f);
     const Frustum frustum      = MakeFrustum(viewProj);
 
-    std::vector<Candidate> raw;
-    raw.reserve(64);
+    static std::vector<Candidate> raw;
+    raw.clear();
+    if (raw.capacity() < 64)
+        raw.reserve(64);
 
     auto pushCandidate = [&](uint32_t spellId, const float basePos[3], float zOff, float reach,
                              float strength, float r, float g, float b) {
@@ -942,6 +1013,13 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
     for (int i = 0; i < unitCount; ++i)
     {
         const ClientSpellUnit& u = units[i];
+        float uPos[3] = { u.pos[0], u.pos[1], u.pos[2] };
+        if (u.self && hypotf(u.pos[0] - cam[0], u.pos[1] - cam[1]) > 200.0f)
+        {
+            uPos[0] = cam[0];
+            uPos[1] = cam[1];
+            uPos[2] = cam[2];
+        }
         if (u.self)
         {
             g_lastSelfFound     = true;
@@ -966,11 +1044,11 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
         if (g_cfg.spells.casting && activeCast != 0)
         {
             auto it = g_spells.find(activeCast);
-            if (it != g_spells.end() && it->second.hasColor)
+            if (it != g_spells.end() && (it->second.hasColor || it->second.isHeal))
             {
-                pushCandidate(activeCast, u.pos, 1.3f, 9.0f * radiusScale, 0.85f * intensityScale,
+                pushCandidate(activeCast, uPos, 1.3f, 9.0f * radiusScale, 0.85f * intensityScale,
                               it->second.r, it->second.g, it->second.b);
-                // When casting a targeted heal/HoT/shield/dispel/resurrect on another unit, illuminate the target too.
+                // When casting a targeted heal/HoT/shield/resurrect on another unit, illuminate the target too.
                 if (it->second.isHeal && (u.targetLo != 0 || u.targetHi != 0) &&
                     (u.targetLo != u.guidLo || u.targetHi != u.guidHi))
                 {
@@ -989,7 +1067,7 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
             }
             else if (u.channelSpell != 0)
             {
-                pushCandidate(activeCast, u.pos, 1.3f, 9.0f * radiusScale, 0.85f * intensityScale,
+                pushCandidate(activeCast, uPos, 1.3f, 9.0f * radiusScale, 0.85f * intensityScale,
                               0.95f, 0.90f, 0.80f);
             }
         }
@@ -1002,7 +1080,7 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
                 const float r = it->second.hasColor ? it->second.r : 0.95f;
                 const float g = it->second.hasColor ? it->second.g : 0.90f;
                 const float b = it->second.hasColor ? it->second.b : 0.80f;
-                pushCandidate(u.createdBySpell, u.pos, 0.9f, 8.0f * radiusScale, 0.70f * intensityScale, r, g, b);
+                pushCandidate(u.createdBySpell, uPos, 0.9f, 8.0f * radiusScale, 0.70f * intensityScale, r, g, b);
             }
         }
 
@@ -1014,7 +1092,7 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
                 if (it != g_spells.end() &&
                     (g_cfg.spells.includeBuffs ? it->second.hasBuffGlow : it->second.hasAuraGlow))
                 {
-                    pushCandidate(u.auras[a], u.pos, 1.1f, 4.5f * radiusScale, 0.28f * intensityScale,
+                    pushCandidate(u.auras[a], uPos, 1.1f, 4.5f * radiusScale, 0.28f * intensityScale,
                                   it->second.r, it->second.g, it->second.b);
                 }
             }
@@ -1032,7 +1110,7 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
                     if (it != g_enchants.end() && it->second.hasColor)
                     {
                         ++g_lastEnchCand;
-                        pushCandidate(0xE0000000u | eid, u.pos, 1.0f, 4.0f * radiusScale,
+                        pushCandidate(0xE0000000u | eid, uPos, 1.0f, 4.0f * radiusScale,
                                       0.42f * intensityScale, it->second.r, it->second.g, it->second.b);
                         return;
                     }
@@ -1065,8 +1143,10 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
     g_lastCandidates = static_cast<int>(raw.size());
 
     // Spatial clustering within 2.5 yd (3D)
-    std::vector<Candidate> clustered;
-    clustered.reserve(raw.size());
+    static std::vector<Candidate> clustered;
+    clustered.clear();
+    if (clustered.capacity() < raw.size())
+        clustered.reserve(raw.size());
     const float clusterDistSq = kClusterDist * kClusterDist;
 
     for (const Candidate& c : raw)
@@ -1123,6 +1203,12 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
     for (HeldSpellLight& h : g_held)
         h.active = false;
 
+    static std::vector<const Candidate*> pending;
+    pending.clear();
+    if (pending.capacity() < clustered.size())
+        pending.reserve(clustered.size());
+
+    // First refresh existing lights, collecting unmatched candidates for admission after pruning.
     for (const Candidate& c : clustered)
     {
         int cell[3];
@@ -1140,17 +1226,6 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
             }
         }
 
-        if (!match && g_held.size() < kMaxHeldLights)
-        {
-            HeldSpellLight h;
-            h.spellId = c.spellId;
-            // Start heal targets bright immediately so fast 1.5s heals illuminate the target right away.
-            const bool isTargetHeal = (c.spellId & 0xF0000000u) == 0xC0000000u;
-            h.weight  = (fresh || isTargetHeal) ? 0.85f : 0.0f;
-            g_held.push_back(h);
-            match = &g_held.back();
-        }
-
         if (match)
         {
             match->cell[0] = cell[0];
@@ -1164,17 +1239,22 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
             match->reach  = c.reach;
             match->active = true;
         }
+        else
+        {
+            pending.push_back(&c);
+        }
     }
 
-    struct EmittedItem { LampLight light; int priority; };
-    std::vector<EmittedItem> emitted;
-    emitted.reserve(g_held.size());
-
+    // Fade existing lights and prune inactive entries before admitting new candidates so a full table
+    // never drops a priority-0 target heal while faded entries still occupy slots.
+    const float alphaHeal = fresh ? 1.0f : (1.0f - expf(-dt / kHealFadeTau));
     for (size_t i = 0; i < g_held.size();)
     {
         HeldSpellLight& h = g_held[i];
+        const bool isTargetHeal = (h.spellId & 0xF0000000u) == 0xC0000000u;
         const float target = h.active ? 1.0f : 0.0f;
-        h.weight += (target - h.weight) * alpha;
+        const float a = (!h.active && isTargetHeal) ? alphaHeal : alpha;
+        h.weight += (target - h.weight) * a;
 
         if (!h.active && h.weight < 0.01f)
         {
@@ -1182,7 +1262,41 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
             g_held.pop_back();
             continue;
         }
+        ++i;
+    }
 
+    for (const Candidate* cp : pending)
+    {
+        if (g_held.size() >= kMaxHeldLights)
+            break;
+        const Candidate& c = *cp;
+        int cell[3];
+        CellOf(c.abs, cell);
+        HeldSpellLight h;
+        h.spellId = c.spellId;
+        for (int k = 0; k < 3; ++k)
+        {
+            h.cell[k]   = cell[k];
+            h.abs[k]    = c.abs[k];
+            h.colour[k] = c.colour[k];
+        }
+        h.reach = c.reach;
+        // Start heal targets bright enough to read on fast 1.5s heals without a hard pop.
+        const bool isTargetHeal = (c.spellId & 0xF0000000u) == 0xC0000000u;
+        h.weight = fresh ? 1.0f : (isTargetHeal ? 0.35f : alpha);
+        h.active = true;
+        g_held.push_back(h);
+    }
+
+    struct EmittedItem { LampLight light; int priority; };
+    static std::vector<EmittedItem> emitted;
+    emitted.clear();
+    if (emitted.capacity() < g_held.size() + kMaxProjHeld)
+        emitted.reserve(g_held.size() + kMaxProjHeld);
+
+    for (size_t i = 0; i < g_held.size(); ++i)
+    {
+        const HeldSpellLight& h = g_held[i];
         if (h.weight >= 0.01f)
         {
             LampLight L = {};
@@ -1205,7 +1319,6 @@ int SpellsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, 
                 emitted.push_back({ L, prio });
             }
         }
-        ++i;
     }
 
     // Append transient projectile / cast-glow / impact lights (excluding positions near static lamps/torches).

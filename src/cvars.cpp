@@ -937,20 +937,23 @@ namespace
         if (c[kSpellQuality].seen)
         {
             s.spells.quality = static_cast<int>(Clamp(c[kSpellQuality].value, 1.0f, 3.0f) + 0.5f);
-            if (s.spells.quality <= 1)
+            if (c[kSpellQuality].changeSeq > 0)
             {
-                s.spells.maxLights = 4;
-                s.spells.airGlow   = false;
-            }
-            else if (s.spells.quality == 2)
-            {
-                s.spells.maxLights = 6;
-                s.spells.airGlow   = false;
-            }
-            else
-            {
-                s.spells.maxLights = 8;
-                s.spells.airGlow   = true;
+                if (s.spells.quality <= 1)
+                {
+                    s.spells.maxLights = 4;
+                    s.spells.airGlow   = false;
+                }
+                else if (s.spells.quality == 2)
+                {
+                    s.spells.maxLights = 6;
+                    s.spells.airGlow   = false;
+                }
+                else
+                {
+                    s.spells.maxLights = 8;
+                    s.spells.airGlow   = true;
+                }
             }
         }
         if (c[kSpellIntensity].seen) s.spells.intensity   = Clamp(c[kSpellIntensity].value, 0.0f, 200.0f);

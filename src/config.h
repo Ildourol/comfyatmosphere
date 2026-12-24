@@ -425,7 +425,7 @@ struct LampSettings
                                     // lights carry their own). 10 until 2026-09-28
     float spriteGain   = 1.5f;      // a lamppost's brightness: its sprite's colour (0.95 0.60 0.22) x this.
                                     // 1.5 is about a torch's (1.40 0.87 0.40)
-    float debug        = 0;         // 1 = the glow alone, over black; 2 = the distance it reads (white = 50 yd);
+    int   debug        = 0;         // 1 = the glow alone, over black; 2 = the distance it reads (white = 50 yd);
                                     // 3 = the light on surfaces alone
 };
 

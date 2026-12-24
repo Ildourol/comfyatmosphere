@@ -718,6 +718,12 @@ namespace
     }
     bool               g_volumePending = false; // the map is ready; the light waits for the first UI draw
 
+    static bool SpellsRenderable()
+    {
+        return SpellLightActive() && g_cfg.depth.enabled && g_cfg.spells.intensity > 0.0f &&
+               g_cfg.spells.radiusScale > 0.0f && (g_cfg.spells.airGlow || g_cfg.spells.surface);
+    }
+
     // The world has finished drawing: depth and the shadow map go in now, with the world's render target
     // and depth buffer still bound. The light itself waits for the rays' place before the UI (FireRays):
     // drawn here, it went through the client's Full Screen Glow, which blooms a small copy of the screen,
@@ -786,7 +792,7 @@ namespace
         }
         BenchSectionBegin(dev, kBenchMask);
         BodyMarkWorldEnded(dev);               // the body mask, from the stencil, before anything is rebound
-        DepthWorldEnded(dev, VolumeActive() || SpellLightActive());   // a multisampled depth buffer is resolved only for the pass
+        DepthWorldEnded(dev, VolumeActive() || SpellsRenderable());   // a multisampled depth buffer is resolved only for the pass
         BenchSectionEnd(dev, kBenchMask, true);
         if (VolumeLightActive())     // the map costs more than the light does; it is only for the light
         {
@@ -797,7 +803,7 @@ namespace
         }
         else
         {
-            if (VolumeActive() || SpellLightActive())      // the fog or spells alone: the world camera, and no map
+            if (VolumeActive() || SpellsRenderable())      // the fog or spells alone: the world camera, and no map
             {
                 ShadowVotesEnded();
                 g_volumePending = true;
@@ -1185,7 +1191,6 @@ namespace
             BenchReset();
             LampsReset();
             LampGlowReset();
-            SpellsReset();
             SunShadowsReset();
             BodyMaskReset();
             TerrainShadeReset();
@@ -1255,7 +1260,7 @@ namespace
             DepthBeginScene(dev);
             if (!g_worldEnded)
             {
-                ShadowSetPhase(g_inWorld && VolumeLightActive(), g_inWorld && (VolumeActive() || SpellLightActive()));
+                ShadowSetPhase(g_inWorld && VolumeLightActive(), g_inWorld && (VolumeActive() || SpellsRenderable()));
                 LampsSetTracking(g_inWorld && LampGlowWantsLights());
             }
         }
@@ -1347,7 +1352,6 @@ namespace
         BenchReset();
         LampsReset();
         LampGlowReset();
-        SpellsReset();
         SunShadowsReset();
         BodyMaskReset();
         TerrainShadeReset();
@@ -1617,7 +1621,6 @@ namespace
         BenchReset();
         LampsReset();
         LampGlowReset();
-        SpellsReset();
         SunShadowsReset();
         BodyMaskReset();
         TerrainShadeReset();
