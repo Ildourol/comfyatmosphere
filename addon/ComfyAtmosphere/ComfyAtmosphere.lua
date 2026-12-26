@@ -1949,7 +1949,7 @@ local ENTRIES = {
 		type = "slider",
 		cvar = "comfyShadowHorizonDepth",
 		dependency = { "comfyVolume", "1" },
-		minval = 500,
+		minval = 700,
 		maxval = 1500,
 		step = 100,
 		numberLabels = 1,
@@ -2920,7 +2920,7 @@ local function TimeSectionRefresh()
 end
 
 -- The section's controls in parent, from y down; returns the y under them.
-local function TimeSectionBuild(parent, y, width)
+local function TimeSectionBuild(parent, y, width, tab, controls)
 	local text = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
 	text:SetPoint("TOPLEFT", parent, "TOPLEFT", 4, y - 4);
 	text:SetWidth(width - 8);
@@ -2958,6 +2958,19 @@ local function TimeSectionBuild(parent, y, width)
 			GameTooltip:Show();
 		end);
 		box:SetScript("OnLeave", function() GameTooltip:Hide(); end);
+		if controls then
+			table.insert(controls, {
+				option = { name = mode[2], desc = mode[4], type = "checkbutton", isTimeControl = true },
+				frame = box,
+				home = parent,
+				homeX = 0,
+				homeY = y,
+				dx = 0,
+				dy = 0,
+				height = 30,
+				tab = tab,
+			});
+		end
 		y = y - 30;
 	end
 
@@ -2979,20 +2992,46 @@ local function TimeSectionBuild(parent, y, width)
 		end
 		TimeSend("set", string.format("%.4f", this:GetValue()));
 	end);
+	if controls then
+		table.insert(controls, {
+			option = { name = "Hour", desc = "Fixed hour of day (0 to 24).", type = "slider", isTimeControl = true },
+			frame = slider,
+			home = parent,
+			homeX = 0,
+			homeY = y,
+			dx = 8,
+			dy = -16,
+			height = 50,
+			tab = tab,
+		});
+	end
 	y = y - 50;
 
 	-- A step either way ([time] step), and Day/Night.
-	local function Button(name, label, w, x, onClick)
+	local function Button(name, label, w, x, onClick, desc)
 		local b = CreateFrame("Button", "ComfyAtmosphereTime" .. name, parent, "UIPanelButtonTemplate");
 		b:SetWidth(w);
 		b:SetHeight(22);
 		b:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y);
 		b:SetText(label);
 		b:SetScript("OnClick", onClick);
+		if controls then
+			table.insert(controls, {
+				option = { name = label, desc = desc, type = "button", isTimeControl = true },
+				frame = b,
+				home = parent,
+				homeX = x,
+				homeY = y,
+				dx = 0,
+				dy = 0,
+				height = 28,
+				tab = tab,
+			});
+		end
 	end
-	Button("Earlier", "<", 30, 4, function() TimeSend("step", -1); end);
-	Button("Later", ">", 30, 38, function() TimeSend("step", 1); end);
-	Button("DayNight", "Day/Night", 100, 72, function() TimeSend("daynight"); end);
+	Button("Earlier", "<", 30, 4, function() TimeSend("step", -1); end, "Step the fixed hour earlier.");
+	Button("Later", ">", 30, 38, function() TimeSend("step", 1); end, "Step the fixed hour later.");
+	Button("DayNight", "Day/Night", 100, 72, function() TimeSend("daynight"); end, "Toggle between day and night hours.");
 	y = y - 28;
 
 	timeSection = { text = text };
@@ -3091,8 +3130,10 @@ for _, setting in ipairs({
         table.insert(dependency, setting[7]);
         table.insert(dependency, setting[8]);
     end
+    local globalName = "COMFYATMOSPHERE_CLOUD_" .. string.upper(setting[1]);
+    setglobal(globalName, setting[2]);
     table.insert(ENTRIES, {
-        cvar = "comfyCloud" .. setting[1], name = setting[2], desc = setting[3],
+        cvar = "comfyCloud" .. setting[1], name = globalName, desc = setting[3],
         notDependency = setting[1] == "ColorGain" and {
             "comfyCloudColorSource", "0", "comfyCloudColorSource", "1",
             "comfyCloudColorSource", "5", "comfyCloudColorSource", "6",
@@ -3106,14 +3147,17 @@ for _, setting in ipairs({
     { "DynamicSun", "Follow Game Sun", "Use the game's sun direction for Stylized lighting." },
     { "DayEnabled", "Clear-Day Transparency", "Make Stylized clouds more transparent during clear days." },
 }) do
+    local globalName = "COMFYATMOSPHERE_CLOUD_" .. string.upper(setting[1]);
+    setglobal(globalName, setting[2]);
     table.insert(ENTRIES, {
-        cvar = "comfyCloud" .. setting[1], name = setting[2], desc = setting[3], type = "checkbutton",
+        cvar = "comfyCloud" .. setting[1], name = globalName, desc = setting[3], type = "checkbutton",
         dependency = setting[1] ~= "HideOriginal" and { "comfyClouds", "1", "comfyCloudStyle", "1" } or { "comfyClouds", "1" },
     });
 end
 
+COMFYATMOSPHERE_CLOUD_COLORSOURCE = "Color Source";
 table.insert(ENTRIES, {
-    cvar = "comfyCloudColorSource", name = "Color Source",
+    cvar = "comfyCloudColorSource", name = "COMFYATMOSPHERE_CLOUD_COLORSOURCE",
     desc = "Choose where Stylized mode gets its cloud colors.",
     type = "slider", minval = 0, maxval = 6, step = 1,
     dependency = { "comfyClouds", "1", "comfyCloudStyle", "1" },
@@ -3199,6 +3243,7 @@ local windowControls = {};
 local windowRefreshing = false;
 local refreshCloudLayout;
 local pendingMsaaFormatIndex = nil;
+local msaaFormatSeeded = false;
 
 local function GetSupportedMsaaList()
 	local list = {};
@@ -3322,7 +3367,13 @@ local function WindowRefresh()
 	-- Sync gxMultisample slider to hardware-supported formats on this adapter.
 	local msaaList = GetSupportedMsaaList();
 	if table.getn(msaaList) > 0 then
-		local curFmt = pendingMsaaFormatIndex or (GetCurrentMultisampleFormat and GetCurrentMultisampleFormat());
+		local curFmt = pendingMsaaFormatIndex;
+		if not msaaFormatSeeded then
+			msaaFormatSeeded = true;
+			if not curFmt and GetCurrentMultisampleFormat then
+				curFmt = GetCurrentMultisampleFormat();
+			end
+		end
 		for _, control in ipairs(windowControls) do
 			if control.option.cvar == "gxMultisample" then
 				local vals = {};
@@ -3402,8 +3453,8 @@ local function WindowRefresh()
 		if control.frame then
 			control.frame.comfyDisabledReason = reason;
 		end
-		if option.type == "button" then
-			-- Action button (e.g. Apply Video Changes): always clickable.
+		if option.type == "button" or option.isTimeControl then
+			-- Action button (e.g. Apply Video Changes) or Time control (refreshed by TimeSectionRefresh).
 		elseif option.type == "checkbutton" then
 			control.frame:SetChecked(GetCVar(option.cvar) == "1");
 			local text = getglobal(control.frame:GetName() .. "Text");
@@ -3504,8 +3555,10 @@ local function CloudZoneBuild(parent, y)
 		elapsed = elapsed + arg1;
 		if elapsed >= 0.5 then
 			elapsed = 0;
-			local text = GetCVar("comfyCloudStatus");
-			if string.find(text, "%S") then
+			local text = GetCVar("comfyCloudStatus") or "";
+			if string.len(text) ~= 160 then
+				SetCVar("comfyCloudStatus", string.rep(" ", 160));
+			elseif string.find(text, "%S") then
 				status:SetText((string.gsub(text, "%s+$", "")));
 			end
 		end
@@ -3845,12 +3898,17 @@ local function WindowBuild()
 				end
 				local o = this.comfyOption;
 				local value = o.minval + math.floor((this:GetValue() - o.minval) / o.step + 0.5) * o.step;
+				value = tonumber(string.format("%.6g", value)) or value;
+				if value == 0 then
+					value = 0;
+				end
 				local outVal = o.values and o.values[value] or value;
 				if o.cvar == "gxMultisample" then
 					local list = GetSupportedMsaaList();
 					local entry = list[value];
 					if entry then
 						pendingMsaaFormatIndex = entry.formatIndex;
+						msaaFormatSeeded = true;
 						outVal = entry.samples;
 						if SetMultisampleFormat and pendingMsaaFormatIndex then
 							SetMultisampleFormat(pendingMsaaFormatIndex);
@@ -4098,6 +4156,7 @@ local function WindowBuild()
 				local opt = entryByCvar[cvar];
 				if opt and HasCVar(cvar) then
 					py = Add(opt, parent, 0, py, CONTENT_WIDTH);
+					windowControls[table.getn(windowControls)].isPresetMirror = true;
 				end
 			end
 
@@ -4112,6 +4171,7 @@ local function WindowBuild()
 				local opt = entryByCvar[cvar];
 				if opt and HasCVar(cvar) then
 					py = Add(opt, parent, 0, py, CONTENT_WIDTH);
+					windowControls[table.getn(windowControls)].isPresetMirror = true;
 				end
 			end
 
@@ -4130,6 +4190,7 @@ local function WindowBuild()
 			NightHeader("Darker Nights");
 			if entryByCvar["comfyNightDarknessOn"] and HasCVar("comfyNightDarknessOn") then
 				py = Add(entryByCvar["comfyNightDarknessOn"], parent, 0, py, CONTENT_WIDTH);
+				windowControls[table.getn(windowControls)].tab = t;
 			end
 
 			local nightPresets = {
@@ -4232,7 +4293,7 @@ local function WindowBuild()
 
 			heights[t] = py;
 		elseif WINDOW_SECTIONS[t][1] == "Time" then
-			heights[t] = TimeSectionBuild(contents[t], heights[t], CONTENT_WIDTH);
+			heights[t] = TimeSectionBuild(contents[t], heights[t], CONTENT_WIDTH, t, windowControls);
 		end
 	end
 	-- A "Reset this page" button at the foot of each non-Clouds page (Clouds manages its own dynamic height).
@@ -4247,14 +4308,18 @@ local function WindowBuild()
 				GreyButton(reset);
 				reset.comfyTab = t;
 				reset:SetScript("OnClick", function()
-					for _, control in ipairs(windowControls) do
-						if control.tab == this.comfyTab and control.option.cvar then
-							local ok, value = pcall(GetCVarDefault, control.option.cvar);
-							if ok and value then
-								if control.option.cvar == "gxMultisample" then
-									pendingMsaaFormatIndex = nil;
+					if WINDOW_SECTIONS[this.comfyTab][1] == "Time" then
+						TimeSend("lock", TimeOff());
+					else
+						for _, control in ipairs(windowControls) do
+							if not control.isPresetMirror and control.tab == this.comfyTab and control.option.cvar then
+								local ok, value = pcall(GetCVarDefault, control.option.cvar);
+								if ok and value then
+									if control.option.cvar == "gxMultisample" then
+										pendingMsaaFormatIndex = nil;
+									end
+									SetCVar(control.option.cvar, value);
 								end
-								SetCVar(control.option.cvar, value);
 							end
 						end
 					end
@@ -4339,7 +4404,7 @@ local function WindowBuild()
 			if searching then
 				searching = false;
 				for _, control in ipairs(windowControls) do
-					if control.option.cvar and control.option.cvar ~= WINDOW_MASTER then
+					if not control.isPresetMirror and ((control.option.cvar and control.option.cvar ~= WINDOW_MASTER) or control.option.isTimeControl) then
 						Place(control, control.home, control.homeX, control.homeY);
 					end
 				end
@@ -4357,7 +4422,7 @@ local function WindowBuild()
 		local y = -4;
 		for _, control in ipairs(windowControls) do
 			local option = control.option;
-			if option.cvar and option.cvar ~= WINDOW_MASTER then
+			if not control.isPresetMirror and ((option.cvar and option.cvar ~= WINDOW_MASTER) or option.isTimeControl) then
 				local hay = string.lower(WindowLabel(option) .. " " .. (option.desc or ""));
 				if string.find(hay, text, 1, true) then
 					Place(control, results, 0, y);
@@ -4404,10 +4469,13 @@ local function WindowBuild()
 		defaults:SetText(DEFAULTS or "Defaults");
 		GreyButton(defaults);
 		defaults:SetScript("OnClick", function()
+			pendingMsaaFormatIndex = nil;
 			for _, control in ipairs(windowControls) do
-				local ok, value = pcall(GetCVarDefault, control.option.cvar);
-				if ok and value then
-					SetCVar(control.option.cvar, value);
+				if not control.isPresetMirror and control.option.cvar then
+					local ok, value = pcall(GetCVarDefault, control.option.cvar);
+					if ok and value then
+						SetCVar(control.option.cvar, value);
+					end
 				end
 			end
 			WindowRefresh();
