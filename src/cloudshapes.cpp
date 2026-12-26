@@ -23,6 +23,7 @@
 
 #include "cloudshapes.h"
 #include "common.h"
+#include "config.h"
 
 #include <algorithm>
 #include <atomic>
@@ -374,7 +375,7 @@ namespace
                 list += (list.empty() ? "" : ", ") + n;
             Log("clouds: %d shapes in %.0f ms (%s)", g_count, (Now() - t0) * 1000.0,
             g_count ? list.c_str() : "none");
-            if (g_count > 0)
+            if (g_count > 0 && (g_cfg.clouds.presetLog || g_cfg.clouds.areaLog))
                 WriteAtlasPicture(exe);
         }
         catch (...)

@@ -96,18 +96,18 @@ float4 Read(float2 p, float2 gx, float2 gy, float4 l)
 
 float4 main(I i) : COLOR
 {
+    if (gP.w > 1.5)
+        return float4(1.0, 1.0, 1.0, 1.0);
     float4 h = (i.uv.x * 2.0 - 1.0) * gInv0 + (1.0 - i.uv.y * 2.0) * gInv1 + 0.5 * gInv2 + gInv3;
-    float3 d = normalize(h.xyz / h.w);
+    float3 hp = h.xyz / (abs(h.w) > 1e-6 ? h.w : 1e-6);
+    float  hlen = length(hp);
+    float3 d = hlen > 1e-6 ? hp / hlen : float3(0.0, 0.0, 1.0);
     float  denom = gMisc.w > 0.0001 ? max(d.z + gMisc.w, 0.05) : max(d.z, 0.01);
     float  t = gP.x / denom;
     float2 p = d.xy * t;
     float2 gx = ddx(p) * gP.z, gy = ddy(p) * gP.z;
 
     float fade = smoothstep(0.0, gMisc.x, d.z);
-    [branch] if (fade <= 0.0)
-        return float4(0.0, 0.0, 0.0, 0.0);
-    if (gP.w > 1.5)
-        return float4(1.0, 1.0, 1.0, 1.0);
 
     float soft = gMisc.y;
     float4 t0 = Read(p, gx, gy, gL0);
@@ -153,6 +153,8 @@ float4 main(I i) : COLOR
     float L = (1.0 - lerp(0.35, 0.5, soft) * thick) * (1.0 - 0.40 * o);
 
     float bw = max(gCel.y, fwidth(L) * 1.25);
+    [branch] if (fade <= 0.0)
+        return float4(0.0, 0.0, 0.0, 0.0);
     float3 col;
     if (gCel.x > 0.5)
     {
@@ -165,7 +167,9 @@ float4 main(I i) : COLOR
         col = lerp(gShade.rgb, gLit.rgb, L);
     }
 
-    float fwd = pow(saturate(dot(d, gSun.xyz)), 8.0);
+    float fwdS = saturate(dot(d, gSun.xyz));
+    fwdS *= fwdS; fwdS *= fwdS; fwdS *= fwdS;
+    float fwd = fwdS;
     col += gLit.rgb * fwd * (1.0 - max(dens, shapeA)) * 0.8;
     float hz = saturate(t * gHaze.w);
     hz *= hz;
@@ -261,7 +265,9 @@ float4 main(I i) : COLOR
     if (P6.w > 1.5) return float4(1.0, 1.0, 1.0, 1.0);
 
     float4 hv = (i.uv.x * 2.0 - 1.0) * gInv0 + (1.0 - i.uv.y * 2.0) * gInv1 + 0.5 * gInv2 + gInv3;
-    float3 d = normalize(hv.xyz / hv.w);
+    float3 hvp = hv.xyz / (abs(hv.w) > 1e-6 ? hv.w : 1e-6);
+    float  hvlen = length(hvp);
+    float3 d = hvlen > 1e-6 ? hvp / hvlen : float3(0.0, 0.0, 1.0);
     float  h = dot(d, P3.xyz);
     float  horizon = smoothstep(0.02, 0.02 + max(P1.w, 0.01), h);
 
@@ -630,7 +636,24 @@ float4 main(I i) : COLOR
         if (!src)
             return false;
         const int levels = 5;
-        if (FAILED(dev->lpVtbl->CreateTexture(dev, kCloudAtlas, kCloudAtlas, levels, 0, D3DFMT_A8L8, D3DPOOL_MANAGED,
+        bool useA8L8 = false;
+        IDirect3D9* d3d = nullptr;
+        D3DDEVICE_CREATION_PARAMETERS cp = {};
+        D3DDISPLAYMODE mode = {};
+        if (SUCCEEDED(dev->lpVtbl->GetDirect3D(dev, &d3d)) && d3d)
+        {
+            if (SUCCEEDED(dev->lpVtbl->GetCreationParameters(dev, &cp)) &&
+                SUCCEEDED(dev->lpVtbl->GetDisplayMode(dev, 0, &mode)))
+            {
+                useA8L8 = SUCCEEDED(d3d->lpVtbl->CheckDeviceFormat(
+                    d3d, cp.AdapterOrdinal, cp.DeviceType, mode.Format, 0, D3DRTYPE_TEXTURE, D3DFMT_A8L8));
+            }
+            d3d->lpVtbl->Release(d3d);
+        }
+        const D3DFORMAT fmt = useA8L8 ? D3DFMT_A8L8 : D3DFMT_A8R8G8B8;
+        if (!useA8L8)
+            Log("clouds: D3DFMT_A8L8 not supported; falling back to D3DFMT_A8R8G8B8 for shape atlas");
+        if (FAILED(dev->lpVtbl->CreateTexture(dev, kCloudAtlas, kCloudAtlas, levels, 0, fmt, D3DPOOL_MANAGED,
                                               &g_atlas, nullptr)))
         {
             Log("clouds: the shapes' texture could not be made: no shaped clouds");
@@ -646,8 +669,24 @@ float4 main(I i) : COLOR
             for (int y = 0; y < size; ++y)
             {
                 unsigned char* row = static_cast<unsigned char*>(lr.pBits) + y * lr.Pitch;
-                for (int x = 0; x < size * 2; ++x)
-                    row[x] = static_cast<unsigned char>(cur[static_cast<size_t>(y) * size * 2 + x] + 0.5f);
+                if (useA8L8)
+                {
+                    for (int x = 0; x < size * 2; ++x)
+                        row[x] = static_cast<unsigned char>(cur[static_cast<size_t>(y) * size * 2 + x] + 0.5f);
+                }
+                else
+                {
+                    for (int x = 0; x < size; ++x)
+                    {
+                        const size_t idx = (static_cast<size_t>(y) * size + x) * 2;
+                        const unsigned char lum = static_cast<unsigned char>(cur[idx] + 0.5f);
+                        const unsigned char alp = static_cast<unsigned char>(cur[idx + 1] + 0.5f);
+                        row[x * 4 + 0] = lum;
+                        row[x * 4 + 1] = lum;
+                        row[x * 4 + 2] = lum;
+                        row[x * 4 + 3] = alp;
+                    }
+                }
             }
             g_atlas->lpVtbl->UnlockRect(g_atlas, l);
             const int half = size / 2;
@@ -1334,7 +1373,8 @@ bool CloudsDraw(IDirect3DDevice9* dev, bool atSky)
             Log("clouds: skipped: %s", g_failed ? "resources failed" : "no camera yet");
         return false;
     }
-    CloudShapesStart();
+    if (cl.shapesOn)
+        CloudShapesStart();
     auto* d = dev->lpVtbl;
     if (!g_sb && FAILED(d->CreateStateBlock(dev, D3DSBT_ALL, &g_sb)))
         g_sb = nullptr;
@@ -1350,7 +1390,7 @@ bool CloudsDraw(IDirect3DDevice9* dev, bool atSky)
             Log("clouds: skipped: the noise is still being made");
         return false;
     }
-    if (!g_atlas && CloudShapesAtlas() && !MakeAtlas(dev))
+    if (cl.shapesOn && !g_atlas && CloudShapesAtlas() && !MakeAtlas(dev))
         SafeRelease(g_atlas);
 
     IDirect3DSurface9* rt = nullptr;

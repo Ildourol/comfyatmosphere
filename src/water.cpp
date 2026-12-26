@@ -1539,13 +1539,15 @@ float4 main(float2 vpos : VPOS) : COLOR
     float2 uv  = (vpos + 0.5) * gScr.xy;
 #endif
     float  raw = tex2Dlod(sUnder, float4(uv, 0, 0)).r;
-#ifndef WET_PROBE
-    clip(gZ.x + 1.0 / gZ.y - 1e-5 - raw);                            // the sky, and far terrain in a slice of its own
-#endif
     float  d   = (raw - gZ.x) * gZ.y;
     float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     float4 wp  = ndc.x * gI0 + ndc.y * gI1 + d * gI2 + gI3;
-    float3 P   = wp.xyz / wp.w;
+    float3 P   = wp.xyz / (abs(wp.w) > 1e-6 ? wp.w : 1e-6);
+#ifndef WET_PROBE
+    float3 dPdx = ddx(P);
+    float3 dPdy = ddy(P);
+    clip(gZ.x + 1.0 / gZ.y - 1e-5 - raw);                            // the sky, and far terrain in a slice of its own
+#endif
     float3 A   = P + gCam.xyz;
     // The level here: the water's points round it, each by how near it is (2026-10-11). A point is a corner of the
     // map's cells, at the height the client draws the water at; the nine nearest are read. The cells round it, each
@@ -1572,7 +1574,7 @@ float4 main(float2 vpos : VPOS) : COLOR
     return float4(A, raw > gZ.x + 1.0 / gZ.y - 1e-5 ? -20000.0 : lv);
 #endif
     float  h    = A.z - lv;                                          // yards above the water
-    float3 n    = cross(ddx(P), ddy(P));
+    float3 n    = cross(dPdx, dPdy);
     // Not a body, a wall or a post: full up to a slope of 60 degrees, none past 72. Until 2026-10-07 none past 32
     // degrees: on a steep bank (Tel'Abim) the wet sand came and went with each of the ground's triangles, in
     // pieces with straight edges.
@@ -1587,7 +1589,7 @@ float4 main(float2 vpos : VPOS) : COLOR
     // 300 yards off): far off a pixel stands taller than the wet band, and took it whole from its middle. The band
     // darkens only its share of the pixel's height; on a pixel across an edge, the rock's and the water's, the
     // heights in it jump, and it fades too.
-    wet *= saturate(top * 0.75 / max(max(abs(ddx(P).z), abs(ddy(P).z)), 1e-4));
+    wet *= saturate(top * 0.75 / max(max(abs(dPdx.z), abs(dPdy.z)), 1e-4));
     // Less with the distance (2026-10-13, the owner: less noticeable far off): full to half of Wet Sand Distance,
     // none at it. Until then it ran to the edge of the level texture, some 266 yards out, and stopped there.
     wet *= 1.0 - smoothstep(0.5 * gSwashW.w, gSwashW.w, length(P));
@@ -1626,7 +1628,7 @@ float4 main(float2 vpos : VPOS) : COLOR
     film *= lv > -1000.0 ? 1.0 : 0.0;
     // The lip: the edge line, riding the film's edge. At rest it lies at the waterline, where the water pass's
     // own edge line used to be; that one is off while the swash is on, so there is one shoreline, not two.
-    float  ft    = gFilm2.y > 0.5 ? tex2D(sFoamW, A.xy * gFilm2.x + float2(gZ.w * 0.01, 0.0)).a : 0.6;
+    float  ft    = gFilm2.y > 0.5 ? tex2Dlod(sFoamW, float4(A.xy * gFilm2.x + float2(gZ.w * 0.01, 0.0), 0.0, 0.0)).a : 0.6;
     // A solid white line on the moving edge (2026-10-03: broken by the foam texture and at half the Edge Line
     // until then), about 0.12 yards wide along the ground whatever the slope.
     float  lipArg = (h - up) / (0.12 * slopeW + 0.003);
@@ -1643,8 +1645,8 @@ float4 main(float2 vpos : VPOS) : COLOR
     float  bandW = sin(reachW * 4.0 + tW * 1.6) * 0.5 + 0.5;
     float  fshW  = shoreW * (0.55 + 0.45 * bandW);
     float2 fpW   = A.xy * gFilm2.x;
-    float  ft2   = gFilm2.y > 0.5 ? 0.6 * tex2D(sFoamW, fpW + float2(tW * 0.010, tW * 0.006)).a +
-                                    0.4 * tex2D(sFoamW, fpW * 0.71 + float2(0.37 - tW * 0.007, 0.21 + tW * 0.011)).a
+    float  ft2   = gFilm2.y > 0.5 ? 0.6 * tex2Dlod(sFoamW, float4(fpW + float2(tW * 0.010, tW * 0.006), 0.0, 0.0)).a +
+                                    0.4 * tex2Dlod(sFoamW, float4(fpW * 0.71 + float2(0.37 - tW * 0.007, 0.21 + tW * 0.011), 0.0, 0.0)).a
                                   : 0.5;
     float  fcut  = 1.0 - 0.7 * fshW;
     float  sfoam = smoothstep(fcut, fcut + 0.3, ft2) * saturate(fshW * 2.0) * gFilm3.x * film;
@@ -2028,6 +2030,13 @@ float4 main(float2 vpos : VPOS) : COLOR
         }
         if (!CheckFormat(dev, D3DUSAGE_QUERY_VERTEXTEXTURE, D3DRTYPE_TEXTURE, D3DFMT_R32F))
             Log("water: D3DFMT_R32F vertex texture fetch not supported: river depths will fall back to vertices");
+        if (!CompilerProc("D3DCompile"))
+        {
+            g_tried = true;
+            g_failed = true;
+            Log("water: d3dcompiler_47.dll missing or D3DCompile unavailable: no water shaders");
+            return false;
+        }
         HRESULT hrVs = S_OK, hrPs = S_OK;
         if (OgBlob* code = Compile(kVsHlsl, "water_vs", "vs_3_0"))
         {
@@ -2199,7 +2208,17 @@ float4 main(float2 vpos : VPOS) : COLOR
         const bool inScene = SUCCEEDED(v->EndScene(dev));
         const HRESULT hr = v->StretchRect(dev, cur, nullptr, g_underSurf, nullptr, D3DTEXF_NONE);
         if (inScene)
-            v->BeginScene(dev);
+        {
+            const HRESULT hrBegin = v->BeginScene(dev);
+            if (FAILED(hrBegin))
+            {
+                if (!g_copyFailLogged)
+                    Log("water: BeginScene failed after depth resolve (hr=0x%08X)", hrBegin);
+                g_copyFailLogged = true;
+                cur->lpVtbl->Release(cur);
+                return false;
+            }
+        }
         cur->lpVtbl->Release(cur);
         if (FAILED(hr))
         {
@@ -3215,6 +3234,13 @@ namespace
             return false;
         if (!g_wetVs)
         {
+            // The level in r, and 1 in g where it is the sea (2026-10-05).
+            if (!CheckFormat(dev, 0, D3DRTYPE_TEXTURE, D3DFMT_G32R32F))
+            {
+                Log("water: D3DFMT_G32R32F texture format not supported: wet sand pass disabled");
+                g_wetFailed = true;
+                return false;
+            }
             if (OgBlob* code = Compile(kWetVsHlsl, "wet_vs", "vs_3_0"))
             {
                 dev->lpVtbl->CreateVertexShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_wetVs);
@@ -3224,13 +3250,6 @@ namespace
             {
                 dev->lpVtbl->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_wetPs);
                 code->lpVtbl->Release(code);
-            }
-            // The level in r, and 1 in g where it is the sea (2026-10-05).
-            if (!CheckFormat(dev, 0, D3DRTYPE_TEXTURE, D3DFMT_G32R32F))
-            {
-                Log("water: D3DFMT_G32R32F texture format not supported: wet sand pass disabled");
-                g_wetFailed = true;
-                return false;
             }
             if (FAILED(dev->lpVtbl->CreateTexture(dev, kLevelCells, kLevelCells, 1, 0, D3DFMT_G32R32F, D3DPOOL_MANAGED,
                                                   &g_level, nullptr)))
@@ -3414,6 +3433,7 @@ namespace
             d->SetSamplerState(dev, kFoamSampler, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
             d->SetSamplerState(dev, kFoamSampler, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
             d->SetSamplerState(dev, kFoamSampler, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
+            d->SetSamplerState(dev, kFoamSampler, D3DSAMP_SRGBTEXTURE, 0);
         }
         if (g_psc[190] > 0.5f)
         {
@@ -3423,6 +3443,7 @@ namespace
             d->SetSamplerState(dev, kSceneSampler, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
             d->SetSamplerState(dev, kSceneSampler, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
             d->SetSamplerState(dev, kSceneSampler, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+            d->SetSamplerState(dev, kSceneSampler, D3DSAMP_SRGBTEXTURE, 0);
         }
         d->SetFVF(dev, D3DFVF_XYZ);
         d->SetTexture(dev, kUnderSampler, reinterpret_cast<IDirect3DBaseTexture9*>(g_under));
@@ -3434,12 +3455,14 @@ namespace
             d->SetSamplerState(dev, sm, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
             d->SetSamplerState(dev, sm, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
             d->SetSamplerState(dev, sm, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+            d->SetSamplerState(dev, sm, D3DSAMP_SRGBTEXTURE, 0);
         }
         d->SetRenderState(dev, D3DRS_ZENABLE, FALSE);
         d->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
         d->SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
         d->SetRenderState(dev, D3DRS_FOGENABLE, FALSE);
         d->SetRenderState(dev, D3DRS_ALPHATESTENABLE, FALSE);
+        d->SetRenderState(dev, D3DRS_SRGBWRITEENABLE, FALSE);
         d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, TRUE);
         d->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
         d->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
@@ -5006,13 +5029,18 @@ bool WaterGameWake(IDirect3DDevice9* dev)
     d->GetTexture(dev, 0, &tex);
     if (!tex)
         return false;
-    tex->lpVtbl->Release(tex);
     if (tex->lpVtbl->GetType(tex) != D3DRTYPE_TEXTURE)
+    {
+        tex->lpVtbl->Release(tex);
         return false;
+    }
     auto* t = reinterpret_cast<IDirect3DTexture9*>(tex);
     D3DSURFACE_DESC td = {};
     if (FAILED(t->lpVtbl->GetLevelDesc(t, 0, &td)))
+    {
+        tex->lpVtbl->Release(tex);
         return false;
+    }
     // Each texture is looked at once. A texture freed and another made at its address is looked at again when
     // its size or format differ.
     auto it = g_wakeTex.find(tex);
@@ -5038,6 +5066,7 @@ bool WaterGameWake(IDirect3DDevice9* dev)
                 g_cfg.water.gameWake ? "drawn" : "hidden");
         }
     }
+    tex->lpVtbl->Release(tex);
     if (it->second.kind < 0)
         return false;
     ++g_wakeDraws;
