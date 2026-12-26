@@ -112,7 +112,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             float ang   = sqrt(max(2.0 * (1.0 - cosA), 0.0));
             float rad   = max(gB.x / max(dist, 1.0), 0.0035);
             float seen  = smoothstep(dist - 6.0, dist - 2.0, len);
-            float flare = max(pow(saturate(dot(b1, -toL)), 60.0), gD[i].w * pow(saturate(dot(b2, -toL)), 60.0));
+            float flare = max(pow(max(saturate(dot(b1, -toL)), 1e-6), 60.0), gD[i].w * pow(max(saturate(dot(b2, -toL)), 1e-6), 60.0));
             float glow  = exp(-(ang * ang) / (rad * rad)) + 0.3 * exp(-ang / (rad * 5.0));
             one += gCol.rgb * glow * seen * exp(-dist / gB.w) * (1.2 + 5.0 * flare);
             sum += one * L.w;

@@ -130,7 +130,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         float  w  = 1.0 - h2 * gPos[i].w;
         [branch] if (w > 0.0)
         {
-            float rh = rsqrt(h2);
+            float rh = rsqrt(max(h2, 1e-6));
             float g  = (atan((len - t0) * rh) + atan(t0 * rh)) * rh;
             sum += gCol[i].rgb * (g * w * w);
         }

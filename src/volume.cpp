@@ -294,7 +294,7 @@ float4 main(float2 uv : TEXCOORD0, float2 vpos : VPOS) : COLOR
     {
         // Taken as exponential between its two ends, which it is over flat ground.
         float fa  = FogAt(dir * len), fb = FogAt(dir * tEnd);
-        float r   = fa / max(fb, 1e-12);
+        float r   = clamp(fa / max(fb, 1e-6), 1e-6, 1e6);
         float tau = (abs(r - 1.0) < 1e-3 || fa <= 0.0) ? 0.5 * (fa + fb) * (tEnd - len)
                                                         : (fa - fb) * (tEnd - len) / log(r);
         tau *= saturate((reachEnd - 0.5 * (len + tEnd)) * fadeK);
@@ -345,7 +345,7 @@ float4 main(float2 uv : TEXCOORD0, float2 vpos : VPOS) : COLOR
             wet = saturate(1.0 - (P.z - gFg.w - 1.0) * 0.5);
         glowOn = wet;
     }
-    phaseF += 50.0 * gf * pow(saturate(c), 500.0) * glowOn;
+    phaseF += 50.0 * gf * pow(max(saturate(c), 1e-6), 500.0) * glowOn;
     // The glow along the water's horizon with the sun low (2026-10-08, the owner's reference of a sunset at sea): the
     // fog lights up along the top of the water across the whole horizon, brightest under the sun. Added for a view
     // near the water's horizon, by its bearing to the sun (full toward it, a little to the sides and behind),
@@ -367,7 +367,8 @@ float4 main(float2 uv : TEXCOORD0, float2 vpos : VPOS) : COLOR
         // the beach, the cliffs and the boats).
         hzv *= glowOn;
         // Three times its first strength (2026-10-08): at 200% it was a faint thin line.
-        phaseF += gFg.y * low * low * hzv * hzv * (1.0 + 6.0 * pow(az, 6.0));
+        float  az2 = az * az;
+        phaseF += gFg.y * low * low * hzv * hzv * (1.0 + 6.0 * az2 * az2 * az2);
     }
     // Whatever slipped through, nothing but a plain number in 0..16 leaves here: a NaN fails both tests.
     // The same for the distance, which is capped where 16-bit floats still hold it.

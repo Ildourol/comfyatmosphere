@@ -434,7 +434,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     // the edge of one (2026-10-01).
     // With no mask every pixel takes a body's slack (the safe side: no shade of a surface on itself) and
     // nothing is scaled.
-    float2 bodyM = gBody.y > 0.5 ? tex2Dlod(sBody, float4(uv, 0, 0)).rg : float2(0.0, 1.0);
+    float3 bodyAll = gBody.y > 0.5 ? tex2Dlod(sBody, float4(uv, 0, 0)).rgb : float3(0.0, 1.0, 0.0);
+    float2 bodyM = bodyAll.rg;
     float body  = bodyM.x;
     float bodyS = gBody.y > 0.5 ? body : 1.0;
     // Foliage, the ground's grass and ferns (blue in the mask, 2026-10-08, the owner: ferns in Redridge striped with their
@@ -442,7 +443,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     // at that resolution its blades shaded each other. Against the leaf maps it takes [sunshadows] foliageSlack
     // (gBody.w, map units): a leaf nearer the sun than that is its own or a neighbour's, and only a canopy higher up
     // shades it. So a fern under a tree goes dark with the ground round it, and one in the sun stays as drawn.
-    float fol = gBody.y > 0.5 ? tex2Dlod(sBody, float4(uv, 0, 0)).b : 0.0;
+    float fol = bodyAll.b;
     // The normal offset stays off the bodies (2026-10-02): a body's facing from the depth is per triangle,
     // and the offset put its triangles on the character. Walls and the ground take all of it. Off foliage too
     // (2026-10-08): a leaf card's facing from the depth is noise.
@@ -467,17 +468,18 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     // shade by its facing; the yards, the ropes and the other sails still shade it. Not on a body or the grass (offK).
     const float mg = gBody.y > 0.5 ? gT.w * bodyM.y * offK : 0.0;
 
+    // Foliage takes the 8-tap disc below instead of the per-pixel Lit/Lit5 taps (skipping 36-100 wasted reads).
+    const bool folDisc = fol > 0.5 && gFol.x > 0.0;
     // The near map where it reaches, blended into the far one over the band from 80% to 90% of its
     // half-width. The far map is read only where the near map does not cover all of the shade.
     float wn = 0.0, litN = 1.0, leafN = 1.0;
-    float4 sn = 0.0;
     [branch] if (gNB.w > 0.5)
     {
         float3 Qn = P + offDir * (gNB.y * graze * offK) + gSun.xyz * gT.y;
-        sn = Qn.x * gN0 + Qn.y * gN1 + Qn.z * gN2 + gN3;
+        float4 sn = Qn.x * gN0 + Qn.y * gN1 + Qn.z * gN2 + gN3;
         float2 en = abs(sn.xy);
         wn = saturate((0.9 - max(en.x, en.y)) * 10.0);
-        [branch] if (wn > 0.0)
+        [branch] if (wn > 0.0 && !folDisc)
         {
             float2 gs = Slope(N, gN0, gN1, gN2, gG.y);
             float2 g = gs * gT.x;
@@ -495,7 +497,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         float4 sm = Qm.x * gM0 + Qm.y * gM1 + Qm.z * gM2 + gM3;
         float2 em = abs(sm.xy);
         wm = saturate((0.9 - max(em.x, em.y)) * 10.0);
-        [branch] if (wm > 0.0)
+        [branch] if (wm > 0.0 && !folDisc)
         {
             float2 gs = Slope(N, gM0, gM1, gM2, gG.z);
             litM = Lit(sMid, sm + float4(0.0, 0.0, awayM * 2.0 * gMB.x, 0.0), gs * max(gT.x, awayM), gMB.x + mg, gMB.z);
@@ -511,7 +513,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     // from the depth is noise). A ray from such a face runs just under the surface and stays inside the
     // terrain's slack a long way, so the terrain's shade does not say the hill is in front of it.
     float away = saturate(-ndl * 5.0) * (1.0 - bodyM.y);
-    [branch] if (gCh.w > 0.5 && (wn < 1.0 || gTr.y > 0.5))
+    [branch] if (gCh.w > 0.5 && (!folDisc || gTr.y > 0.5) && (wn < 1.0 || gTr.y > 0.5))
     {
         float3 Qf = P + offDir * (gB.y * graze * offK) + gSun.xyz * gT.y;
         float4 sf = Qf.x * gSh0 + Qf.y * gSh1 + Qf.z * gSh2 + gSh3;
@@ -522,9 +524,9 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         // More slack with distance ([sunshadows] lodBias): the ground the client draws far off is coarser
         // than the terrain in the map.
         float  bF = gB.x + gLod.x * max(length(P) - gLod.y, 0.0);
-        [branch] if (wn < 1.0 && wm < 1.0)
+        [branch] if (!folDisc && wn < 1.0 && wm < 1.0)
             litF = lerp(1.0, Lit(sShadow, sf + float4(0.0, 0.0, awayM * 2.0 * bF, 0.0), gs * max(gT.x, awayM), bF + mg, gB.z), fade);
-        [branch] if (wn < 1.0 && gCh.z > 0.5)
+        [branch] if (!folDisc && wn < 1.0 && gCh.z > 0.5)
             leafF = lerp(1.0, Lit5(sFarL, sf, g, bF + mg + fol * gBody.w, gB.z), fade);
         [branch] if (gTr.y > 0.5)
             terr = 1.0 - lerp(1.0, Lit5(sTerr, sf, g, max(bF, gTr.z), gB.z), fade);
@@ -585,7 +587,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     // share of 8 points on a disc [sunshadows] foliageRadius yards round it (gFol.x) that see the sun, one read each,
     // pushed toward dark or lit (gFol.y each side of half). Every pixel of a plant reads near the same disc, so the
     // whole plant goes dark or stays lit together. Against the leaf maps the foliage slack holds (gBody.w).
-    [branch] if (fol > 0.5 && gFol.x > 0.0)
+    [branch] if (folDisc)
     {
         const float3 Qb = P + gSun.xyz * gT.y;
         float sN = 0.0, sNL = 0.0, sM = 0.0, sF = 0.0, sFL = 0.0;
@@ -667,7 +669,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         // itself, and this map holds no ground; on a body it was 0 already (offK). It moved the lookup by each
         // triangle's facing, so the player's shadow down a bank turned from the sun was choppy.
         float3 Qu = P + gSun.xyz * gT.y;
-        sn = Qu.x * gN0 + Qu.y * gN1 + Qu.z * gN2 + gN3;
+        float4 sn = Qu.x * gN0 + Qu.y * gN1 + Qu.z * gN2 + gN3;
         // The unit's depth from the four texels around the point, blended by where it falls between them,
         // leaving out texels with no unit (2026-10-01). One texel alone stepped away, below and along at
         // each texel of the half-size map: blocks on the character's shaded side.
@@ -861,7 +863,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
 
     IDirect3DVertexShader9* g_vs = nullptr;
     IDirect3DPixelShader9*  g_ps = nullptr;
-    bool                    g_shadersTried = false;
+    bool                    g_vsTried = false;
+    bool                    g_psTried = false;
     IDirect3DStateBlock9*   g_sb = nullptr;
     bool                    g_failed  = false;
     bool                    g_logNext = false;
@@ -911,17 +914,33 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         return g_aoPS != nullptr;
     }
 
-    bool EnsureResources(IDirect3DDevice9* dev)
+    bool EnsureBaseResources(IDirect3DDevice9* dev)
     {
-        if (!g_shadersTried)
+        if (!g_vsTried)
         {
-            g_shadersTried = true;
+            g_vsTried = true;
             if (OgBlob* code = Compile(kVsHlsl, "sunshadows_vs", "vs_3_0"))
             {
                 if (FAILED(dev->lpVtbl->CreateVertexShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_vs)))
                     g_vs = nullptr;
                 code->lpVtbl->Release(code);
             }
+        }
+        if (!g_vs)
+            return false;
+        if (!g_sb && (FAILED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &g_sb)) || !g_sb))
+        {
+            Log("sunshadows: could not create a state block");
+            return false;
+        }
+        return true;
+    }
+
+    bool EnsureSunShader(IDirect3DDevice9* dev)
+    {
+        if (!g_psTried)
+        {
+            g_psTried = true;
             if (OgBlob* code = Compile(kPsHlsl, "sunshadows_ps", "ps_3_0"))
             {
                 if (FAILED(dev->lpVtbl->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_ps)))
@@ -931,14 +950,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             if (g_vs && g_ps)
                 Log("sunshadows: shaders compiled");
         }
-        if (!g_vs || !g_ps)
-            return false;
-        if (!g_sb && (FAILED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &g_sb)) || !g_sb))
-        {
-            Log("sunshadows: could not create a state block");
-            return false;
-        }
-        return true;
+        return g_ps != nullptr;
     }
 
     void Mul(const D3DMATRIX& a, const D3DMATRIX& b, D3DMATRIX& out)
@@ -1016,6 +1028,31 @@ float4 main(float2 uv : TEXCOORD0) : COLOR { return tex2Dlod(s0, float4(gAt.xy, 
     {
         auto* d = dev->lpVtbl;
         const D3DFORMAT intz = static_cast<D3DFORMAT>(MAKEFOURCC('I', 'N', 'T', 'Z'));
+        IDirect3D9* d3d = nullptr;
+        D3DDISPLAYMODE mode = {};
+        D3DDEVICE_CREATION_PARAMETERS cp = {};
+        if (FAILED(d->GetDirect3D(dev, &d3d)) || !d3d)
+        {
+            Log("sunshadows: Fetch4 probe skipped: could not get Direct3D interface");
+            return false;
+        }
+        const bool canQuery = SUCCEEDED(d->GetCreationParameters(dev, &cp)) &&
+                              SUCCEEDED(d->GetDisplayMode(dev, 0, &mode));
+        const bool okRt = canQuery && SUCCEEDED(d3d->lpVtbl->CheckDeviceFormat(
+            d3d, cp.AdapterOrdinal, cp.DeviceType, mode.Format,
+            D3DUSAGE_RENDERTARGET, D3DRTYPE_TEXTURE, D3DFMT_A32B32G32R32F));
+        const bool okDs = canQuery && SUCCEEDED(d3d->lpVtbl->CheckDeviceFormat(
+            d3d, cp.AdapterOrdinal, cp.DeviceType, mode.Format,
+            D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_TEXTURE, intz));
+        d3d->lpVtbl->Release(d3d);
+        if (!okRt || !okDs)
+        {
+            Log("sunshadows: Fetch4 probe skipped: device lacks %s%s%s",
+                !okRt ? "A32B32G32R32F render target" : "",
+                (!okRt && !okDs) ? " and " : "",
+                !okDs ? "INTZ depthstencil" : "");
+            return false;
+        }
         IDirect3DTexture9* dt = nullptr;
         IDirect3DSurface9 *ds = nullptr, *rt4 = nullptr, *rt1 = nullptr, *sys = nullptr;
         IDirect3DPixelShader9* ps = nullptr;
@@ -1246,13 +1283,23 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
     if (!finite)
         return false;
 
-    if (!EnsureResources(dev))
+    if (!EnsureBaseResources(dev))
     {
         g_failed = true;
         return false;
     }
-    if (!doSun && !EnsureAO(dev))
-        return false;
+    if (!doSun && wantAO)
+    {
+        if (!EnsureAO(dev))
+            return false;
+    }
+    else if (!EnsureSunShader(dev))
+    {
+        doSun = false;
+        g_share = 0.0f;
+        if (!wantAO || !EnsureAO(dev))
+            return false;
+    }
     auto* d = dev->lpVtbl;
     IDirect3DSurface9* target = nullptr;
     d->GetRenderTarget(dev, 0, &target);
@@ -1567,7 +1614,8 @@ void SunShadowsReset()
     SafeRelease(g_psF4[1]);
     g_psF4Tried[0] = g_psF4Tried[1] = false;
     g_f4State = 0;   // probed again on the new device
-    g_shadersTried = false;
+    g_vsTried = false;
+    g_psTried = false;
     g_failed = false;
     g_share = 0.0f;
 }

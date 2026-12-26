@@ -93,7 +93,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     float  m    = saturate((l - thr) / max(peak - thr, 0.02));
     float2 d = uv - gSun.xy;
     d.x *= gP.y;
-    float  f = pow(saturate(1.0 - length(d) * gSun.z), gP.w);
+    float  f = pow(max(saturate(1.0 - length(d) * gSun.z), 1e-6), gP.w);
     return float4(c * (m * f * tex2D(s2, float2(0.5, 0.5)).r), 1.0);
 }
 )HLSL";
@@ -116,7 +116,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     float  m = sky * 0.25 * saturate((l - gSun.w) / max(1.0 - gSun.w, 0.02));
     float2 d = uv - gSun.xy;
     d.x *= gP.y;
-    float  f = pow(saturate(1.0 - length(d) * gSun.z), gP.w);
+    float  f = pow(max(saturate(1.0 - length(d) * gSun.z), 1e-6), gP.w);
     return float4(c * (m * f * tex2D(s2, float2(0.5, 0.5)).r), 1.0);
 }
 )HLSL";
@@ -390,37 +390,98 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         const UINT ds = static_cast<UINT>(g_cfg.rays.downscale);
         const UINT rw = bbW / ds > 0 ? bbW / ds : 1;
         const UINT rh = bbH / ds > 0 ? bbH / ds : 1;
-        if (rw == g_rw && rh == g_rh && g_scene.surf && g_ping.surf && g_pong.surf && g_sky.surf && g_sb)
-            return true;
+        const RaysSettings& r = g_cfg.rays;
+        const bool needSky        = r.skyOnly || r.debugView == 3;
+        const bool needKeep       = r.smooth > 0.0f;
+        const bool needPeakSmooth = !(r.mask == 1 && g_psMaskDepth && DepthWorldTexture());
+        const bool needPeak       = needPeakSmooth || g_logPeak;
 
-        ReleaseDefaultPool();
-        if (!MakeTarget(dev, rw, rh, g_scene) || !MakeTarget(dev, rw, rh, g_ping) || !MakeTarget(dev, rw, rh, g_pong) ||
-            !MakeTarget(dev, rw, rh, g_sky) || !MakeTarget(dev, rw, rh, g_keep[0][0]) ||
-            !MakeTarget(dev, rw, rh, g_keep[0][1]) || !MakeTarget(dev, rw, rh, g_keep[1][0]) ||
-            !MakeTarget(dev, rw, rh, g_keep[1][1]))
-            return false;
-
-        // Halve once (2x2 luminance), then quarter (4x4) down to a single texel.
-        UINT pw = (rw + 1) / 2, ph = (rh + 1) / 2;
-        for (g_peakLevels = 0; g_peakLevels < kMaxLevels; )
+        if (rw != g_rw || rh != g_rh || !g_scene.surf || !g_ping.surf || !g_pong.surf || !g_sb)
         {
-            if (!MakeTarget(dev, pw, ph, g_peak[g_peakLevels]))
+            ReleaseDefaultPool();
+            if (!MakeTarget(dev, rw, rh, g_scene) || !MakeTarget(dev, rw, rh, g_ping) ||
+                !MakeTarget(dev, rw, rh, g_pong))
                 return false;
-            g_peakW[g_peakLevels] = pw; g_peakH[g_peakLevels] = ph;
-            ++g_peakLevels;
-            if (pw == 1 && ph == 1)
-                break;
-            pw = (pw + 3) / 4; ph = (ph + 3) / 4;
+            if (FAILED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &g_sb)) || !g_sb)
+            {
+                Log("rays: CreateStateBlock failed");
+                return false;
+            }
+            g_rw = rw; g_rh = rh;
+            Log("rays: targets built at %ux%u for a %ux%u back buffer", rw, rh, bbW, bbH);
         }
-        if (!MakeTarget(dev, 1, 1, g_peakSmooth, D3DFMT_A16B16G16R16F) && !MakeTarget(dev, 1, 1, g_peakSmooth))
-            return false;
-        if (FAILED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &g_sb)) || !g_sb)
+
+        if (needSky)
         {
-            Log("rays: CreateStateBlock failed");
-            return false;
+            if (!g_sky.surf && !MakeTarget(dev, rw, rh, g_sky))
+                return false;
         }
-        g_rw = rw; g_rh = rh;
-        Log("rays: targets built at %ux%u for a %ux%u back buffer", rw, rh, bbW, bbH);
+        else if (g_sky.tex || g_sky.surf)
+        {
+            ReleaseTarget(g_sky);
+            g_skyCaptured = false;
+        }
+
+        if (needKeep)
+        {
+            if ((!g_keep[0][0].surf && !MakeTarget(dev, rw, rh, g_keep[0][0])) ||
+                (!g_keep[0][1].surf && !MakeTarget(dev, rw, rh, g_keep[0][1])) ||
+                (!g_keep[1][0].surf && !MakeTarget(dev, rw, rh, g_keep[1][0])) ||
+                (!g_keep[1][1].surf && !MakeTarget(dev, rw, rh, g_keep[1][1])))
+                return false;
+        }
+        else if (g_keep[0][0].tex || g_keep[0][1].tex || g_keep[1][0].tex || g_keep[1][1].tex)
+        {
+            for (int i = 0; i < 2; ++i)
+            {
+                ReleaseTarget(g_keep[i][0]);
+                ReleaseTarget(g_keep[i][1]);
+                g_keepValid[i] = false;
+            }
+        }
+
+        if (needPeak)
+        {
+            if (g_peakLevels == 0)
+            {
+                // Halve once (2x2 luminance), then quarter (4x4) down to a single texel.
+                UINT pw = (rw + 1) / 2, ph = (rh + 1) / 2;
+                for (g_peakLevels = 0; g_peakLevels < kMaxLevels; )
+                {
+                    if (!MakeTarget(dev, pw, ph, g_peak[g_peakLevels]))
+                    {
+                        for (int i = 0; i < kMaxLevels; ++i)
+                            ReleaseTarget(g_peak[i]);
+                        g_peakLevels = 0;
+                        return false;
+                    }
+                    g_peakW[g_peakLevels] = pw; g_peakH[g_peakLevels] = ph;
+                    ++g_peakLevels;
+                    if (pw == 1 && ph == 1)
+                        break;
+                    pw = (pw + 3) / 4; ph = (ph + 3) / 4;
+                }
+            }
+        }
+        else if (g_peakLevels > 0)
+        {
+            for (int i = 0; i < kMaxLevels; ++i)
+                ReleaseTarget(g_peak[i]);
+            g_peakLevels = 0;
+        }
+
+        if (needPeakSmooth)
+        {
+            if (!g_peakSmooth.surf &&
+                !MakeTarget(dev, 1, 1, g_peakSmooth, D3DFMT_A16B16G16R16F) &&
+                !MakeTarget(dev, 1, 1, g_peakSmooth))
+                return false;
+        }
+        else if (g_peakSmooth.tex || g_peakSmooth.surf)
+        {
+            ReleaseTarget(g_peakSmooth);
+            g_peakSmoothInit = false;
+        }
         return true;
     }
 
@@ -614,6 +675,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     void LogPeak(IDirect3DDevice9* dev)
     {
         g_logPeak = false;
+        if (g_peakLevels <= 0 || !g_peak[g_peakLevels - 1].surf)
+            return;
         IDirect3DSurface9* sys = nullptr;
         if (FAILED(dev->lpVtbl->CreateOffscreenPlainSurface(dev, 1, 1, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &sys, nullptr)))
             return;
@@ -644,7 +707,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         const Target* scene = &g_scene;
         const auto skyOnly = [&]()
         {
-            if (!(r.skyOnly && g_skyCaptured))
+            if (!(r.skyOnly && g_skyCaptured && g_sky.tex))
                 return true;
             d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(g_sky.tex));
             d->SetSamplerState(dev, 1, D3DSAMP_ADDRESSU,  D3DTADDRESS_CLAMP);
@@ -664,7 +727,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         // --- brightest pixel -----------------------------------------------------------------------
         // With mask = 1 (depth-based mask), the mask shader never samples g_peakSmooth.
         const bool useDepthMask = r.mask == 1 && g_psMaskDepth && DepthWorldTexture();
-        if (!useDepthMask || g_logPeak)
+        if ((!useDepthMask || g_logPeak) && g_peakLevels > 0)
         {
             d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
             d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
@@ -683,7 +746,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
                 LogPeak(dev);
 
             // Ease the reference: 1 - e^(-dt/adaptTime) of the way to this frame's peak, per frame.
-            if (!useDepthMask)
+            if (!useDepthMask && g_peakSmooth.surf)
             {
                 const double now = Now();
                 float rate = 1.0f;
@@ -748,6 +811,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         IDirect3DTexture9* depth = r.mask == 1 && g_psMaskDepth ? DepthWorldTexture() : nullptr;
         if (!depth)
         {
+            if (!g_peakSmooth.tex)
+                return false;
             IDirect3DTexture9* peak = g_peakSmooth.tex;
             d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(peak));
             d->SetSamplerState(dev, 1, D3DSAMP_ADDRESSU,  D3DTADDRESS_CLAMP);
@@ -798,6 +863,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         // untouched for the next frame.
         Target* src = &g_ping;
         Target* dst = &g_pong;
+        if (r.smooth > 0.0f && g_keep[sun.id][0].surf && g_keep[sun.id][1].surf)
         {
             const int id = sun.id;
             const double now = Now();
@@ -823,6 +889,10 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             g_keepRaw[id][1] = sun.rawY;
             g_keepTime[id]   = now;
             src = &next;
+        }
+        else
+        {
+            g_keepValid[sun.id] = false;
         }
 
         // --- radial blur --------------------------------------------------------------------------
@@ -882,7 +952,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->SetRenderState(dev, D3DRS_DESTBLEND,        D3DBLEND_ONE);
             d->SetRenderState(dev, D3DRS_BLENDOP,          D3DBLENDOP_ADD);
         }
-        const Target* shown = (r.debugView == 3 && g_skyCaptured) ? &g_sky : src;
+        const Target* shown = (r.debugView == 3 && g_skyCaptured && g_sky.tex) ? &g_sky : src;
         if (!Pass(dev, shown->tex, bb, bbW, bbH, g_psComp, gain, 1)) return false;
         if (r.debugView)
             break;                         // a debug view replaces the frame: one sun only
@@ -1063,7 +1133,7 @@ void RaysBeforeClouds(IDirect3DDevice9* dev)
     D3DSURFACE_DESC desc = {};
     bb->lpVtbl->GetDesc(bb, &desc);
     bb->lpVtbl->Release(bb);
-    if (!EnsureResources(dev, desc.Width, desc.Height))
+    if (!EnsureResources(dev, desc.Width, desc.Height) || !g_sky.surf)
         return;                           // the rays pass itself reports and gives up
     IDirect3DSurface9* rt = nullptr;
     if (SUCCEEDED(dev->lpVtbl->GetRenderTarget(dev, 0, &rt)) && rt)
