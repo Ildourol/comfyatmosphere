@@ -1025,9 +1025,8 @@ namespace
             return;
         if (!g_cValid)
         {
-            if (FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 0, g_c, 256)))
+            if (FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 28, &g_c[28 * 4], 2)))
                 return;
-            g_cValid = true;
         }
         // The colour an unlit M2 shader draws: (0.95 0.60 0.22) at a Darkshire lamppost. Warm only, which
         // leaves out most spell effects.
@@ -1037,6 +1036,15 @@ namespace
         const float top = std::max(tint[0], std::max(tint[1], tint[2]));
         if (top < 0.2f || tint[0] < tint[2] * 1.3f || tint[0] < tint[1])
             return;
+        if (!g_cValid)
+        {
+            // Complete the constant cache only after warmth passes so GlowCentre (c2..c5, c31..c255)
+            // and any future reader see a fully initialized g_c[0..255].
+            if (FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 0, g_c, 28)) ||
+                FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 30, &g_c[30 * 4], 226)))
+                return;
+            g_cValid = true;
+        }
         ++g_trackReads;
         EnsureFrame();
         const ShaderInfo& sh = Analyse(d.vs);
@@ -1097,16 +1105,20 @@ namespace
         dev->lpVtbl->GetRenderState(dev, D3DRS_DESTBLEND, &dst);
         if (dst != D3DBLEND_ONE)
             return;
+        EnsureFrame();
+        if (!g_haveCam)
+            return;
         if (d.vs && !g_cValid)
         {
-            if (FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 0, g_c, 256)))
+            // Read c28..c29 first, then complete c0..c27 and c30..c255 so GlowCentre (c2..c5, c31..c255)
+            // and tint lookup see a fully initialized g_c without dropping non-warm or texture-tinted spells.
+            if (FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 28, &g_c[28 * 4], 2)) ||
+                FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 0, g_c, 28)) ||
+                FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 30, &g_c[30 * 4], 226)))
                 return;
             g_cValid = true;
         }
         ++g_projReads;
-        EnsureFrame();
-        if (!g_haveCam)
-            return;
         const ShaderInfo* sh = d.vs ? &Analyse(d.vs) : nullptr;
         float centre[3], size = 0.0f, zSpan = 0.0f;
         if (!GlowCentre(dev, d, sh, centre, size, &zSpan))

@@ -3465,8 +3465,8 @@ local function WindowRefresh()
 		if control.frame then
 			control.frame.comfyDisabledReason = reason;
 		end
-		if option.type == "button" or option.isTimeControl then
-			-- Action button (e.g. Apply Video Changes) or Time control (refreshed by TimeSectionRefresh).
+		if option.type == "button" or option.isTimeControl or option.isOffToggle then
+			-- Action button, Time control (refreshed by TimeSectionRefresh), or Off-toggle (synced via OnShow/ComfyAtmosphereSyncDead).
 		elseif option.type == "checkbutton" then
 			control.frame:SetChecked(GetCVar(option.cvar) == "1");
 			local text = getglobal(control.frame:GetName() .. "Text");
@@ -3942,6 +3942,25 @@ local function WindowBuild()
 					if ok and value then
 						if o.cvar == "gxMultisample" then
 							pendingMsaaFormatIndex = nil;
+							local targetSamples = tonumber(value);
+							local matched = false;
+							if targetSamples then
+								local list = GetSupportedMsaaList();
+								for _, entry in ipairs(list) do
+									if entry.samples == targetSamples then
+										pendingMsaaFormatIndex = entry.formatIndex;
+										msaaFormatSeeded = true;
+										matched = true;
+										if SetMultisampleFormat then
+											SetMultisampleFormat(entry.formatIndex);
+										end
+										break;
+									end
+								end
+							end
+							if not matched then
+								msaaFormatSeeded = false;
+							end
 						end
 						SetCVar(o.cvar, value);
 						if o.cvar == "comfySpellQuality" then
@@ -4029,6 +4048,16 @@ local function WindowBuild()
 			end);
 			box:SetScript("OnLeave", WindowTooltipHide);
 			box:SetChecked(ComfyAtmosphereDB and ComfyAtmosphereDB[field]);
+			table.insert(windowControls, {
+				option = { name = label, desc = tip, type = "checkbutton", isOffToggle = true },
+				frame = box,
+				home = window,
+				homeX = x,
+				homeY = chipTop,
+				dx = 0,
+				dy = 0,
+				height = 26,
+			});
 		end
 		MakeOffBox("ComfyAtmosphereWindowOffWhenDead", 16, "Off as ghost", "offWhenDead",
 			"Turns every atmosphere effect off while you are a ghost, and back on when you are alive.");
@@ -4329,6 +4358,25 @@ local function WindowBuild()
 								if ok and value then
 									if control.option.cvar == "gxMultisample" then
 										pendingMsaaFormatIndex = nil;
+										local targetSamples = tonumber(value);
+										local matched = false;
+										if targetSamples then
+											local list = GetSupportedMsaaList();
+											for _, entry in ipairs(list) do
+												if entry.samples == targetSamples then
+													pendingMsaaFormatIndex = entry.formatIndex;
+													msaaFormatSeeded = true;
+													matched = true;
+													if SetMultisampleFormat then
+														SetMultisampleFormat(entry.formatIndex);
+													end
+													break;
+												end
+											end
+										end
+										if not matched then
+											msaaFormatSeeded = false;
+										end
 									end
 									SetCVar(control.option.cvar, value);
 								end
@@ -4416,7 +4464,7 @@ local function WindowBuild()
 			if searching then
 				searching = false;
 				for _, control in ipairs(windowControls) do
-					if not control.isPresetMirror and ((control.option.cvar and control.option.cvar ~= WINDOW_MASTER) or control.option.isTimeControl) then
+					if not control.isPresetMirror and ((control.option.cvar and control.option.cvar ~= WINDOW_MASTER) or control.option.isTimeControl or control.option.isOffToggle) then
 						Place(control, control.home, control.homeX, control.homeY);
 					end
 				end
@@ -4434,7 +4482,7 @@ local function WindowBuild()
 		local y = -4;
 		for _, control in ipairs(windowControls) do
 			local option = control.option;
-			if not control.isPresetMirror and ((option.cvar and option.cvar ~= WINDOW_MASTER) or option.isTimeControl) then
+			if not control.isPresetMirror and ((option.cvar and option.cvar ~= WINDOW_MASTER) or option.isTimeControl or option.isOffToggle) then
 				local hay = string.lower(WindowLabel(option) .. " " .. (option.desc or ""));
 				if string.find(hay, text, 1, true) then
 					Place(control, results, 0, y);
