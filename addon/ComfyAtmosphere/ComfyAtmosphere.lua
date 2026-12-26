@@ -4799,6 +4799,8 @@ end
 
 local STATS_ROWS = 40;
 local statsFrame = nil;
+local statsLastRealZone, statsLastZone, statsLastSubZone = nil, nil, nil;
+local statsMapDirty = true;
 
 local function StatsParse(raw)
 	local v = {};
@@ -4823,10 +4825,18 @@ local function StatsRows(v)
 
 	Head("Position");
 	local zone = GetRealZoneText() or "";
+	local rawZone = GetZoneText() or "";
 	local sub = GetSubZoneText() or "";
 	Row("Zone", (sub ~= "" and sub ~= zone) and (zone .. ", " .. sub) or zone);
-	if not (WorldMapFrame and WorldMapFrame:IsVisible()) then
+	if zone ~= statsLastRealZone or rawZone ~= statsLastZone or sub ~= statsLastSubZone then
+		statsLastRealZone = zone;
+		statsLastZone = rawZone;
+		statsLastSubZone = sub;
+		statsMapDirty = true;
+	end
+	if statsMapDirty and not (WorldMapFrame and WorldMapFrame:IsVisible()) then
 		SetMapToCurrentZone();
+		statsMapDirty = false;
 	end
 	local mx, my = GetPlayerMapPosition("player");
 	if mx and my and (mx > 0 or my > 0) then
@@ -4914,6 +4924,15 @@ local function StatsBuild()
 		f.labels[i], f.values[i] = label, value;
 	end
 	local wait = 0;
+	f:RegisterEvent("ZONE_CHANGED");
+	f:RegisterEvent("ZONE_CHANGED_INDOORS");
+	f:RegisterEvent("ZONE_CHANGED_NEW_AREA");
+	f:SetScript("OnEvent", function()
+		statsMapDirty = true;
+	end);
+	f:SetScript("OnShow", function()
+		statsMapDirty = true;
+	end);
 	f:SetScript("OnUpdate", function()
 		wait = wait - arg1;
 		if wait > 0 then
