@@ -1230,6 +1230,7 @@ namespace
     // The game objects' lights (RebuildObjectLights): each display id's, and those in the world.
     std::unordered_map<unsigned, ObjectLight> g_objectLights;   // by display id
     std::vector<MapLight>                  g_objLights;
+    uint32_t                               g_objLightsGen = 0; // bumped whenever g_objLights is rebuilt or cleared
     std::unordered_map<long long, std::vector<float>> g_doodadGrid;   // doodads drawn from the files, 4-yard cells
     unsigned                               g_dDrawnLast[2] = {};    // solid, leaf batches drawn into the last map
     unsigned                               g_dTrisLast[2] = {};     // ...and their triangles (2026-10-06)
@@ -1316,6 +1317,7 @@ namespace
         for (auto it = g_modelViews.begin(); it != g_modelViews.end();)
             it = it->second.done ? std::next(it) : g_modelViews.erase(it);
         g_objLights.clear();
+        ++g_objLightsGen;
         std::lock_guard<std::mutex> lock(g_mx);
         g_jobs.clear();
         ++g_gen;
@@ -1505,6 +1507,7 @@ namespace
         static ClientObject objs[2048];
         const int n = ClientGameObjects(objs, 2048);
         g_objLights.clear();
+        ++g_objLightsGen;
         g_objSeen = static_cast<unsigned>(n);
         g_objLit = 0;
         std::vector<int> ask;
@@ -1979,53 +1982,148 @@ void MapTerrainUpdate(IDirect3DDevice9* dev, const float player[3], float reach,
 // server spawns them, and the building's light over each one glowed in the air.
 int MapLightsNear(const float at[3], float radius, MapLight* out, int max)
 {
-    static std::vector<std::pair<float, MapLight>> inReach;
-    static std::vector<const MapLight*> flames;
-    inReach.clear();
-    flames.clear();
-    const float flameReach = radius + 20.0f;   // a flame just out of reach still replaces a light in it
-    for (const MapLight& L : g_objLights)
+    if (max <= 0 || !out)
+        return 0;
+
+    // Cache the most recent result; invalidate on map/file/object-light changes, radius/max changes, or >= 3 yd move.
+    struct NearLightsCache
     {
-        const float dx = L.pos[0] - at[0], dy = L.pos[1] - at[1], dz = L.pos[2] - at[2];
-        if (dx * dx + dy * dy + dz * dz <= flameReach * flameReach)
-            flames.push_back(&L);
+        bool                  valid = false;
+        unsigned              filesVersion = 0;
+        unsigned              gen = 0;
+        uint32_t              objLightsGen = 0;
+        size_t                objLightsCount = 0;
+        float                 radius = 0.0f;
+        int                   max = 0;
+        float                 at[3] = {};
+        int                   count = 0;
+        std::vector<MapLight> lights;
+    };
+    static NearLightsCache s_cache;
+    if (s_cache.valid && s_cache.filesVersion == g_filesVersion && s_cache.gen == g_gen &&
+        s_cache.objLightsGen == g_objLightsGen && s_cache.objLightsCount == g_objLights.size() &&
+        s_cache.radius == radius && s_cache.max == max)
+    {
+        const float dx = at[0] - s_cache.at[0], dy = at[1] - s_cache.at[1], dz = at[2] - s_cache.at[2];
+        if (dx * dx + dy * dy + dz * dz < 3.0f * 3.0f)
+        {
+            for (int i = 0; i < s_cache.count; ++i)
+                out[i] = s_cache.lights[i];
+            return s_cache.count;
+        }
     }
-    for (const FileLight& FL : g_fileLights)
+
+    // Encode (index, source, fill) into a single int so partial_sort swaps 8-byte pairs instead of MapLight structs.
+    constexpr unsigned kSrcObj   = 1u;
+    constexpr unsigned kFillFlag = 2u;
+    constexpr float    kCell     = 8.0f;   // BuildingLightBy matches only when XY distance < 2.5 yd (3x3 covers >= 8 yd)
+
+    static std::vector<std::pair<float, int>> inReach;
+    static std::vector<int>                   flameIdx;
+    static std::vector<int>                   flameNext;
+    static std::unordered_map<long long, int> flameHead;
+    inReach.clear();
+    flameIdx.clear();
+    flameNext.clear();
+    flameHead.clear();
+
+    const float flameReach = radius + 20.0f;   // a flame just out of reach still replaces a light in it
+    const float flameReach2 = flameReach * flameReach;
+    const float radius2 = radius * radius;
+    const int objCount = static_cast<int>(g_objLights.size());
+    for (int oi = 0; oi < objCount; ++oi)
     {
+        const MapLight& L = g_objLights[oi];
+        const float dx = L.pos[0] - at[0], dy = L.pos[1] - at[1], dz = L.pos[2] - at[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 <= flameReach2)
+        {
+            const long long cx = static_cast<long long>(floorf(L.pos[0] / kCell));
+            const long long cy = static_cast<long long>(floorf(L.pos[1] / kCell));
+            const long long ck = CellKey(cx, cy);
+            const int node = static_cast<int>(flameIdx.size());
+            flameIdx.push_back(oi);
+            auto it = flameHead.find(ck);
+            flameNext.push_back(it != flameHead.end() ? it->second : -1);
+            flameHead[ck] = node;
+        }
+        if (d2 <= radius2)
+            inReach.emplace_back(d2, static_cast<int>((static_cast<unsigned>(oi) << 2) | kSrcObj));
+    }
+
+    const int fileCount = static_cast<int>(g_fileLights.size());
+    for (int fi = 0; fi < fileCount; ++fi)
+    {
+        const FileLight& FL = g_fileLights[fi];
         const MapLight& L = FL.light;
         const float dx = L.pos[0] - at[0], dy = L.pos[1] - at[1], dz = L.pos[2] - at[2];
         const float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 > radius * radius)
+        if (d2 > radius2)
             continue;
-        MapLight kept = L;
-        if (FL.isBuilding)
+        bool fill = L.fill;
+        if (FL.isBuilding && !flameHead.empty())
         {
+            const long long cx = static_cast<long long>(floorf(L.pos[0] / kCell));
+            const long long cy = static_cast<long long>(floorf(L.pos[1] / kCell));
             bool same = false;
-            for (const MapLight* f : flames)
-            {
-                const BuildingLightIs is = BuildingLightBy(L.pos, f->pos);
-                same = same || is == BuildingLightIs::SameLamp;
-                kept.fill = kept.fill || is == BuildingLightIs::Floor;
-            }
+            for (long long oy = -1; oy <= 1 && !same; ++oy)
+                for (long long ox = -1; ox <= 1 && !same; ++ox)
+                {
+                    auto it = flameHead.find(CellKey(cx + ox, cy + oy));
+                    if (it == flameHead.end())
+                        continue;
+                    for (int node = it->second; node >= 0; node = flameNext[node])
+                    {
+                        const BuildingLightIs is = BuildingLightBy(L.pos, g_objLights[flameIdx[node]].pos);
+                        if (is == BuildingLightIs::SameLamp)
+                        {
+                            same = true;
+                            break;
+                        }
+                        if (is == BuildingLightIs::Floor)
+                            fill = true;
+                    }
+                }
             if (same)
                 continue;
         }
-        inReach.emplace_back(d2, kept);
+        inReach.emplace_back(d2, static_cast<int>((static_cast<unsigned>(fi) << 2) | (fill ? kFillFlag : 0u)));
     }
-    for (const MapLight& L : g_objLights)
-    {
-        const float dx = L.pos[0] - at[0], dy = L.pos[1] - at[1], dz = L.pos[2] - at[2];
-        const float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 > radius * radius)
-            continue;
-        inReach.emplace_back(d2, L);
-    }
+
     const int n = (std::min)(max, static_cast<int>(inReach.size()));
     std::partial_sort(inReach.begin(), inReach.begin() + n, inReach.end(),
-                      [](const std::pair<float, MapLight>& a, const std::pair<float, MapLight>& b)
+                      [](const std::pair<float, int>& a, const std::pair<float, int>& b)
                       { return a.first < b.first; });
+    s_cache.lights.resize(n);
     for (int i = 0; i < n; ++i)
-        out[i] = inReach[i].second;
+    {
+        const unsigned code = static_cast<unsigned>(inReach[i].second);
+        const int idx = static_cast<int>(code >> 2);
+        MapLight L;
+        if (code & kSrcObj)
+        {
+            L = g_objLights[idx];
+        }
+        else
+        {
+            L = g_fileLights[idx].light;
+            if (code & kFillFlag)
+                L.fill = true;
+        }
+        out[i] = L;
+        s_cache.lights[i] = L;
+    }
+    s_cache.valid = true;
+    s_cache.filesVersion = g_filesVersion;
+    s_cache.gen = g_gen;
+    s_cache.objLightsGen = g_objLightsGen;
+    s_cache.objLightsCount = g_objLights.size();
+    s_cache.radius = radius;
+    s_cache.max = max;
+    s_cache.at[0] = at[0];
+    s_cache.at[1] = at[1];
+    s_cache.at[2] = at[2];
+    s_cache.count = n;
     return n;
 }
 

@@ -965,29 +965,48 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
 
     // One tile: its lights' constants, the shader for that many, and its quad. A slot of the shader past the
     // tile's lights gets a reach too short to pass the shader's test.
+    IDirect3DPixelShader9* curPs = nullptr;
+    const float*           curColours = nullptr;
+    int                    curCount = -1;
+    int                    curIdx[kTileLights] = {};
     auto drawTile = [&](int tx, int ty, int nx, int ny, const TileList& list, IDirect3DPixelShader9* const* shaders,
                         const float* colours) {
         const int v = Variant(list.count), slots = kVariantLights[v];
-        float tp[kTileLights * 4], tc[kTileLights * 4];
-        for (int s = 0; s < slots; ++s)
+        IDirect3DPixelShader9* ps = shaders[v];
+        if (ps != curPs)
         {
-            if (s < list.count)
-            {
-                memcpy(&tp[s * 4], &pos[list.index[s] * 4], 16);
-                memcpy(&tc[s * 4], &colours[list.index[s] * 4], 16);
-            }
-            else
-            {
-                tp[s * 4] = tp[s * 4 + 1] = tp[s * 4 + 2] = 0.0f;
-                tp[s * 4 + 3] = 1e9f;
-                tc[s * 4] = tc[s * 4 + 1] = tc[s * 4 + 2] = tc[s * 4 + 3] = 0.0f;
-            }
+            d->SetPixelShader(dev, ps);
+            curPs = ps;
         }
-        d->SetPixelShader(dev, shaders[v]);
         if (slots)
         {
-            d->SetPixelShaderConstantF(dev, 8, tp, slots);
-            d->SetPixelShaderConstantF(dev, 40, tc, slots);
+            const bool sameLights = (colours == curColours && list.count == curCount &&
+                                     (list.count == 0 ||
+                                      memcmp(curIdx, list.index, list.count * sizeof(list.index[0])) == 0));
+            if (!sameLights)
+            {
+                float tp[kTileLights * 4], tc[kTileLights * 4];
+                for (int s = 0; s < slots; ++s)
+                {
+                    if (s < list.count)
+                    {
+                        memcpy(&tp[s * 4], &pos[list.index[s] * 4], 16);
+                        memcpy(&tc[s * 4], &colours[list.index[s] * 4], 16);
+                    }
+                    else
+                    {
+                        tp[s * 4] = tp[s * 4 + 1] = tp[s * 4 + 2] = 0.0f;
+                        tp[s * 4 + 3] = 1e9f;
+                        tc[s * 4] = tc[s * 4 + 1] = tc[s * 4 + 2] = tc[s * 4 + 3] = 0.0f;
+                    }
+                }
+                d->SetPixelShaderConstantF(dev, 8, tp, slots);
+                d->SetPixelShaderConstantF(dev, 40, tc, slots);
+                curColours = colours;
+                curCount = list.count;
+                if (list.count > 0)
+                    memcpy(curIdx, list.index, list.count * sizeof(list.index[0]));
+            }
         }
         const float u0 = static_cast<float>(tx) / nx, u1 = static_cast<float>(tx + 1) / nx;
         const float v0 = static_cast<float>(ty) / ny, v1 = static_cast<float>(ty + 1) / ny;
@@ -1042,7 +1061,11 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         if (dark && !shining)
         {
             // No active surface lights: draw 1 full-screen quad with the 0-light shader instead of 48-192 tiles.
-            d->SetPixelShader(dev, g_psSurf[0]);
+            if (curPs != g_psSurf[0])
+            {
+                d->SetPixelShader(dev, g_psSurf[0]);
+                curPs = g_psSurf[0];
+            }
             const ClipVertex q[4] = {
                 { -1.0f,  1.0f, 0.0f, 0.0f, 0.0f },
                 {  1.0f,  1.0f, 0.0f, 1.0f, 0.0f },

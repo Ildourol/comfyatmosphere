@@ -59,6 +59,7 @@
 #include "timeofday.h"
 #include "tune.h"
 
+#include <algorithm>
 #include <deque>
 #include <string>
 
@@ -1437,6 +1438,7 @@ bool CVarsPoll()
     }
 
     bool changed = false;
+    bool changedThisPoll[kKnobs] = {};
     for (int k = 0; k < kKnobs; ++k)
     {
         Slot& s = g_slots[k];
@@ -1467,13 +1469,32 @@ bool CVarsPoll()
         if (end == buf || !std::isfinite(parsed))
             continue;
         if (!firstRead)
+        {
             s.changeSeq = ++g_changeSeq;
+            changedThisPoll[k] = true;
+        }
         s.blocked = false;
         strcpy_s(s.last, buf);
         s.value = parsed;
         s.seen = true;
         changed = true;
         Log("--- control: %s = %s ---", kNames[k], buf);
+    }
+
+    // Quality knobs sit earlier in enum Knob than their child overrides. When a quality knob and a child
+    // change in the same poll batch (e.g. a preset or macro), bump the quality knob's changeSeq past the
+    // children so the preset wins; a child changed alone in a later poll still gets a higher changeSeq.
+    if (changedThisPoll[kVolumeQuality])
+    {
+        const unsigned long maxChild = (std::max)(g_slots[kVolumeSteps].changeSeq, g_slots[kVolumeDownscale].changeSeq);
+        if (g_slots[kVolumeQuality].changeSeq <= maxChild)
+            g_slots[kVolumeQuality].changeSeq = ++g_changeSeq;
+    }
+    if (changedThisPoll[kSpellQuality])
+    {
+        const unsigned long maxChild = (std::max)(g_slots[kSpellMaxLights].changeSeq, g_slots[kSpellAirGlow].changeSeq);
+        if (g_slots[kSpellQuality].changeSeq <= maxChild)
+            g_slots[kSpellQuality].changeSeq = ++g_changeSeq;
     }
 
     // Notices waiting for chat.
