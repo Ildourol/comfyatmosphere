@@ -146,8 +146,10 @@ namespace
     // A band's colour at a time in half-minutes, between the keys around it, round midnight too.
     bool BandAt(uint32_t params, int band, float halfMinutes, float rgb[3])
     {
+        if (params == 0)
+            return false;
         auto it = g_bands.find((params - 1) * kBands + static_cast<uint32_t>(band) + 1);
-        if (params == 0 || it == g_bands.end() || it->second.n == 0)
+        if (it == g_bands.end() || it->second.n == 0)
             return false;
         const Band& b = it->second;
         auto col = [](uint32_t v, float c[3]) {
@@ -159,18 +161,28 @@ namespace
             return true;
         }
         uint32_t i = 0;
-        while (i + 1 < b.n && b.t[i + 1] <= halfMinutes)
-            ++i;
-        const uint32_t j = (i + 1) % b.n;
+        uint32_t j = 0;
+        if (halfMinutes < static_cast<float>(b.t[0]))
+        {
+            i = b.n - 1;
+            j = 0;
+        }
+        else
+        {
+            while (i + 1 < b.n && b.t[i + 1] <= halfMinutes)
+                ++i;
+            j = (i + 1) % b.n;
+        }
         float t0 = static_cast<float>(b.t[i]), t1 = static_cast<float>(b.t[j]), t = halfMinutes;
         if (t < t0) t += 2880.0f;
         if (t1 <= t0) t1 += 2880.0f;
-        const float f = t1 > t0 ? (t - t0) / (t1 - t0) : 0.0f;
+        float f = t1 > t0 ? (t - t0) / (t1 - t0) : 0.0f;
+        f = (std::min)((std::max)(f, 0.0f), 1.0f);
         float a[3], c[3];
         col(b.v[i], a);
         col(b.v[j], c);
         for (int k = 0; k < 3; ++k)
-            rgb[k] = a[k] + (c[k] - a[k]) * f;
+            rgb[k] = (std::min)((std::max)(a[k] + (c[k] - a[k]) * f, 0.0f), 1.0f);
         return true;
     }
 

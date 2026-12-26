@@ -34,11 +34,12 @@ namespace
     uint8_t  g_ourBytes[6]  = {}; // bytes we wrote at kHandler
     bool     g_tried   = false;
     bool     g_patched = false;
-    bool     g_have    = false;   // a packet has come
-    int      g_type    = 0;
-    float    g_grade   = 0.0f;
-    unsigned g_count   = 0;
-    unsigned g_bad     = 0;
+    bool     g_have       = false;   // a packet has come
+    int      g_haveAreaId = -1;      // AreaId when the last packet arrived
+    int      g_type       = 0;
+    float    g_grade      = 0.0f;
+    unsigned g_count      = 0;
+    unsigned g_bad        = 0;
 
     // Unified weather state (CMapWeather slots, pulse fallback, sky-color rate-of-change fallback).
     int      g_pulseHeld     = 0;
@@ -109,9 +110,10 @@ namespace
         static const char* const kNames[] = { "fine", "rain", "snow", "a storm" };
         if (!g_have || static_cast<int>(type) != g_type || grade != g_grade)
             Log("weather: the server sends %s, grade %.2f", kNames[type], grade);
-        g_type  = static_cast<int>(type);
-        g_grade = grade;
-        g_have  = true;
+        g_type       = static_cast<int>(type);
+        g_grade      = grade;
+        g_haveAreaId = ClientAreaId();
+        g_have       = true;
         ++g_count;
     }
 
@@ -291,9 +293,20 @@ void WeatherUpdate(double now, bool haveSkyLum, float skyLum)
         UpdateFromSky(now, skyLum);
 
     const CloudSettings& cl = g_cfg.clouds;
+    const int curAreaId = ClientAreaId();
+    if (g_have && curAreaId > 0 && g_haveAreaId > 0 && curAreaId != g_haveAreaId)
+    {
+        if (cl.wxLog)
+            Log("weather: area changed (%d -> %d): clearing stale weather packet", g_haveAreaId, curAreaId);
+        g_have       = false;
+        g_haveAreaId = -1;
+        g_type       = 0;
+        g_grade      = 0.0f;
+    }
     int type = 0;
     const char* src = "sky";
     bool haveClientState = false;
+    bool haveSlots = false;
 
     if (cl.wxUseSlots)
     {
@@ -303,6 +316,7 @@ void WeatherUpdate(double now, bool haveSkyLum, float skyLum)
             type = slots;
             src = "slots";
             haveClientState = true;
+            haveSlots = true;
         }
     }
     if (!haveClientState && cl.wxUsePulse)
@@ -334,9 +348,13 @@ void WeatherUpdate(double now, bool haveSkyLum, float skyLum)
         }
         else if (g_type == 0)
         {
-            type  = 0;
-            grade = 0.0f;
-            src   = "packet";
+            // Do not let a stale fine packet override live non-zero CMapWeather slots.
+            if (!haveSlots || type == 0)
+            {
+                type  = 0;
+                grade = 0.0f;
+                src   = "packet";
+            }
         }
         else if (g_grade < cl.wxIntensityMin)
         {

@@ -49,8 +49,10 @@ namespace
     bool       g_otherDll = false;   // comfygrass.dll is loaded too: its grass, not ours
 
     // The client's values in the constants the wind shader writes, from its SetVertexShaderConstantF.
-    float g_vsConst[kWindConsts][4] = {};
-    bool  g_vsConstSeeded = false;   // read from the device once, before the first grass draw writes them
+    float    g_vsConst[kWindConsts][4] = {};
+    bool     g_vsConstSeeded = false;   // read from the device attempted once, before the first grass draw writes them
+    bool     g_vsConstValid  = false;   // true once all kWindConsts are seeded or captured from the client
+    uint32_t g_vsConstWritten = 0;      // bitmask of registers written by GrassConstants
 
     IDirect3DVertexShader9* g_windVS = nullptr;
     bool                    g_windVSTried = false;
@@ -82,22 +84,37 @@ namespace
     };
     WindFrame g_wf;
     bool      g_frameReady = false;
+    double    g_windTime = 0.0;
+    double    g_lastWindAt = 0.0;
+    bool      g_windTimeInit = false;
 
     void BuildWindFrame()
     {
         const GrassSettings& w = g_cfg.grass;
-        const float t  = (GetTickCount() % 1000000u) * 0.001f;
-        const float a1 = w.directionDeg * (kTwoPi / 360.0f);
-        const float a2 = (w.directionDeg + w.crossAngleDeg) * (kTwoPi / 360.0f);
-        g_wf.d1[0] = cosf(a1); g_wf.d1[1] = sinf(a1);
-        g_wf.d2[0] = cosf(a2); g_wf.d2[1] = sinf(a2);
+        const double now = Now();
+        if (!g_windTimeInit)
+        {
+            g_windTimeInit = true;
+            g_lastWindAt   = now;
+        }
+        else
+        {
+            const double dt = now - g_lastWindAt;
+            g_lastWindAt = now;
+            if (dt > 0.0)
+                g_windTime += dt;
+        }
+        const double a1 = w.directionDeg * (kTwoPi / 360.0);
+        const double a2 = (w.directionDeg + w.crossAngleDeg) * (kTwoPi / 360.0);
+        g_wf.d1[0] = static_cast<float>(cos(a1)); g_wf.d1[1] = static_cast<float>(sin(a1));
+        g_wf.d2[0] = static_cast<float>(cos(a2)); g_wf.d2[1] = static_cast<float>(sin(a2));
         g_wf.k1     = kTwoPi / (w.wavelength      > 0.1f ? w.wavelength      : 0.1f);
         g_wf.k2     = kTwoPi / (w.crossWavelength > 0.1f ? w.crossWavelength : 0.1f);
         g_wf.amp1   = w.amplitude;
         g_wf.amp2   = w.crossAmplitude;
         g_wf.lean   = w.lean;
-        g_wf.phase1 = -fmodf(g_wf.k1 * w.speed * t, kTwoPi);
-        g_wf.phase2 = -fmodf(g_wf.k2 * w.speed * 1.37f * t, kTwoPi);
+        g_wf.phase1 = -static_cast<float>(fmod(static_cast<double>(g_wf.k1) * w.speed * g_windTime, static_cast<double>(kTwoPi)));
+        g_wf.phase2 = -static_cast<float>(fmod(static_cast<double>(g_wf.k2) * w.speed * 1.37 * g_windTime, static_cast<double>(kTwoPi)));
         g_wf.variance = w.variance;
         g_wf.anchor   = w.anchor;
         g_wf.scale    = w.scale;
@@ -849,8 +866,23 @@ bool GrassDraw(IDirect3DDevice9* dev, const GrassDrawArgs& d, HRESULT& hr)
     if (!g_vsConstSeeded)
     {
         g_vsConstSeeded = true;
-        if (FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 0, &g_vsConst[0][0], kWindConsts)))
-            Log("grass: the vertex shader constants could not be read; the client's later writes restore them");
+        float seeded[kWindConsts][4] = {};
+        if (SUCCEEDED(dev->lpVtbl->GetVertexShaderConstantF(dev, 0, &seeded[0][0], kWindConsts)))
+        {
+            for (UINT r = 0; r < kWindConsts; ++r)
+                if (!(g_vsConstWritten & (1u << r)))
+                    memcpy(g_vsConst[r], seeded[r], sizeof(g_vsConst[r]));
+            g_vsConstValid = true;
+        }
+        else
+            Log("grass: the vertex shader constants could not be read; skipping wind until constants are known");
+    }
+    if (!g_vsConstValid)
+    {
+        if ((g_vsConstWritten & ((1u << kWindConsts) - 1u)) == ((1u << kWindConsts) - 1u))
+            g_vsConstValid = true;
+        else
+            return false;
     }
     if (FAILED(g_calls.setVSConstF(dev, 0, &c[0][0], kWindConsts)) || FAILED(g_calls.setVS(dev, g_windVS)))
     {
@@ -873,7 +905,10 @@ void GrassConstants(UINT reg, const float* data, UINT count)
     if (!data)
         return;
     for (UINT r = reg; r < reg + count && r < kWindConsts; ++r)
+    {
         memcpy(g_vsConst[r], data + (r - reg) * 4, sizeof(g_vsConst[r]));
+        g_vsConstWritten |= (1u << r);
+    }
 }
 
 void GrassFrameEnd()
@@ -910,6 +945,8 @@ void GrassReset()
     g_layouts.clear();
     g_vspan.clear();
     g_vsConstSeeded = false;   // a Reset puts the constants back to their defaults
+    g_vsConstValid = false;
+    g_vsConstWritten = 0;
 }
 
 // The hot reload (2026-10-09): the client's own bytes back, from the block checked before the patch. At Present, as
