@@ -21,6 +21,7 @@
 #include "client.h"
 #include "common.h"
 #include "config.h"
+#include "grade.h"
 #include "shadercache.h"
 
 #include <algorithm>
@@ -37,6 +38,7 @@ sampler2D sScene : register(s0);
 float4 gTexel  : register(c0);   // xy: 1/width, 1/height
 float4 gParams : register(c1);   // x: subpix (0..1), y: edgeThreshold, z: edgeThresholdMin, w: steps (4/8/12)
 float4 gSharp  : register(c2);   // x: rcas strength (0..1)
+float4 gGrade  : register(c3);   // x: saturation (1 = identity, Rec.709 luminance)
 
 float Luma(float3 rgb)
 {
@@ -164,7 +166,14 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     [branch] if (gSharp.x > 0.001)
         outCol = ApplyRcas(uv, outCol, gSharp.x);
 
-    return float4(saturate(outCol), 1.0);
+    outCol = saturate(outCol);
+    [branch] if (abs(gGrade.x - 1.0) > 0.001)
+    {
+        float l = dot(outCol, float3(0.2126, 0.7152, 0.0722));
+        outCol = saturate(l + (outCol - l) * gGrade.x);
+    }
+
+    return float4(outCol, 1.0);
 }
 )HLSL";
 
@@ -313,6 +322,7 @@ sampler2D sScene   : register(s0);
 sampler2D sWeights : register(s1);
 float4 gTexel  : register(c0);   // xy: 1/width, 1/height
 float4 gSharp  : register(c1);   // x: rcas strength (0..1)
+float4 gGrade  : register(c2);   // x: saturation (1 = identity, Rec.709 luminance)
 
 float3 ApplyRcas(float2 uv, float3 e, float strength)
 {
@@ -365,7 +375,14 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     [branch] if (gSharp.x > 0.001)
         outCol = ApplyRcas(uv, outCol, gSharp.x);
 
-    return float4(saturate(outCol), 1.0);
+    outCol = saturate(outCol);
+    [branch] if (abs(gGrade.x - 1.0) > 0.001)
+    {
+        float l = dot(outCol, float3(0.2126, 0.7152, 0.0722));
+        outCol = saturate(l + (outCol - l) * gGrade.x);
+    }
+
+    return float4(outCol, 1.0);
 }
 )HLSL";
 
@@ -376,6 +393,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
 sampler2D sScene : register(s0);
 float4 gTexel : register(c0);   // xy: 1/width, 1/height
 float4 gSharp : register(c1);   // x: rcas strength (0..1)
+float4 gGrade : register(c2);   // x: saturation (1 = identity, Rec.709 luminance)
 
 float4 main(float2 uv : TEXCOORD0) : COLOR
 {
@@ -390,7 +408,13 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     float3 hitMax = (1.0 - max(mx4, e)) / min(4.0 * mn4 - 4.0, -1e-5);
     float3 lobeRGB = max(-hitMin, hitMax);
     float  lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * gSharp.x;
-    return float4(saturate((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0)), 1.0);
+    float3 outCol = saturate((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0));
+    [branch] if (abs(gGrade.x - 1.0) > 0.001)
+    {
+        float l = dot(outCol, float3(0.2126, 0.7152, 0.0722));
+        outCol = saturate(l + (outCol - l) * gGrade.x);
+    }
+    return float4(outCol, 1.0);
 }
 )HLSL";
 
@@ -412,6 +436,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     IDirect3DPixelShader9* g_psSharpen    = nullptr;
     IDirect3DStateBlock9*  g_sb           = nullptr;
     bool                   g_failedMode[3] = {};   // per-mode failure latch: 0 = RCAS, 1 = FXAA, 2 = SMAA
+    bool                   g_resolveFailed = false;
     bool                   g_loggedResolveFail = false;
     int                    g_loggedMode   = -1;
     int                    g_loggedQual   = -1;
@@ -541,7 +566,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     };
     constexpr int kTouchedCount = sizeof(kTouched) / sizeof(kTouched[0]);
 
-    bool Run(IDirect3DDevice9* dev, IDirect3DSurface9* bb, UINT w, UINT h, int mode)
+    bool Run(IDirect3DDevice9* dev, IDirect3DSurface9* bb, UINT w, UINT h, int mode, float saturation)
     {
         auto* d = dev->lpVtbl;
 
@@ -550,6 +575,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         const HRESULT hrResolve = d->StretchRect(dev, bb, nullptr, g_scene.surf, nullptr, D3DTEXF_NONE);
         if (FAILED(hrResolve))
         {
+            g_resolveFailed = true;
             if (!g_loggedResolveFail)
             {
                 g_loggedResolveFail = true;
@@ -557,6 +583,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             }
             return false;
         }
+        g_resolveFailed = false;
 
         // --- save ---
         IDirect3DSurface9* oldRT = nullptr;
@@ -607,6 +634,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
 
         const float texel[4] = { 1.0f / static_cast<float>(w), 1.0f / static_cast<float>(h), 0.0f, 0.0f };
         const float sharp[4] = { g_cfg.aa.sharpen, 0.0f, 0.0f, 0.0f };
+        const float grade[4] = { saturation, 0.0f, 0.0f, 0.0f };
         const int   q = g_cfg.aa.quality;   // 1 = Low, 2 = Medium, 3 = High
 
         if (mode == 1)
@@ -626,6 +654,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->SetPixelShaderConstantF(dev, 0, texel,    1);
             d->SetPixelShaderConstantF(dev, 1, fxParams, 1);
             d->SetPixelShaderConstantF(dev, 2, sharp,    1);
+            d->SetPixelShaderConstantF(dev, 3, grade,    1);
             DrawQuad(dev, w, h);
         }
         else if (mode == 2)
@@ -650,7 +679,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->SetPixelShaderConstantF(dev, 1, weightParams, 1);
             DrawQuad(dev, w, h);
 
-            // SMAA Pass 3: Neighborhood Blend (+ optional RCAS) -> bb
+            // SMAA Pass 3: Neighborhood Blend (+ optional RCAS + fused grade saturation) -> bb
             d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
             d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
             d->SetSamplerState(dev, 1, D3DSAMP_MINFILTER, D3DTEXF_POINT);
@@ -663,11 +692,12 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->SetPixelShader(dev, g_psSmaaBlend);
             d->SetPixelShaderConstantF(dev, 0, texel, 1);
             d->SetPixelShaderConstantF(dev, 1, sharp, 1);
+            d->SetPixelShaderConstantF(dev, 2, grade, 1);
             DrawQuad(dev, w, h);
         }
         else
         {
-            // Standalone RCAS Sharpening
+            // Standalone RCAS Sharpening (+ fused grade saturation)
             d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
             d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
             d->SetRenderTarget(dev, 0, bb);
@@ -677,6 +707,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->SetPixelShader(dev, g_psSharpen);
             d->SetPixelShaderConstantF(dev, 0, texel, 1);
             d->SetPixelShaderConstantF(dev, 1, sharp, 1);
+            d->SetPixelShaderConstantF(dev, 2, grade, 1);
             DrawQuad(dev, w, h);
         }
 
@@ -707,6 +738,16 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     }
 }
 
+bool AaWillFuseGrade()
+{
+    const int mode = std::clamp(g_cfg.aa.mode, 0, 2);
+    const bool wantSharp = g_cfg.aa.sharpen > 0.001f;
+    if (!g_cfg.master || (mode == 0 && !wantSharp) || g_failedMode[mode] || g_resolveFailed || DebugViewOn())
+        return false;
+    float pl[3];
+    return ClientPlayer(pl);
+}
+
 bool AaBeforeUI(IDirect3DDevice9* dev)
 {
     const int mode = std::clamp(g_cfg.aa.mode, 0, 2);
@@ -723,6 +764,9 @@ bool AaBeforeUI(IDirect3DDevice9* dev)
     if (!ClientPlayer(pl))
         return false;
 
+    float saturation = 1.0f;
+    GradeWantsDraw(saturation);
+
     IDirect3DSurface9* bb = nullptr;
     if (FAILED(dev->lpVtbl->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb)
         return false;
@@ -738,7 +782,7 @@ bool AaBeforeUI(IDirect3DDevice9* dev)
     }
     else
     {
-        drawn = Run(dev, bb, desc.Width, desc.Height, mode);
+        drawn = Run(dev, bb, desc.Width, desc.Height, mode, saturation);
         if (drawn && (g_loggedMode != mode || g_loggedQual != g_cfg.aa.quality ||
                       fabsf(g_loggedSharp - g_cfg.aa.sharpen) > 0.001f))
         {
@@ -770,6 +814,7 @@ void AaReset()
     g_fmt = D3DFMT_UNKNOWN;
     g_haveSmaaTargets = false;
     g_failedMode[0] = g_failedMode[1] = g_failedMode[2] = false;
+    g_resolveFailed = false;
     g_loggedResolveFail = false;
     g_loggedMode = -1;
     g_loggedQual = -1;

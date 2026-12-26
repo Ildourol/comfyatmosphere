@@ -23,6 +23,7 @@
 #include <windows.h>
 #include <d3d9.h>
 
+#include "aa.h"
 #include "client.h"
 #include "common.h"
 #include "config.h"
@@ -259,6 +260,18 @@ float GradeSaturationNow()
     return g_now;
 }
 
+bool GradeWantsDraw(float& saturationOut)
+{
+    saturationOut = 1.0f;
+    if (!g_cfg.colour.enabled || !g_cfg.master || g_failed || fabsf(g_now - 1.0f) < 0.002f || DebugViewOn())
+        return false;
+    float pl[3];
+    if (!ClientPlayer(pl))
+        return false;
+    saturationOut = g_now;
+    return true;
+}
+
 bool GradeBeforeUI(IDirect3DDevice9* dev)
 {
     // The Color Effects box off: nothing at all, not even the clock read.
@@ -268,6 +281,10 @@ bool GradeBeforeUI(IDirect3DDevice9* dev)
     float pl[3];
     if (!g_cfg.master || g_failed || fabsf(g_now - 1.0f) < 0.002f || DebugViewOn() || !ClientPlayer(pl))
         return false;
+    // When AA/RCAS is active and healthy, fuse saturation directly into its final output pass
+    // to skip the extra full-res StretchRect, RT copy, pass, and D3DSBT_ALL state block.
+    if (AaWillFuseGrade())
+        return true;
     IDirect3DSurface9* bb = nullptr;
     if (FAILED(dev->lpVtbl->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb)
         return false;

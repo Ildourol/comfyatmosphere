@@ -325,6 +325,15 @@ float4 main(I i) : COLOR
 }
 )HLSL";
 
+    // Premultiplied alpha composite shader for renderScale < 1 offscreen cloud target.
+    const char* kCompPsHlsl = R"HLSL(
+sampler2D sClouds : register(s0);
+float4 main(float2 uv : TEXCOORD0) : COLOR
+{
+    return tex2D(sClouds, uv);
+}
+)HLSL";
+
     constexpr int   kNoise         = 256;
     constexpr float kShapeRange    = 15000.0f;
     constexpr int   kShapesInLayer = 8;
@@ -334,15 +343,18 @@ float4 main(I i) : COLOR
     IDirect3DPixelShader9*  g_psShaped    = nullptr;
     IDirect3DPixelShader9*  g_psWow       = nullptr;
     IDirect3DPixelShader9*  g_psWowShaped = nullptr;
+    IDirect3DPixelShader9*  g_psComp      = nullptr;
     bool                    g_psShapedTried    = false;
     bool                    g_psWowShapedTried = false;
+    bool                    g_psCompTried      = false;
     IDirect3DTexture9*      g_noise       = nullptr;
     IDirect3DTexture9*      g_atlas       = nullptr;
     IDirect3DStateBlock9*   g_sb          = nullptr;
     bool                    g_failed      = false;
     bool                    g_probe       = false;
 
-    // RenderScale offscreen buffer
+    // RenderScale offscreen alpha-composited buffer (A8R8G8B8, premultiplied RGBA)
+    IDirect3DTexture9*      g_cloudTex    = nullptr;
     IDirect3DSurface9*      g_cloudRT     = nullptr;
     UINT                    g_cloudRTW    = 0, g_cloudRTH = 0;
     D3DFORMAT               g_cloudRTFmt  = D3DFMT_UNKNOWN;
@@ -400,18 +412,26 @@ float4 main(I i) : COLOR
     void ReleaseCloudRT()
     {
         SafeRelease(g_cloudRT);
+        SafeRelease(g_cloudTex);
         g_cloudRTW = g_cloudRTH = 0;
         g_cloudRTFmt = D3DFMT_UNKNOWN;
     }
 
-    bool EnsureCloudRT(IDirect3DDevice9* dev, UINT w, UINT h, D3DFORMAT fmt)
+    bool EnsureCloudRT(IDirect3DDevice9* dev, UINT w, UINT h)
     {
-        if (g_cloudRT && g_cloudRTW == w && g_cloudRTH == h && g_cloudRTFmt == fmt)
+        if (g_cloudTex && g_cloudRT && g_cloudRTW == w && g_cloudRTH == h && g_cloudRTFmt == D3DFMT_A8R8G8B8)
             return true;
         ReleaseCloudRT();
-        if (FAILED(dev->lpVtbl->CreateRenderTarget(dev, w, h, fmt, D3DMULTISAMPLE_NONE, 0, FALSE, &g_cloudRT, nullptr)))
+        HRESULT hr = dev->lpVtbl->CreateTexture(dev, w, h, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+                                                D3DPOOL_DEFAULT, &g_cloudTex, nullptr);
+        if (SUCCEEDED(hr) && g_cloudTex)
+            hr = g_cloudTex->lpVtbl->GetSurfaceLevel(g_cloudTex, 0, &g_cloudRT);
+        if (FAILED(hr) || !g_cloudRT)
+        {
+            ReleaseCloudRT();
             return false;
-        g_cloudRTW = w; g_cloudRTH = h; g_cloudRTFmt = fmt;
+        }
+        g_cloudRTW = w; g_cloudRTH = h; g_cloudRTFmt = D3DFMT_A8R8G8B8;
         return true;
     }
 
@@ -768,6 +788,19 @@ float4 main(I i) : COLOR
         return g_vs && g_ps && g_psWow;
     }
 
+    bool EnsureCompShader(IDirect3DDevice9* dev)
+    {
+        if (g_psComp)
+            return true;
+        if (g_psCompTried)
+            return false;
+        g_psCompTried = true;
+        g_psComp = MakePS(dev, kCompPsHlsl, "clouds_comp_ps");
+        if (!g_psComp)
+            Log("clouds: composite pixel shader unavailable; falling back to full-resolution clouds");
+        return g_psComp != nullptr;
+    }
+
     // --- sky sampling & color computation -------------------------------------------------------
 
     bool NeedScreenSample(const CloudSettings& cl)
@@ -1045,12 +1078,14 @@ float4 main(I i) : COLOR
     // --- pass helpers -----------------------------------------------------------------------------
 
     struct ClipVertex { float x, y, z, u, v; };
+    struct CompVertex { float x, y, z, rhw, u, v; };
 
     const D3DRENDERSTATETYPE kTouched[] = {
         D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_ZFUNC, D3DRS_ALPHATESTENABLE, D3DRS_ALPHABLENDENABLE,
         D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_FOGENABLE,
         D3DRS_STENCILENABLE, D3DRS_SCISSORTESTENABLE, D3DRS_COLORWRITEENABLE, D3DRS_SRGBWRITEENABLE,
-        D3DRS_SEPARATEALPHABLENDENABLE, D3DRS_CLIPPING,
+        D3DRS_SEPARATEALPHABLENDENABLE, D3DRS_SRCBLENDALPHA, D3DRS_DESTBLENDALPHA, D3DRS_BLENDOPALPHA,
+        D3DRS_CLIPPING,
     };
     constexpr int kTouchedCount = sizeof(kTouched) / sizeof(kTouched[0]);
 
@@ -1102,7 +1137,7 @@ float4 main(I i) : COLOR
 
     bool DrawWowLayer(IDirect3DDevice9* dev, const CloudSettings& cl, const CloudLayerSettings& lc, float t,
                       const D3DMATRIX& inv, const float sun[3], const float lit[3], const float sh[3],
-                      bool withShapes, UINT w, UINT h, float quadZ)
+                      bool withShapes, bool offscreen, UINT w, UINT h, float quadZ)
     {
         auto* d = dev->lpVtbl;
         const float rainCovTarget = (lc.rainCoverage >= 0.0f) ? lc.rainCoverage : lc.coverage + (cl.rainCoverage - cl.layer1.coverage);
@@ -1171,6 +1206,19 @@ float4 main(I i) : COLOR
 
         d->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
         d->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+        if (offscreen)
+        {
+            // Rendering un-premultiplied (col, a) onto a cleared (0,0,0,0) target:
+            // RGB = col*a + dst.rgb*(1-a) and A = a + dst.a*(1-a), producing exact premultiplied RGBA.
+            d->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, TRUE);
+            d->SetRenderState(dev, D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
+            d->SetRenderState(dev, D3DRS_DESTBLENDALPHA, D3DBLEND_INVSRCALPHA);
+            d->SetRenderState(dev, D3DRS_BLENDOPALPHA, D3DBLENDOP_ADD);
+        }
+        else
+        {
+            d->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+        }
         if (withShapes && !g_shapes.empty() && g_psWowShaped)
         {
             FillShapeConstants(cl, &pc[56], &pc[184], g_rainBlend);
@@ -1186,7 +1234,84 @@ float4 main(I i) : COLOR
         return true;
     }
 
-    bool DrawAllLayers(IDirect3DDevice9* dev, bool atSky, UINT w, UINT h, const D3DMATRIX& view,
+    void CompositeCloudRT(IDirect3DDevice9* dev, UINT dstW, UINT dstH)
+    {
+        auto* d = dev->lpVtbl;
+        const CloudSettings& cl = g_cfg.clouds;
+
+        IDirect3DSurface9* oldDS = nullptr;
+        d->GetDepthStencilSurface(dev, &oldDS);
+        g_sb->lpVtbl->Capture(g_sb);
+        DWORD saved[kTouchedCount];
+        for (int i = 0; i < kTouchedCount; ++i)
+            d->GetRenderState(dev, kTouched[i], &saved[i]);
+        IDirect3DBaseTexture9*       oldTex0 = nullptr;
+        IDirect3DVertexShader9*      oldVS   = nullptr;
+        IDirect3DPixelShader9*       oldPS   = nullptr;
+        IDirect3DVertexDeclaration9* oldDecl = nullptr;
+        DWORD                        oldFVF  = 0;
+        d->GetTexture(dev, 0, &oldTex0);
+        d->GetVertexShader(dev, &oldVS);
+        d->GetPixelShader(dev, &oldPS);
+        d->GetVertexDeclaration(dev, &oldDecl);
+        d->GetFVF(dev, &oldFVF);
+
+        d->SetDepthStencilSurface(dev, nullptr);
+        d->SetRenderState(dev, D3DRS_ZENABLE,                  D3DZB_FALSE);
+        d->SetRenderState(dev, D3DRS_ZWRITEENABLE,             FALSE);
+        d->SetRenderState(dev, D3DRS_ALPHATESTENABLE,          FALSE);
+        d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE,         TRUE);
+        d->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+        d->SetRenderState(dev, D3DRS_SRCBLEND,                 D3DBLEND_ONE);
+        d->SetRenderState(dev, D3DRS_DESTBLEND,                D3DBLEND_INVSRCALPHA);
+        d->SetRenderState(dev, D3DRS_BLENDOP,                  D3DBLENDOP_ADD);
+        d->SetRenderState(dev, D3DRS_CULLMODE,                 D3DCULL_NONE);
+        d->SetRenderState(dev, D3DRS_FOGENABLE,                FALSE);
+        d->SetRenderState(dev, D3DRS_STENCILENABLE,            FALSE);
+        d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE,        FALSE);
+        d->SetRenderState(dev, D3DRS_CLIPPING,                 FALSE);
+        d->SetRenderState(dev, D3DRS_COLORWRITEENABLE,
+                          cl.writeAlpha ? 0xF : (D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE));
+        d->SetRenderState(dev, D3DRS_SRGBWRITEENABLE,          FALSE);
+        d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSU,    D3DTADDRESS_CLAMP);
+        d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSV,    D3DTADDRESS_CLAMP);
+        d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER,   D3DTEXF_LINEAR);
+        d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER,   D3DTEXF_LINEAR);
+        d->SetSamplerState(dev, 0, D3DSAMP_MIPFILTER,   D3DTEXF_NONE);
+        d->SetSamplerState(dev, 0, D3DSAMP_SRGBTEXTURE, 0);
+        d->SetTexture(dev, 0, reinterpret_cast<IDirect3DBaseTexture9*>(g_cloudTex));
+        d->SetVertexShader(dev, nullptr);
+        d->SetPixelShader(dev, g_psComp);
+        d->SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_TEX1);
+
+        const float fw = static_cast<float>(dstW) - 0.5f;
+        const float fh = static_cast<float>(dstH) - 0.5f;
+        const CompVertex q[4] = {
+            { -0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f },
+            {  fw,   -0.5f, 0.0f, 1.0f, 1.0f, 0.0f },
+            { -0.5f,  fh,   0.0f, 1.0f, 0.0f, 1.0f },
+            {  fw,    fh,   0.0f, 1.0f, 1.0f, 1.0f },
+        };
+        d->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(CompVertex));
+
+        for (int i = 0; i < kTouchedCount; ++i)
+            d->SetRenderState(dev, kTouched[i], saved[i]);
+        d->SetTexture(dev, 0, oldTex0);
+        d->SetVertexShader(dev, oldVS);
+        d->SetPixelShader(dev, oldPS);
+        d->SetFVF(dev, oldFVF);
+        if (oldDecl)
+            d->SetVertexDeclaration(dev, oldDecl);
+        d->SetDepthStencilSurface(dev, oldDS);
+        g_sb->lpVtbl->Apply(g_sb);
+        SafeRelease(oldDS);
+        SafeRelease(oldTex0);
+        SafeRelease(oldVS);
+        SafeRelease(oldPS);
+        SafeRelease(oldDecl);
+    }
+
+    bool DrawAllLayers(IDirect3DDevice9* dev, bool atSky, bool offscreen, UINT w, UINT h, const D3DMATRIX& view,
                        const D3DMATRIX& inv, const float cam[3], bool logThis)
     {
         const CloudSettings& cl = g_cfg.clouds;
@@ -1262,7 +1387,7 @@ float4 main(I i) : COLOR
         d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
         d->SetRenderState(dev, D3DRS_CLIPPING,          TRUE);
         d->SetRenderState(dev, D3DRS_COLORWRITEENABLE,
-                          cl.writeAlpha ? 0xF : (D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE));
+                          (offscreen || cl.writeAlpha) ? 0xF : (D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE));
         d->SetRenderState(dev, D3DRS_SRGBWRITEENABLE,   FALSE);
         for (DWORD s = 0; s < 2; ++s)
         {
@@ -1319,6 +1444,7 @@ float4 main(I i) : COLOR
                 pc[188] = cl.celShading ? 1.0f : 0.0f;
                 pc[189] = cl.bandSoftness < 0.005f ? 0.005f : cl.bandSoftness;
 
+                d->SetRenderState(dev, D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
                 d->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_ONE);
                 d->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
                 d->SetPixelShader(dev, (g_shapes.empty() || !g_psShaped) ? g_ps : g_psShaped);
@@ -1332,11 +1458,11 @@ float4 main(I i) : COLOR
             const float t1 = static_cast<float>(fmod(g_animTime[0], 36000.0));
             const float t2 = static_cast<float>(fmod(g_animTime[1], 36000.0));
             const float t3 = static_cast<float>(fmod(g_animTime[2], 36000.0));
-            if (DrawWowLayer(dev, cl, cl.layer1, t1, inv, sun, wowLit, wowShade, true, w, h, quadZ))
+            if (DrawWowLayer(dev, cl, cl.layer1, t1, inv, sun, wowLit, wowShade, true, offscreen, w, h, quadZ))
                 any = true;
-            if (cl.layer2.enabled && DrawWowLayer(dev, cl, cl.layer2, t2, inv, sun, wowLit, wowShade, false, w, h, quadZ))
+            if (cl.layer2.enabled && DrawWowLayer(dev, cl, cl.layer2, t2, inv, sun, wowLit, wowShade, false, offscreen, w, h, quadZ))
                 any = true;
-            if (cl.layer3.enabled && DrawWowLayer(dev, cl, cl.layer3, t3, inv, sun, wowLit, wowShade, false, w, h, quadZ))
+            if (cl.layer3.enabled && DrawWowLayer(dev, cl, cl.layer3, t3, inv, sun, wowLit, wowShade, false, offscreen, w, h, quadZ))
                 any = true;
         }
 
@@ -1430,30 +1556,47 @@ bool CloudsDraw(IDirect3DDevice9* dev, bool atSky)
         UINT h = static_cast<UINT>(rd.Height * cl.renderScale);
         if (w < 1) w = 1;
         if (h < 1) h = 1;
-        if (EnsureCloudRT(dev, w, h, rd.Format) &&
-            SUCCEEDED(d->StretchRect(dev, rt, nullptr, g_cloudRT, nullptr, D3DTEXF_LINEAR)))
+        if (EnsureCloudRT(dev, w, h) && EnsureCompShader(dev))
         {
+            IDirect3DSurface9* oldDS = nullptr;
+            d->GetDepthStencilSurface(dev, &oldDS);
             D3DVIEWPORT9 oldVp = {};
             const bool haveVp = SUCCEEDED(d->GetViewport(dev, &oldVp));
+            DWORD oldScissor = 0;
+            d->GetRenderState(dev, D3DRS_SCISSORTESTENABLE, &oldScissor);
             if (SUCCEEDED(d->SetRenderTarget(dev, 0, g_cloudRT)))
             {
                 static bool loggedScale = false;
                 if (!loggedScale)
                 {
                     loggedScale = true;
-                    Log("clouds: renderScale=%.2f active at %ux%u (note: upscaling the downscaled sky copy softens the sky behind clouds)",
+                    Log("clouds: renderScale=%.2f active at %ux%u (A8R8G8B8 alpha-composited onto full-res sky)",
                         cl.renderScale, w, h);
                 }
+                d->SetDepthStencilSurface(dev, nullptr);
+                d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, FALSE);
                 const D3DVIEWPORT9 vp = { 0, 0, w, h, 0.0f, 1.0f };
                 d->SetViewport(dev, &vp);
-                drew = DrawAllLayers(dev, true, w, h, view, inv, cam, logThis);
+                const bool cleared = SUCCEEDED(d->Clear(dev, 0, nullptr, D3DCLEAR_TARGET, 0x00000000, 0.0f, 0));
+                if (cleared)
+                    drew = DrawAllLayers(dev, true, true, w, h, view, inv, cam, logThis);
                 d->SetRenderTarget(dev, 0, rt);
+                d->SetDepthStencilSurface(dev, oldDS);
                 if (haveVp)
                     d->SetViewport(dev, &oldVp);
-                if (drew)
-                    d->StretchRect(dev, g_cloudRT, nullptr, rt, nullptr, D3DTEXF_LINEAR);
-                rt->lpVtbl->Release(rt);
-                return drew;
+                d->SetRenderState(dev, D3DRS_SCISSORTESTENABLE, oldScissor);
+                SafeRelease(oldDS);
+                if (cleared)
+                {
+                    if (drew)
+                        CompositeCloudRT(dev, rd.Width, rd.Height);
+                    rt->lpVtbl->Release(rt);
+                    return drew;
+                }
+            }
+            else
+            {
+                SafeRelease(oldDS);
             }
         }
     }
@@ -1468,7 +1611,7 @@ bool CloudsDraw(IDirect3DDevice9* dev, bool atSky)
         }
     }
 
-    drew = DrawAllLayers(dev, atSky, rd.Width, rd.Height, view, inv, cam, logThis);
+    drew = DrawAllLayers(dev, atSky, false, rd.Width, rd.Height, view, inv, cam, logThis);
     rt->lpVtbl->Release(rt);
     return drew;
 }
@@ -1568,8 +1711,10 @@ void CloudsReset()
     SafeRelease(g_psShaped);
     SafeRelease(g_psWow);
     SafeRelease(g_psWowShaped);
+    SafeRelease(g_psComp);
     g_psShapedTried    = false;
     g_psWowShapedTried = false;
+    g_psCompTried      = false;
     SafeRelease(g_noise);
     SafeRelease(g_atlas);
     ReleaseCloudRT();
@@ -1656,4 +1801,5 @@ void CloudsShaderList()
     ShaderPrecompile("clouds_shaped_ps", kPsHlsl, "ps_3_0", kShapedDefs);
     ShaderPrecompile("clouds_wow_ps", kWowPsHlsl, "ps_3_0");
     ShaderPrecompile("clouds_wow_shaped_ps", kWowPsHlsl, "ps_3_0", kShapedDefs);
+    ShaderPrecompile("clouds_comp_ps", kCompPsHlsl, "ps_3_0");
 }

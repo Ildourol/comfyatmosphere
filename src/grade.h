@@ -3,6 +3,7 @@
 
 #include <d3d9.h>
 
-bool GradeBeforeUI(IDirect3DDevice9* dev);   // after the rays, before the UI; true if the pass drew
+bool GradeBeforeUI(IDirect3DDevice9* dev);   // after the rays, before the UI; true if the pass drew (or fused into AA)
+bool GradeWantsDraw(float& saturationOut);   // true if grade wants saturation != 1 this frame (without drawing)
 void GradeReset();                           // before Reset: drop every D3DPOOL_DEFAULT object
 float GradeSaturationNow();                  // the saturation in use now, 1 = the game's own
