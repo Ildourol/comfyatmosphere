@@ -24,6 +24,11 @@
 namespace
 {
     uint32_t U32(const std::vector<uint8_t>& d, size_t o) { uint32_t v; memcpy(&v, &d[o], 4); return v; }
+    bool RangeOk(size_t total, size_t off, size_t len)
+    {
+        return static_cast<uint64_t>(off) <= static_cast<uint64_t>(total) &&
+               static_cast<uint64_t>(len) <= static_cast<uint64_t>(total) - static_cast<uint64_t>(off);
+    }
 
     constexpr uint32_t kMOHD = 0x4D4F4844, kMOMT = 0x4D4F4D54, kMOGP = 0x4D4F4750;
     constexpr uint32_t kMOPY = 0x4D4F5059, kMOVI = 0x4D4F5649, kMOVT = 0x4D4F5654, kMOTX = 0x4D4F5458;
@@ -37,14 +42,14 @@ namespace
         for (size_t o = 0; o + 8 <= d.size();)
         {
             const uint32_t tag = U32(d, o), size = U32(d, o + 4);
-            if (o + 8 + static_cast<size_t>(size) > d.size())
+            if (!RangeOk(d.size(), o + 8, size))
                 return false;
             if (tag != kMOGP)
             {
                 o += 8 + static_cast<size_t>(size);
                 continue;
             }
-            const size_t end = o + 8 + size;
+            const size_t end = o + 8 + static_cast<size_t>(size);
             // The group's header: flags at +8, its box at +12. 0x2000: an indoor group (a room, a cellar).
             // 0x80: unreachable. No portal leads to it, so the client never draws it. Stormwind has four, 100
             // to 250 yards up over the city ("Mage Quarter", "Command Center", "garrison_hall", "HB03"), and
@@ -70,10 +75,12 @@ namespace
             const uint8_t*  mopy = nullptr; size_t nTri = 0;
             const uint8_t*  movi = nullptr; size_t nIdx = 0;
             const uint8_t*  movt = nullptr; size_t nVert = 0;
+            if (!RangeOk(end, o + 8, 0x44))
+                return false;
             for (size_t s = o + 8 + 0x44; s + 8 <= end;)
             {
                 const uint32_t t = U32(d, s), n = U32(d, s + 4);
-                if (s + 8 + static_cast<size_t>(n) > end)
+                if (!RangeOk(end, s + 8, n))
                     break;
                 if (t == kMOPY) { mopy = &d[s + 8]; nTri = n / 2; }
                 if (t == kMOVI) { movi = &d[s + 8]; nIdx = n / 2; }
@@ -245,7 +252,7 @@ namespace
         for (size_t o = 0; o + 8 <= d.size();)
         {
             const uint32_t tag = U32(d, o), size = U32(d, o + 4);
-            if (o + 8 + static_cast<size_t>(size) > d.size())
+            if (!RangeOk(d.size(), o + 8, size))
                 break;
             if (tag == kMODN) { modn = o + 8; modnSize = size; }
             if (tag == kMODS) { mods = o + 8; modsSize = size; }
@@ -259,10 +266,10 @@ namespace
         for (size_t o = 0; o + 8 <= d.size();)
         {
             const uint32_t tag = U32(d, o), size = U32(d, o + 4);
-            if (o + 8 + static_cast<size_t>(size) > d.size())
+            if (!RangeOk(d.size(), o + 8, size))
                 break;
             if (tag == kMOLT)
-                for (size_t k = o + 8; k + 48 <= o + 8 + size; k += 48)
+                for (size_t k = o + 8; k + 48 <= o + 8 + static_cast<size_t>(size); k += 48)
                 {
                     WmoLight L = {};
                     memcpy(L.pos, &d[k + 8], 12);
@@ -575,11 +582,15 @@ static void Floors(WmoMesh& out)
         const float* a = v + out.idx[t] * 3;
         const float* b = v + out.idx[t + 1] * 3;
         const float* c = v + out.idx[t + 2] * 3;
+        if (!std::isfinite(a[0]) || !std::isfinite(a[1]) || !std::isfinite(a[2]) ||
+            !std::isfinite(b[0]) || !std::isfinite(b[1]) || !std::isfinite(b[2]) ||
+            !std::isfinite(c[0]) || !std::isfinite(c[1]) || !std::isfinite(c[2]))
+            continue;
         const float e0[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
         const float e1[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
         const float n[3] = { e0[1] * e1[2] - e0[2] * e1[1], e0[2] * e1[0] - e0[0] * e1[2], e0[0] * e1[1] - e0[1] * e1[0] };
         const float len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-        if (len < 1e-6f || fabsf(n[2]) < 0.5f * len)
+        if (!std::isfinite(len) || len < 1e-6f || fabsf(n[2]) < 0.5f * len)
             continue;   // a wall, or steeper than 60 degrees
         f.room.push_back(static_cast<int16_t>(room));
         for (const float* p : { a, b, c })
@@ -595,25 +606,41 @@ static void Floors(WmoMesh& out)
     const size_t nTri = f.tris.size() / 9;
     if (nTri == 0)
         return;
-    f.lo[0] = lo[0];
-    f.lo[1] = lo[1];
-    f.nx = static_cast<int>((hi[0] - lo[0]) / WmoFloors::kCell) + 1;
-    f.ny = static_cast<int>((hi[1] - lo[1]) / WmoFloors::kCell) + 1;
-    if (static_cast<long long>(f.nx) * f.ny > 4000000)
+    if (!std::isfinite(lo[0]) || !std::isfinite(lo[1]) || !std::isfinite(hi[0]) || !std::isfinite(hi[1]) ||
+        hi[0] < lo[0] || hi[1] < lo[1])
+    {
+        f = WmoFloors();
+        return;
+    }
+    const double dx = (static_cast<double>(hi[0]) - static_cast<double>(lo[0])) / static_cast<double>(WmoFloors::kCell);
+    const double dy = (static_cast<double>(hi[1]) - static_cast<double>(lo[1])) / static_cast<double>(WmoFloors::kCell);
+    if (!std::isfinite(dx) || !std::isfinite(dy) || dx < 0.0 || dy < 0.0 || dx >= 4000000.0 || dy >= 4000000.0)
+    {
+        f = WmoFloors();
+        return;
+    }
+    const uint64_t nx = static_cast<uint64_t>(dx) + 1;
+    const uint64_t ny = static_cast<uint64_t>(dy) + 1;
+    if (nx > 4000000 || ny > 4000000 || nx * ny > 4000000)
     {
         f = WmoFloors();   // over 8 km across: not a building
         return;
     }
+    f.lo[0] = lo[0];
+    f.lo[1] = lo[1];
+    f.nx = static_cast<int>(nx);
+    f.ny = static_cast<int>(ny);
     // Two passes: count each cell's triangles, then place them.
     auto span = [&](size_t t, int& x0, int& x1, int& y0, int& y1)
     {
+        auto clampi = [](int v, int hi) { return v < 0 ? 0 : (v > hi ? hi : v); };
         const float* p = &f.tris[t * 9];
         const float mnx = (std::min)({ p[0], p[3], p[6] }), mxx = (std::max)({ p[0], p[3], p[6] });
         const float mny = (std::min)({ p[1], p[4], p[7] }), mxy = (std::max)({ p[1], p[4], p[7] });
-        x0 = static_cast<int>((mnx - f.lo[0]) / WmoFloors::kCell);
-        x1 = (std::min)(static_cast<int>((mxx - f.lo[0]) / WmoFloors::kCell), f.nx - 1);
-        y0 = static_cast<int>((mny - f.lo[1]) / WmoFloors::kCell);
-        y1 = (std::min)(static_cast<int>((mxy - f.lo[1]) / WmoFloors::kCell), f.ny - 1);
+        x0 = clampi(static_cast<int>((mnx - f.lo[0]) / WmoFloors::kCell), f.nx - 1);
+        x1 = clampi(static_cast<int>((mxx - f.lo[0]) / WmoFloors::kCell), f.nx - 1);
+        y0 = clampi(static_cast<int>((mny - f.lo[1]) / WmoFloors::kCell), f.ny - 1);
+        y1 = clampi(static_cast<int>((mxy - f.lo[1]) / WmoFloors::kCell), f.ny - 1);
     };
     f.first.assign(static_cast<size_t>(f.nx) * f.ny + 1, 0);
     for (size_t t = 0; t < nTri; ++t)
@@ -649,7 +676,7 @@ bool WmoLoad(const std::string& rootName, WmoMesh& out)
     for (size_t o = 0; o + 8 <= d.size();)
     {
         const uint32_t tag = U32(d, o), size = U32(d, o + 4);
-        if (o + 8 + static_cast<size_t>(size) > d.size())
+        if (!RangeOk(d.size(), o + 8, size))
             break;
         if (tag == kMOHD && size >= 60)
         {
@@ -707,7 +734,7 @@ bool WmoLeavesLoad(const std::string& rootName, WmoLeaves& out)
     for (size_t o = 0; o + 8 <= d.size();)
     {
         const uint32_t tag = U32(d, o), size = U32(d, o + 4);
-        if (o + 8 + static_cast<size_t>(size) > d.size())
+        if (!RangeOk(d.size(), o + 8, size))
             break;
         if (tag == kMOHD && size >= 60) groups = U32(d, o + 8 + 4);
         if (tag == kMOMT)
@@ -748,10 +775,10 @@ bool WmoLeavesLoad(const std::string& rootName, WmoLeaves& out)
         for (size_t o = 0; o + 8 <= d.size();)
         {
             const uint32_t tag = U32(d, o), size = U32(d, o + 4);
-            if (o + 8 + static_cast<size_t>(size) > d.size())
+            if (!RangeOk(d.size(), o + 8, size))
                 break;
-            const size_t end = o + 8 + size;
-            if (tag == kMOGP && o + 8 + 0x44 <= end)
+            const size_t end = o + 8 + static_cast<size_t>(size);
+            if (tag == kMOGP && RangeOk(end, o + 8, 0x44))
             {
                 const uint32_t flags = U32(d, o + 8 + 8);
                 if ((flags & 0x88) == 0x80 || ((flags & 0x2000) && !(flags & 0x48)))
@@ -763,7 +790,7 @@ bool WmoLeavesLoad(const std::string& rootName, WmoLeaves& out)
                 for (size_t s = o + 8 + 0x44; s + 8 <= end;)
                 {
                     const uint32_t t = U32(d, s), n = U32(d, s + 4);
-                    if (s + 8 + static_cast<size_t>(n) > end)
+                    if (!RangeOk(end, s + 8, n))
                         break;
                     if (t == kMOPY) { mopy = &d[s + 8]; nTri = n / 2; }
                     if (t == kMOVI) { movi = &d[s + 8]; nIdx = n / 2; }
@@ -812,7 +839,7 @@ bool WmoDoodads(const std::string& rootName, std::vector<WmoDoodad>& out)
     for (size_t o = 0; o + 8 <= d.size();)
     {
         const uint32_t tag = U32(d, o), size = U32(d, o + 4);
-        if (o + 8 + static_cast<size_t>(size) > d.size())
+        if (!RangeOk(d.size(), o + 8, size))
             break;
         if (tag == kMOHD && size >= 60) groups = U32(d, o + 8 + 4);
         if (tag == kMODN) { modn = o + 8; modnSize = size; }
@@ -840,20 +867,20 @@ bool WmoDoodads(const std::string& rootName, std::vector<WmoDoodad>& out)
         for (size_t o = 0; o + 8 <= d.size();)
         {
             const uint32_t tag = U32(d, o), size = U32(d, o + 4);
-            if (o + 8 + static_cast<size_t>(size) > d.size())
+            if (!RangeOk(d.size(), o + 8, size))
                 break;
-            const size_t end = o + 8 + size;
-            if (tag == kMOGP && o + 8 + 0x44 <= end)
+            const size_t end = o + 8 + static_cast<size_t>(size);
+            if (tag == kMOGP && RangeOk(end, o + 8, 0x44))
             {
                 const uint32_t flags = U32(d, o + 8 + 8);
                 if ((flags & 0x88) != 0x80 && !((flags & 0x2000) && !(flags & 0x48)))
                     for (size_t s = o + 8 + 0x44; s + 8 <= end;)
                     {
                         const uint32_t t = U32(d, s), n = U32(d, s + 4);
-                        if (s + 8 + static_cast<size_t>(n) > end)
+                        if (!RangeOk(end, s + 8, n))
                             break;
                         if (t == kMODR)
-                            for (size_t k = s + 8; k + 2 <= s + 8 + n; k += 2)
+                            for (size_t k = s + 8; k + 2 <= s + 8 + static_cast<size_t>(n); k += 2)
                             {
                                 uint16_t i;
                                 memcpy(&i, &d[k], 2);

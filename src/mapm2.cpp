@@ -26,6 +26,14 @@ namespace
 {
     uint32_t U32(const std::vector<uint8_t>& d, size_t o) { uint32_t v; memcpy(&v, &d[o], 4); return v; }
     uint16_t U16(const std::vector<uint8_t>& d, size_t o) { uint16_t v; memcpy(&v, &d[o], 2); return v; }
+    bool Fits(size_t total, uint64_t ofs, uint64_t count, uint64_t elemSize)
+    {
+        if (ofs > static_cast<uint64_t>(total))
+            return false;
+        if (elemSize == 0)
+            return true;
+        return count <= (static_cast<uint64_t>(total) - ofs) / elemSize;
+    }
 
     // A texture name as a model gives it: some carry a trailing space, and some no extension.
     std::string TextureName(const std::vector<uint8_t>& d, uint32_t ofs, uint32_t len)
@@ -131,18 +139,20 @@ namespace
                 }
             }
         }
+        const bool subOk = Fits(d.size(), ofsSub, nSub, 32);
+        const uint32_t safeSub = subOk ? nSub : 0;
         const uint32_t nCol = U32(d, 0x54), ofsCol = U32(d, 0x58);
         float quadCol[3] = {};
         unsigned quadCols = 0;
-        std::vector<bool> used(nSub, false);
-        if (static_cast<uint64_t>(ofsUnits) + nUnits * 24ull <= d.size())
+        std::vector<bool> used(safeSub, false);
+        if (subOk && Fits(d.size(), ofsUnits, nUnits, 24))
             for (uint32_t i = 0; i < nUnits; ++i)
             {
                 const size_t o = ofsUnits + i * 24ull;
                 const uint16_t sub = U16(d, o + 4), mat = U16(d, o + 10);
                 const int16_t col = static_cast<int16_t>(U16(d, o + 8));
-                if (sub >= nSub || used[sub] || mat >= nMat || ofsMat + mat * 4ull + 4 > d.size() ||
-                    U16(d, ofsMat + mat * 4ull + 2) < 2 || ofsSub + (sub + 1) * 32ull > d.size())
+                if (sub >= safeSub || used[sub] || mat >= nMat || !Fits(d.size(), ofsMat, static_cast<uint64_t>(mat) + 1, 4) ||
+                    U16(d, ofsMat + mat * 4ull + 2) < 2 || !Fits(d.size(), ofsSub, static_cast<uint64_t>(sub) + 1, 32))
                     continue;
                 const uint32_t start = U16(d, ofsSub + sub * 32ull + 4), count = U16(d, ofsSub + sub * 32ull + 6);
                 if (!count || count > 24 || (start + count) * 3ull > rest.size())
@@ -158,11 +168,11 @@ namespace
                 const uint16_t blend = U16(d, ofsMat + mat * 4ull + 2);
                 if (blend == 3 || blend == 4)   // additive
                     out.glowPts.insert(out.glowPts.end(), c, c + 3);
-                if (col >= 0 && static_cast<uint32_t>(col) < nCol && ofsCol + (col + 1) * 56ull <= d.size())
+                if (col >= 0 && static_cast<uint32_t>(col) < nCol && Fits(d.size(), ofsCol, static_cast<uint64_t>(col) + 1, 56))
                 {
                     const size_t t = ofsCol + col * 56ull;
                     const uint32_t nv = U32(d, t + 20), ov = U32(d, t + 24);
-                    if (nv && ov + 12ull <= d.size())
+                    if (nv && Fits(d.size(), ov, 12, 1))
                     {
                         float rgb[3];
                         memcpy(rgb, &d[ov], 12);
@@ -176,7 +186,7 @@ namespace
         const uint32_t nTex = U32(d, 0x5C), ofsTex = U32(d, 0x60);
         float partCol[3] = {};
         unsigned parts = 0;
-        if (nPart < 64 && static_cast<uint64_t>(ofsPart) + nPart * 504ull <= d.size())
+        if (nPart < 64 && Fits(d.size(), ofsPart, nPart, 504))
             for (uint32_t i = 0; i < nPart; ++i)
             {
                 const size_t o = ofsPart + i * 504ull;
@@ -241,28 +251,28 @@ namespace
         // The glass: each submesh's first texture unit, unlit ones only.
         {
             const uint32_t nLook = U32(d, 0x94), ofsLook = U32(d, 0x98);
-            std::vector<bool> seen(nSub, false);
+            std::vector<bool> seen(safeSub, false);
             uint32_t bestGlow = 0, bestAny = 0;
             float glow[3] = {}, plain[3] = {};
-            if (static_cast<uint64_t>(ofsUnits) + nUnits * 24ull <= d.size())
+            if (subOk && Fits(d.size(), ofsUnits, nUnits, 24))
                 for (uint32_t i = 0; i < nUnits; ++i)
                 {
                     const size_t o = ofsUnits + i * 24ull;
                     const uint16_t sub = U16(d, o + 4), mat = U16(d, o + 10), look = U16(d, o + 16);
-                    if (sub >= nSub || seen[sub])
+                    if (sub >= safeSub || seen[sub])
                         continue;
                     seen[sub] = true;
-                    if (mat >= nMat || ofsMat + mat * 4ull + 4 > d.size() || !(U16(d, ofsMat + mat * 4ull) & 0x1) ||
-                        ofsSub + (sub + 1) * 32ull > d.size())
+                    if (mat >= nMat || !Fits(d.size(), ofsMat, static_cast<uint64_t>(mat) + 1, 4) || !(U16(d, ofsMat + mat * 4ull) & 0x1) ||
+                        !Fits(d.size(), ofsSub, static_cast<uint64_t>(sub) + 1, 32))
                         continue;
                     const uint32_t start = U16(d, ofsSub + sub * 32ull + 4), count = U16(d, ofsSub + sub * 32ull + 6);
                     if (!count || (start + count) * 3ull > rest.size())
                         continue;
                     std::string tex;
-                    if (look < nLook && ofsLook + look * 2ull + 2 <= d.size())
+                    if (look < nLook && Fits(d.size(), ofsLook, static_cast<uint64_t>(look) + 1, 2))
                     {
                         const uint16_t t = U16(d, ofsLook + look * 2ull);
-                        if (t < nTex && ofsTex + (t + 1) * 16ull <= d.size() && U32(d, ofsTex + t * 16ull) == 0)
+                        if (t < nTex && Fits(d.size(), ofsTex, static_cast<uint64_t>(t) + 1, 16) && U32(d, ofsTex + t * 16ull) == 0)
                             tex = TextureName(d, U32(d, ofsTex + t * 16ull + 12), U32(d, ofsTex + t * 16ull + 8));
                     }
                     const bool isGlow = GlowTexture(tex);
@@ -347,42 +357,45 @@ bool M2Load(const std::string& name, M2Model& out)
     const uint32_t nVert = U32(d, 0x44), ofsVert = U32(d, 0x48);
     {
         const uint32_t nBones = U32(d, 0x34), ofsBones = U32(d, 0x38);
-        std::vector<bool> moves(nBones, false);
-        bool any = false;
-        for (uint32_t i = 0; i < nBones && ofsBones + (i + 1) * 108ull <= d.size(); ++i)
+        if (Fits(d.size(), ofsBones, nBones, 108))
         {
-            for (int t = 0; t < 3; ++t)
-                if (U32(d, ofsBones + i * 108ull + 12 + t * 28 + 20) >= 16)
-                    moves[i] = true;
-            int16_t parent;
-            memcpy(&parent, &d[ofsBones + i * 108ull + 8], 2);
-            if (parent >= 0 && static_cast<uint32_t>(parent) < i && moves[parent])
-                moves[i] = true;   // parents come before their children
-            any = any || moves[i];
-        }
-        if (any && static_cast<uint64_t>(ofsVert) + static_cast<uint64_t>(nVert) * 48 <= d.size())
-            for (uint32_t i = 0; i < nVert && !out.animated; ++i)
+            std::vector<bool> moves(nBones, false);
+            bool any = false;
+            for (uint32_t i = 0; i < nBones; ++i)
             {
-                const size_t o = ofsVert + i * 48ull;
-                for (int k = 0; k < 4; ++k)
-                    if (d[o + 12 + k] > 0 && (d[o + 16 + k] >= nBones || moves[d[o + 16 + k]]))
-                        out.animated = true;
+                for (int t = 0; t < 3; ++t)
+                    if (U32(d, ofsBones + i * 108ull + 12 + t * 28 + 20) >= 16)
+                        moves[i] = true;
+                int16_t parent;
+                memcpy(&parent, &d[ofsBones + i * 108ull + 8], 2);
+                if (parent >= 0 && static_cast<uint32_t>(parent) < i && moves[parent])
+                    moves[i] = true;   // parents come before their children
+                any = any || moves[i];
             }
+            if (any && Fits(d.size(), ofsVert, nVert, 48))
+                for (uint32_t i = 0; i < nVert && !out.animated; ++i)
+                {
+                    const size_t o = ofsVert + i * 48ull;
+                    for (int k = 0; k < 4; ++k)
+                        if (d[o + 12 + k] > 0 && (d[o + 16 + k] >= nBones || moves[d[o + 16 + k]]))
+                            out.animated = true;
+                }
+        }
     }
     const uint32_t nViews = U32(d, 0x4C), ofsViews = U32(d, 0x50);
     const uint32_t nTex = U32(d, 0x5C), ofsTex = U32(d, 0x60);
     const uint32_t nMat = U32(d, 0x84), ofsMat = U32(d, 0x88);
     const uint32_t nLook = U32(d, 0x94), ofsLook = U32(d, 0x98);
-    if (!nViews || static_cast<uint64_t>(ofsVert) + static_cast<uint64_t>(nVert) * 48 > d.size() ||
-        static_cast<uint64_t>(ofsViews) + 44 > d.size())
+    if (!nViews || !Fits(d.size(), ofsVert, nVert, 48) || !Fits(d.size(), ofsViews, 1, 44))
         return false;
     const size_t v = ofsViews;
     const uint32_t nIndex = U32(d, v), ofsIndex = U32(d, v + 4);
     const uint32_t nTris = U32(d, v + 8), ofsTris = U32(d, v + 12);
     const uint32_t nSub = U32(d, v + 24), ofsSub = U32(d, v + 28);
     const uint32_t nUnits = U32(d, v + 32), ofsUnits = U32(d, v + 36);
-    if (nTris % 3 || static_cast<uint64_t>(ofsIndex) + nIndex * 2ull > d.size() ||
-        static_cast<uint64_t>(ofsTris) + nTris * 2ull > d.size() || nIndex > 65535)
+    if (nTris % 3 || !Fits(d.size(), ofsIndex, nIndex, 2) ||
+        !Fits(d.size(), ofsTris, nTris, 2) || nIndex > 65535 ||
+        !Fits(d.size(), ofsSub, nSub, 32))
         return false;
 
     out.pos.resize(static_cast<size_t>(nIndex) * 3);
@@ -405,7 +418,7 @@ bool M2Load(const std::string& name, M2Model& out)
     // Each submesh's first texture unit: its blend mode and its texture.
     std::vector<int> subBlend(nSub, 0), subTex(nSub, -1);
     std::vector<bool> named(nSub, false);
-    if (static_cast<uint64_t>(ofsUnits) + nUnits * 24ull <= d.size())
+    if (Fits(d.size(), ofsUnits, nUnits, 24))
         for (uint32_t i = 0; i < nUnits; ++i)
         {
             const size_t o = ofsUnits + i * 24ull;
@@ -413,16 +426,16 @@ bool M2Load(const std::string& name, M2Model& out)
             if (sub >= nSub || named[sub])
                 continue;
             named[sub] = true;
-            if (mat < nMat && ofsMat + mat * 4ull + 4 <= d.size())
+            if (mat < nMat && Fits(d.size(), ofsMat, static_cast<uint64_t>(mat) + 1, 4))
                 subBlend[sub] = U16(d, ofsMat + mat * 4ull + 2);
-            if (look < nLook && ofsLook + look * 2ull + 2 <= d.size())
+            if (look < nLook && Fits(d.size(), ofsLook, static_cast<uint64_t>(look) + 1, 2))
             {
                 const uint16_t t = U16(d, ofsLook + look * 2ull);
                 if (t < nTex)
                     subTex[sub] = t;
             }
         }
-    for (uint32_t i = 0; i < nSub && ofsSub + (i + 1) * 32ull <= d.size(); ++i)
+    for (uint32_t i = 0; i < nSub; ++i)
     {
         const size_t o = ofsSub + i * 32ull;
         const uint32_t start = U16(d, o + 8) + (static_cast<uint32_t>(U16(d, o + 2)) << 16);
@@ -430,7 +443,7 @@ bool M2Load(const std::string& name, M2Model& out)
         if (start + count > nTris)
             continue;
         M2Model::Batch b{ start, count, subBlend[i], std::string() };
-        if (subTex[i] >= 0 && ofsTex + (subTex[i] + 1) * 16ull <= d.size())
+        if (subTex[i] >= 0 && Fits(d.size(), ofsTex, static_cast<uint64_t>(subTex[i]) + 1, 16))
         {
             const size_t t = ofsTex + subTex[i] * 16ull;
             if (U32(d, t) == 0)
@@ -515,7 +528,7 @@ bool M2AnimRead(const std::vector<uint8_t>& d, M2Anim& out)
     out = M2Anim();
     if (d.size() < 0x100 || U32(d, 0) != 0x3032444D || (U32(d, 4) != 256 && U32(d, 4) != 257))
         return false;
-    const auto fits = [&](uint64_t ofs, uint64_t n, uint64_t size) { return ofs + n * size <= d.size(); };
+    const auto fits = [&](uint64_t ofs, uint64_t n, uint64_t size) { return Fits(d.size(), ofs, n, size); };
     const uint32_t nSeq = U32(d, 0x1C), ofsSeq = U32(d, 0x20);
     if (fits(ofsSeq, nSeq, 68))
         for (uint32_t i = 0; i < nSeq; ++i)

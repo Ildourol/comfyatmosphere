@@ -65,6 +65,7 @@
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -78,6 +79,13 @@
 
 namespace
 {
+    inline bool RangeOk(size_t total, size_t off, uint64_t len)
+    {
+        const uint64_t t = static_cast<uint64_t>(total);
+        const uint64_t o = static_cast<uint64_t>(off);
+        return o <= t && len <= t - o;
+    }
+
     constexpr float kTile  = 1600.0f / 3.0f;     // 533.33 yards
     constexpr float kChunk = kTile / 16.0f;
     constexpr float kUnit  = kChunk / 8.0f;
@@ -277,7 +285,7 @@ namespace
         for (size_t o = 0; o + 8 <= d.size();)
         {
             const uint32_t tag = U32(d, o), size = U32(d, o + 4);
-            if (o + 8 + static_cast<size_t>(size) > d.size())
+            if (!RangeOk(d.size(), o + 8, size))
                 break;
             if (tag == 0x4D504844 && size >= 4) flags = U32(d, o + 8);    // "MPHD"
             if (tag == 0x4D574D4F) { mwmo = o + 8; mwmoSize = size; }   // "MWMO"
@@ -350,7 +358,7 @@ namespace
         for (size_t o = 0; o + 8 <= d.size();)
         {
             const uint32_t tag = U32(d, o), size = U32(d, o + 4);
-            if (o + 8 + static_cast<size_t>(size) > d.size())
+            if (!RangeOk(d.size(), o + 8, size))
                 break;
             if (tag == 0x4D4D4458) { mmdx = o + 8; mmdxSize = size; }   // "MMDX"
             if (tag == 0x4D4D4944) { mmid = o + 8; mmidSize = size; }   // "MMID"
@@ -722,8 +730,9 @@ namespace
         for (size_t o = 0; o + 8 <= d.size();)
         {
             const uint32_t tag = U32(d, o), size = U32(d, o + 4);
-            if (o + 8 + static_cast<size_t>(size) > d.size())
+            if (!RangeOk(d.size(), o + 8, size))
                 break;
+            const size_t chunkEnd = o + 8 + static_cast<size_t>(size);
             if (tag == 0x4D574D4F) { mwmo = o + 8; mwmoSize = size; }   // "MWMO"
             if (tag == 0x4D574944) { mwid = o + 8; mwidSize = size; }   // "MWID"
             if (tag == 0x4D4F4446) { modf = o + 8; modfSize = size; }   // "MODF"
@@ -737,10 +746,12 @@ namespace
                 memcpy(pos, &d[h + 0x68], 12);
                 // A river or the sea: the wet cells, at the top of the liquid's height range.
                 const uint32_t flags = U32(d, h), ofsL = U32(d, h + 0x60);
-                const size_t lq = o + ofsL;
-                if ((flags & 0x0C) && ofsL && lq + 8 + 8 + 648 + 64 <= o + 8 + size && U32(d, lq) == 0x4D434C51 &&
+                if ((flags & 0x0C) && ofsL &&
+                    RangeOk(chunkEnd, o, static_cast<uint64_t>(ofsL) + 8 + 8 + 648 + 64) &&
+                    U32(d, o + ofsL) == 0x4D434C51 &&
                     std::isfinite(pos[0]) && std::isfinite(pos[1]))   // "MCLQ"
                 {
+                    const size_t lq = o + ofsL;
                     float range[2];
                     memcpy(range, &d[lq + 8], 8);
                     if (std::isfinite(range[1]) && fabsf(range[1]) < 10000.0f)
@@ -780,9 +791,10 @@ namespace
                             }
                     }
                 }
-                const size_t hm = o + ofsH;
-                if (ofsH && hm + 8 + 145 * 4 <= o + 8 + size && U32(d, hm) == 0x4D435654)   // "MCVT"
+                if (ofsH && RangeOk(chunkEnd, o, static_cast<uint64_t>(ofsH) + 8 + 145 * 4) &&
+                    U32(d, o + ofsH) == 0x4D435654)   // "MCVT"
                 {
+                    const size_t hm = o + ofsH;
                     float height[145];
                     memcpy(height, &d[hm + 8], sizeof(height));
                     bool ok = std::isfinite(pos[0]) && std::isfinite(pos[1]) && std::isfinite(pos[2]);
@@ -917,7 +929,7 @@ namespace
         if (MpqRead(name.c_str(), f) && f.size() >= 0x54 && U32(f, 0) == 0x3032444D)   // "MD20"
         {
             const uint32_t nViews = U32(f, 0x4C), ofs = U32(f, 0x50);
-            for (uint32_t v = 0; v < nViews && v < 8 && ofs + (v + 1) * 44 <= f.size(); ++v)
+            for (uint32_t v = 0; v < nViews && v < 8 && RangeOk(f.size(), ofs, static_cast<uint64_t>(v + 1) * 44); ++v)
                 views.push_back(U32(f, ofs + v * 44));
             auto a = std::make_shared<M2Anim>();
             if (M2AnimRead(f, *a) && a->moves)
@@ -1012,7 +1024,8 @@ namespace
                         U32(dbc, 0) == 0x43424457)   // "WDBC"
                     {
                         const uint32_t rows = U32(dbc, 4), size = U32(dbc, 12);
-                        if (size >= 8 && 20 + static_cast<size_t>(rows) * size <= dbc.size())
+                        const uint64_t tableBytes = static_cast<uint64_t>(rows) * size;
+                        if (size >= 8 && RangeOk(dbc.size(), 20, tableBytes))
                             for (uint32_t r = 0; r < rows; ++r)
                                 displayModel[U32(dbc, 20 + static_cast<size_t>(r) * size)] =
                                     U32(dbc, 20 + static_cast<size_t>(r) * size + 4);
@@ -1022,8 +1035,10 @@ namespace
                         U32(dbc, 0) == 0x43424457)
                     {
                         const uint32_t rows = U32(dbc, 4), size = U32(dbc, 12), strSize = U32(dbc, 16);
-                        const size_t strs = 20 + static_cast<size_t>(rows) * size;
-                        if (size >= 12 && strs + strSize <= dbc.size())
+                        const uint64_t tableBytes = static_cast<uint64_t>(rows) * size;
+                        if (size >= 12 && RangeOk(dbc.size(), 20, tableBytes + strSize))
+                        {
+                            const size_t strs = 20 + static_cast<size_t>(tableBytes);
                             for (uint32_t r = 0; r < rows; ++r)
                             {
                                 const uint32_t off = U32(dbc, 20 + static_cast<size_t>(r) * size + 8);
@@ -1032,6 +1047,7 @@ namespace
                                     name += static_cast<char>(dbc[k]);
                                 modelName[U32(dbc, 20 + static_cast<size_t>(r) * size)] = name;
                             }
+                        }
                     }
                     Log("map terrain: CreatureDisplayInfo.dbc: %u displays; CreatureModelData.dbc: %u models",
                         static_cast<unsigned>(displayModel.size()), static_cast<unsigned>(modelName.size()));
@@ -1059,7 +1075,7 @@ namespace
                         if (MpqRead(name.c_str(), f) && f.size() >= 0x54 && U32(f, 0) == 0x3032444D)   // "MD20"
                         {
                             const uint32_t nViews = U32(f, 0x4C), ofs = U32(f, 0x50);
-                            for (uint32_t v = 0; v < nViews && v < 8 && ofs + (v + 1) * 44 <= f.size(); ++v)
+                            for (uint32_t v = 0; v < nViews && v < 8 && RangeOk(f.size(), ofs, static_cast<uint64_t>(v + 1) * 44); ++v)
                                 c.views.push_back(U32(f, ofs + v * 44));
                         }
                         g_creatureFileViews[name] = c.views;
@@ -1084,8 +1100,10 @@ namespace
                         U32(dbc, 0) == 0x43424457)   // "WDBC"
                     {
                         const uint32_t rows = U32(dbc, 4), size = U32(dbc, 12), strSize = U32(dbc, 16);
-                        const size_t strs = 20 + static_cast<size_t>(rows) * size;
-                        if (size >= 8 && strs + strSize <= dbc.size())
+                        const uint64_t tableBytes = static_cast<uint64_t>(rows) * size;
+                        if (size >= 8 && RangeOk(dbc.size(), 20, tableBytes + strSize))
+                        {
+                            const size_t strs = 20 + static_cast<size_t>(tableBytes);
                             for (uint32_t r = 0; r < rows; ++r)
                             {
                                 const uint32_t off = U32(dbc, 20 + static_cast<size_t>(r) * size + 4);
@@ -1094,6 +1112,7 @@ namespace
                                     name += static_cast<char>(dbc[k] >= 'a' && dbc[k] <= 'z' ? dbc[k] - 32 : dbc[k]);
                                 displays[U32(dbc, 20 + static_cast<size_t>(r) * size)] = name;
                             }
+                        }
                     }
                     Log("map terrain: GameObjectDisplayInfo.dbc: %u display rows", static_cast<unsigned>(displays.size()));
                 }
@@ -2036,6 +2055,33 @@ void MapObjectsLog(const float at[3], float radius)
 
 bool MapIndoors(const float p[3], char* why, size_t whySize, float* roomBox)
 {
+    // Memoize the linear WMO/triangle scan across repeated calls at the same position and map state
+    // (sunshadows + 2x lampglow call this every frame). g_filesVersion bumps whenever tiles or buildings
+    // change or finish loading, and g_gen bumps on map change.
+    struct IndoorsCache
+    {
+        bool     valid = false;
+        float    p[3] = {};
+        unsigned filesVersion = 0;
+        unsigned gen = 0;
+        size_t   instCount = 0;
+        bool     in = false;
+        bool     hasBox = false;
+        float    box[10] = {};
+        char     why[160] = {};
+    };
+    static IndoorsCache s_cache;
+    if (s_cache.valid && s_cache.filesVersion == g_filesVersion && s_cache.gen == g_gen &&
+        s_cache.instCount == g_insts.size() &&
+        s_cache.p[0] == p[0] && s_cache.p[1] == p[1] && s_cache.p[2] == p[2])
+    {
+        if (s_cache.in && roomBox && s_cache.hasBox)
+            memcpy(roomBox, s_cache.box, sizeof(s_cache.box));
+        if (why)
+            strncpy_s(why, whySize, s_cache.why, _TRUNCATE);
+        return s_cache.in;
+    }
+
     // The group under your feet decides (2026-10-20), as the client's own indoor test does. Before, any room
     // whose box held you counted when one of its triangles lay 1.5 to 40 yards over you: in the Undercity's
     // Trade Quarter the ceiling is 61.5 yards up, and the city counted as outdoors.
@@ -2132,23 +2178,49 @@ bool MapIndoors(const float p[3], char* why, size_t whySize, float* roomBox)
                 over = z;
         }
         in = over > 0.0f;
-        if (in && roomBox && static_cast<size_t>(room) * 6 + 5 < on->m->indoor.size())
+        bool hasBox = false;
+        float box[10] = {};
+        if (in && static_cast<size_t>(room) * 6 + 5 < on->m->indoor.size())
         {
             const float* b = &on->m->indoor[static_cast<size_t>(room) * 6];
             const float mid[3] = { 0.5f * (b[0] + b[3]), 0.5f * (b[1] + b[4]), 0.5f * (b[2] + b[5]) };
             for (int i = 0; i < 3; ++i)
             {
-                roomBox[i] = on->p->pos[i] + mid[0] * on->p->rot[0][i] + mid[1] * on->p->rot[1][i] + mid[2] * on->p->rot[2][i];
-                roomBox[3 + i] = 0.5f * (b[3 + i] - b[i]) + 0.5f;
+                box[i] = on->p->pos[i] + mid[0] * on->p->rot[0][i] + mid[1] * on->p->rot[1][i] + mid[2] * on->p->rot[2][i];
+                box[3 + i] = 0.5f * (b[3 + i] - b[i]) + 0.5f;
             }
-            roomBox[6] = on->p->rot[0][0]; roomBox[7] = on->p->rot[0][1];
-            roomBox[8] = on->p->rot[1][0]; roomBox[9] = on->p->rot[1][1];
+            box[6] = on->p->rot[0][0]; box[7] = on->p->rot[0][1];
+            box[8] = on->p->rot[1][0]; box[9] = on->p->rot[1][1];
+            hasBox = true;
+            if (roomBox)
+                memcpy(roomBox, box, sizeof(box));
         }
         if (in)
             said(*on, "room %d, ceiling %.1f yd up", room, over);
         else
             said(*on, "room %d, nothing over you (on its roof)", room);
+        s_cache.valid = true;
+        s_cache.p[0] = p[0]; s_cache.p[1] = p[1]; s_cache.p[2] = p[2];
+        s_cache.filesVersion = g_filesVersion;
+        s_cache.gen = g_gen;
+        s_cache.instCount = g_insts.size();
+        s_cache.in = in;
+        s_cache.hasBox = hasBox;
+        if (hasBox)
+            memcpy(s_cache.box, box, sizeof(box));
+        strncpy_s(s_cache.why, sizeof(s_cache.why), whyText, _TRUNCATE);
+        if (why)
+            strncpy_s(why, whySize, whyText, _TRUNCATE);
+        return in;
     }
+    s_cache.valid = true;
+    s_cache.p[0] = p[0]; s_cache.p[1] = p[1]; s_cache.p[2] = p[2];
+    s_cache.filesVersion = g_filesVersion;
+    s_cache.gen = g_gen;
+    s_cache.instCount = g_insts.size();
+    s_cache.in = in;
+    s_cache.hasBox = false;
+    strncpy_s(s_cache.why, sizeof(s_cache.why), whyText, _TRUNCATE);
     if (why)
         strncpy_s(why, whySize, whyText, _TRUNCATE);
     return in;

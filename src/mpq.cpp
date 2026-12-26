@@ -21,6 +21,7 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <string>
 
 namespace
@@ -34,6 +35,8 @@ namespace
         short symbol[320];
     };
 
+    constexpr size_t kMaxInflateBytes = 64u << 20;
+
     struct Inflater
     {
         const uint8_t*        in;
@@ -43,8 +46,10 @@ namespace
         std::vector<uint8_t>& out;
         bool                  err = false;
         size_t                start;   // this stream's first byte in `out`: nothing before it is referred to
+        size_t                maxOut;  // maximum bytes this stream may append
 
-        Inflater(const uint8_t* p, size_t n, std::vector<uint8_t>& o) : in(p), inLen(n), out(o), start(o.size()) {}
+        Inflater(const uint8_t* p, size_t n, std::vector<uint8_t>& o, size_t limit)
+            : in(p), inLen(n), out(o), start(o.size()), maxOut(limit) {}
 
         int Bits(int need)
         {
@@ -109,12 +114,12 @@ namespace
         {
             buf = 0;
             cnt = 0;
-            if (pos + 4 > inLen)
+            if (inLen - pos < 4)
                 return false;
             const unsigned len  = in[pos] | (in[pos + 1] << 8);
             const unsigned nlen = in[pos + 2] | (in[pos + 3] << 8);
             pos += 4;
-            if (len != (~nlen & 0xFFFF) || pos + len > inLen)
+            if (len != (~nlen & 0xFFFF) || len > inLen - pos || len > maxOut - (out.size() - start))
                 return false;
             out.insert(out.end(), in + pos, in + pos + len);
             pos += len;
@@ -137,7 +142,11 @@ namespace
                 if (sym < 0 || err)
                     return false;
                 if (sym < 256)
+                {
+                    if (out.size() - start >= maxOut)
+                        return false;
                     out.push_back(static_cast<uint8_t>(sym));
+                }
                 else if (sym == 256)
                     return true;
                 else
@@ -146,6 +155,8 @@ namespace
                     if (sym >= 29)
                         return false;
                     const int len = lbase[sym] + Bits(lext[sym]);
+                    if (err || len < 0 || static_cast<size_t>(len) > maxOut - (out.size() - start))
+                        return false;
                     sym = Decode(distcode);
                     if (sym < 0 || sym >= 30 || err)
                         return false;
@@ -249,12 +260,21 @@ namespace
     };
 
     // A zlib stream (two header bytes, deflate, adler) into `out`, which is appended to.
-    bool Unzlib(const uint8_t* p, size_t n, std::vector<uint8_t>& out)
+    bool Unzlib(const uint8_t* p, size_t n, std::vector<uint8_t>& out, size_t maxOut)
     {
         if (n < 2 || (p[0] & 0x0F) != 8 || ((p[0] << 8) | p[1]) % 31 != 0 || (p[1] & 0x20))
             return false;
-        Inflater f(p + 2, n - 2, out);
-        return f.Run();
+        if (maxOut > kMaxInflateBytes)
+            return false;
+        try
+        {
+            Inflater f(p + 2, n - 2, out, maxOut);
+            return f.Run();
+        }
+        catch (const std::bad_alloc&)
+        {
+            return false;
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -409,7 +429,15 @@ namespace
                 return 0;
             if ((flags & kEncrypted) || cSize > (256u << 20) || fSize > (256u << 20))
                 return -1;
-            std::vector<uint8_t> raw(cSize);
+            std::vector<uint8_t> raw;
+            try
+            {
+                raw.resize(cSize);
+            }
+            catch (const std::bad_alloc&)
+            {
+                return -1;
+            }
             if (cSize && !ReadAt(base + filePos, raw.data(), cSize))
                 return -1;
             out.clear();
@@ -417,20 +445,43 @@ namespace
             {
                 if (fSize > cSize)
                     return -1;
-                out.assign(raw.begin(), raw.begin() + fSize);
+                try
+                {
+                    out.assign(raw.begin(), raw.begin() + fSize);
+                }
+                catch (const std::bad_alloc&)
+                {
+                    return -1;
+                }
                 return 1;
             }
-            out.reserve(fSize);
+            try
+            {
+                out.reserve(fSize);
+            }
+            catch (const std::bad_alloc&)
+            {
+                return -1;
+            }
             auto sector = [&](const uint8_t* p, size_t n, size_t want) {
                 if (n >= want)   // a sector that did not get smaller is stored as it is
                 {
-                    out.insert(out.end(), p, p + want);
+                    try
+                    {
+                        out.insert(out.end(), p, p + want);
+                    }
+                    catch (const std::bad_alloc&)
+                    {
+                        return false;
+                    }
                     return true;
                 }
                 if (!(flags & kCompress) || n < 1 || p[0] != 0x02)
                     return false;   // implode, bzip2 and the rest: not needed for the terrain
+                if (want > kMaxInflateBytes)
+                    return false;
                 const size_t before = out.size();
-                return Unzlib(p + 1, n - 1, out) && out.size() - before == want;
+                return Unzlib(p + 1, n - 1, out, want) && out.size() - before == want;
             };
             if (flags & kSingle)
                 return sector(raw.data(), raw.size(), fSize) ? 1 : -1;
