@@ -5,6 +5,7 @@
 
 #include <windows.h>
 #include <d3d9.h>
+#include "common.h"
 #include "textprotection.h"
 #include "config.h"
 #include <array>
@@ -21,14 +22,46 @@ namespace
     bool g_clearedThisFrame = false;
     bool g_hasCapturedText = false;
     bool g_capturingText = false;
+    bool g_msaaChecked = false;
+    bool g_msaaActive = false;
+    bool g_loggedMsaa = false;
+    uint64_t g_frameIndex = 0;
+
+    constexpr uint64_t kNegativeRecheckFrames = 120;
 
     struct AtlasCheck
     {
         IDirect3DBaseTexture9* texture = nullptr;
-        bool glyphs = false;
+        uint64_t recheckFrame = 0;   // used for non-glyph cooldown cache
     };
     std::array<AtlasCheck, 16> g_atlasChecks{};
+    std::array<AtlasCheck, 32> g_nonGlyphChecks{};
     unsigned g_nextAtlas = 0;
+    unsigned g_nextNonGlyph = 0;
+
+    void UpdateMsaaStatus(IDirect3DDevice9* dev)
+    {
+        g_msaaChecked = false;
+        g_msaaActive = false;
+        if (!dev)
+            return;
+        IDirect3DSurface9* backBuffer = nullptr;
+        if (SUCCEEDED(dev->lpVtbl->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &backBuffer)) && backBuffer)
+        {
+            D3DSURFACE_DESC desc = {};
+            if (SUCCEEDED(backBuffer->lpVtbl->GetDesc(backBuffer, &desc)))
+            {
+                g_msaaChecked = true;
+                g_msaaActive = (desc.MultiSampleType != D3DMULTISAMPLE_NONE);
+            }
+            backBuffer->lpVtbl->Release(backBuffer);
+        }
+        if (g_msaaActive && !g_loggedMsaa)
+        {
+            g_loggedMsaa = true;
+            Log("textprotection: MSAA is active; world-space text protection disabled (requires non-MSAA back buffer)");
+        }
+    }
 
     // Legacy glyph atlases are single-level monochrome ARGB4444 sheets. Require
     // sparse glyph strokes as well as a matching format before redirecting a draw.
@@ -38,7 +71,18 @@ namespace
             return false;
         for (const auto& entry : g_atlasChecks)
             if (entry.texture == base)
-                return entry.glyphs;
+                return true;
+        for (auto& entry : g_nonGlyphChecks)
+        {
+            if (entry.texture == base)
+            {
+                if (g_frameIndex < entry.recheckFrame)
+                    return false;
+                entry.texture->lpVtbl->Release(entry.texture);
+                entry = {};
+                break;
+            }
+        }
 
         auto* texture = reinterpret_cast<IDirect3DTexture9*>(base);
         D3DSURFACE_DESC desc = {};
@@ -77,14 +121,22 @@ namespace
         }
         texture->lpVtbl->UnlockRect(texture, 0);
         const bool glyphs = monochrome && white >= 128 && covered < desc.Width * desc.Height / 2 && strokeRows >= 8;
-        // An atlas can be populated after its first draw, so only cache a positive match.
         if (glyphs)
         {
             auto& entry = g_atlasChecks[g_nextAtlas++ % g_atlasChecks.size()];
             if (entry.texture)
                 entry.texture->lpVtbl->Release(entry.texture);
             base->lpVtbl->AddRef(base);
-            entry = { base, true };
+            entry = { base, 0 };
+        }
+        else
+        {
+            // Non-glyph 256x256 A4R4G4B4 texture: cooldown before re-checking (atlases may populate later).
+            auto& entry = g_nonGlyphChecks[g_nextNonGlyph++ % g_nonGlyphChecks.size()];
+            if (entry.texture)
+                entry.texture->lpVtbl->Release(entry.texture);
+            base->lpVtbl->AddRef(base);
+            entry = { base, g_frameIndex + kNegativeRecheckFrames };
         }
         return glyphs;
     }
@@ -171,10 +223,12 @@ void TextProtectionAttach(const TextProtectionHooks& hooks)
     g_hooks = hooks;
 }
 
-void TextProtectionBeginFrame(IDirect3DDevice9* /*dev*/)
+void TextProtectionBeginFrame(IDirect3DDevice9* dev)
 {
+    ++g_frameIndex;
     g_clearedThisFrame = false;
     g_hasCapturedText = false;
+    UpdateMsaaStatus(dev);
 }
 
 void TextProtectionReset()
@@ -185,7 +239,18 @@ void TextProtectionReset()
             entry.texture->lpVtbl->Release(entry.texture);
         entry = {};
     }
+    for (auto& entry : g_nonGlyphChecks)
+    {
+        if (entry.texture)
+            entry.texture->lpVtbl->Release(entry.texture);
+        entry = {};
+    }
     g_nextAtlas = 0;
+    g_nextNonGlyph = 0;
+    g_frameIndex = 0;
+    g_msaaChecked = false;
+    g_msaaActive = false;
+    g_loggedMsaa = false;
     if (g_compositeState)
     {
         g_compositeState->lpVtbl->Release(g_compositeState);
@@ -225,6 +290,10 @@ bool TextProtectionTryCaptureDraw(IDirect3DDevice9* dev,
     if (!g_cfg.master || !g_cfg.sky.preserveNameColor || g_capturingText || !dev || !inWorld || primCount == 0)
         return false;
     if (prim != D3DPT_TRIANGLELIST && prim != D3DPT_TRIANGLESTRIP)
+        return false;
+    if (!g_msaaChecked)
+        UpdateMsaaStatus(dev);
+    if (g_msaaActive)
         return false;
     if (!IsWorldSpaceTextState(dev))
         return false;
