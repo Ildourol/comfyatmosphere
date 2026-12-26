@@ -2197,7 +2197,7 @@ local ENTRIES = {
 	},
 	{
 		name = "COMFYATMOSPHERE_MSAA",
-		desc = "Hardware Multisample Anti-Aliasing (SetMultisampleFormat): Off (1x), 2x, 4x, or 8x. Click Apply MSAA / Aniso below to apply.",
+		desc = "Hardware Multisample Anti-Aliasing (SetMultisampleFormat): Off (1x), 2x, 4x, or 8x. Click Apply Video below to apply. Note: MSAA > 1x may disable depth-based effects on some drivers/macOS backends.",
 		type = "slider",
 		cvar = "gxMultisample",
 		values = { 1, 2, 4, 8 },
@@ -2775,7 +2775,7 @@ local function AddControls()
 		if category.name == PIXEL_SHADERS and category.options then
 			local options = {};
 			for _, option in ipairs(ENTRIES) do
-				if HasCVar(option.cvar) then
+				if not option.values and option.type ~= "button" and HasCVar(option.cvar) then
 					table.insert(options, option);
 				end
 			end
@@ -3254,8 +3254,16 @@ local window = nil;
 local windowControls = {};
 local windowRefreshing = false;
 local refreshCloudLayout;
+local WindowRefresh;
 local pendingMsaaFormatIndex = nil;
 local msaaFormatSeeded = false;
+
+local VIDEO_RESTART_CVARS = {
+	gxMultisample = true,
+	anisotropic = true,
+	trilinear = true,
+	specular = true,
+};
 
 local function GetSupportedMsaaList()
 	local list = {};
@@ -3264,8 +3272,10 @@ local function GetSupportedMsaaList()
 	end
 	local formats = { GetMultisampleFormats() };
 	local n = table.getn(formats);
-	local targetColor = tonumber(GetCVar("gxColorBits")) or 24;
-	local targetDepth = tonumber(GetCVar("gxDepthBits")) or 24;
+	local okColor, colorVal = pcall(GetCVar, "gxColorBits");
+	local okDepth, depthVal = pcall(GetCVar, "gxDepthBits");
+	local targetColor = (okColor and tonumber(colorVal)) or 24;
+	local targetDepth = (okDepth and tonumber(depthVal)) or 24;
 	local bySamples = {};
 	local i = 1;
 	local fmtIdx = 1;
@@ -3290,6 +3300,30 @@ local function GetSupportedMsaaList()
 	return list;
 end
 
+local function ResetMsaaToValue(value)
+	pendingMsaaFormatIndex = nil;
+	local targetSamples = tonumber(value);
+	if targetSamples == 0 then
+		targetSamples = 1;
+	end
+	local matched = false;
+	if targetSamples then
+		local list = GetSupportedMsaaList();
+		for _, entry in ipairs(list) do
+			if entry.samples == targetSamples then
+				pendingMsaaFormatIndex = entry.formatIndex;
+				msaaFormatSeeded = true;
+				matched = true;
+				break;
+			end
+		end
+	end
+	if not matched then
+		msaaFormatSeeded = false;
+	end
+	SetCVar("gxMultisample", value);
+end
+
 function ComfyAtmosphere_MsaaSupported()
 	return GetMultisampleFormats ~= nil and table.getn(GetSupportedMsaaList()) > 1;
 end
@@ -3298,9 +3332,6 @@ function ComfyAtmosphere_ApplyVideo()
 	local list = GetSupportedMsaaList();
 	if SetMultisampleFormat and pendingMsaaFormatIndex then
 		SetMultisampleFormat(pendingMsaaFormatIndex);
-	end
-	if RestartGx then
-		RestartGx();
 	end
 	local msaaText = GetCVar("gxMultisample") or "1";
 	if GetCurrentMultisampleFormat and table.getn(list) > 0 then
@@ -3311,6 +3342,14 @@ function ComfyAtmosphere_ApplyVideo()
 				break;
 			end
 		end
+	end
+	if RestartGx then
+		RestartGx();
+	end
+	pendingMsaaFormatIndex = nil;
+	msaaFormatSeeded = false;
+	if window then
+		WindowRefresh();
 	end
 	local anisoText = GetCVar("anisotropic") or "1";
 	if DEFAULT_CHAT_FRAME then
@@ -3371,7 +3410,7 @@ local function SyncSpellQualityDefaults()
 	end
 end
 
-local function WindowRefresh()
+WindowRefresh = function()
 	if not window then
 		return;
 	end
@@ -3390,12 +3429,17 @@ local function WindowRefresh()
 			if control.option.cvar == "gxMultisample" then
 				local vals = {};
 				local labels = {};
+				local foundCurFmt = false;
 				for _, entry in ipairs(msaaList) do
 					table.insert(vals, entry.samples);
 					table.insert(labels, entry.samples == 1 and "Off (1x)" or (tostring(entry.samples) .. "x"));
 					if curFmt and entry.formatIndex == curFmt then
 						pendingMsaaFormatIndex = entry.formatIndex;
+						foundCurFmt = true;
 					end
+				end
+				if not foundCurFmt then
+					pendingMsaaFormatIndex = nil;
 				end
 				control.option.values = vals;
 				control.option.minval = 1;
@@ -3533,7 +3577,7 @@ local function WindowTooltip()
 	if this.comfyDisabledReason then
 		GameTooltip:AddLine(this.comfyDisabledReason, GRAY_FONT_COLOR.r, GRAY_FONT_COLOR.g, GRAY_FONT_COLOR.b, 1);
 	end
-	if option.type ~= "checkbutton" and GetCVarDefault then
+	if option.type ~= "checkbutton" and option.type ~= "button" and GetCVarDefault then
 		GameTooltip:AddLine("Right-click to reset to the default.", 0.6, 0.6, 0.6, 1);
 	end
 	GameTooltip:Show();
@@ -3633,12 +3677,13 @@ local function CloudZoneBuild(parent, y)
 	return y;
 end
 
-local function CloudSectionBuild(content, scroll, Add, entryByCvar)
+local function CloudSectionBuild(content, scroll, Add, entryByCvar, tab)
 	local function AddControls(cvars, parent, y)
 		for _, cvar in ipairs(cvars) do
 			local option = entryByCvar[cvar];
 			if option and HasCVar(cvar) then
 				y = Add(option, parent, 0, y, CONTENT_WIDTH);
+				windowControls[table.getn(windowControls)].tab = tab;
 			end
 		end
 		return y;
@@ -3700,6 +3745,35 @@ local function CloudSectionBuild(content, scroll, Add, entryByCvar)
 		group.height = -y;
 	end
 
+	local reset = nil;
+	if GetCVarDefault then
+		reset = CreateFrame("Button", "ComfyAtmosphereWindowReset" .. tab, content, "UIPanelButtonTemplate");
+		reset:SetWidth(120);
+		reset:SetHeight(22);
+		reset:SetText("Reset this page");
+		GreyButton(reset);
+		reset.comfyTab = tab;
+		reset:SetScript("OnClick", function()
+			for _, control in ipairs(windowControls) do
+				if not control.isPresetMirror and control.tab == this.comfyTab and control.option.type ~= "button" and control.option.cvar then
+					local ok, value = pcall(GetCVarDefault, control.option.cvar);
+					if ok and value then
+						SetCVar(control.option.cvar, value);
+					end
+				end
+			end
+			WindowRefresh();
+		end);
+		reset:SetScript("OnEnter", function()
+			GameTooltip:SetOwner(this, "ANCHOR_RIGHT");
+			GameTooltip:SetText("Reset this page", 1, 1, 1);
+			GameTooltip:AddLine("Puts every setting on this page back to its default. Other pages are left as they are.",
+				NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b, 1);
+			GameTooltip:Show();
+		end);
+		reset:SetScript("OnLeave", WindowTooltipHide);
+	end
+
 	refresh = function()
 		local style = HasCVar("comfyCloudStyle") and GetCVar("comfyCloudStyle") or "0";
 		local y = top;
@@ -3740,6 +3814,12 @@ local function CloudSectionBuild(content, scroll, Add, entryByCvar)
 				group.header:Hide();
 				group.body:Hide();
 			end
+		end
+		if reset then
+			reset:ClearAllPoints();
+			reset:SetPoint("TOPLEFT", content, "TOPLEFT", 8, y - 8);
+			reset:Show();
+			y = y - 34;
 		end
 		content:SetHeight(-y + 8);
 		if content:IsVisible() then
@@ -3922,9 +4002,6 @@ local function WindowBuild()
 						pendingMsaaFormatIndex = entry.formatIndex;
 						msaaFormatSeeded = true;
 						outVal = entry.samples;
-						if SetMultisampleFormat and pendingMsaaFormatIndex then
-							SetMultisampleFormat(pendingMsaaFormatIndex);
-						end
 					end
 				end
 				SetCVar(o.cvar, tostring(outVal));
@@ -3941,30 +4018,15 @@ local function WindowBuild()
 					local ok, value = pcall(GetCVarDefault, o.cvar);
 					if ok and value then
 						if o.cvar == "gxMultisample" then
-							pendingMsaaFormatIndex = nil;
-							local targetSamples = tonumber(value);
-							local matched = false;
-							if targetSamples then
-								local list = GetSupportedMsaaList();
-								for _, entry in ipairs(list) do
-									if entry.samples == targetSamples then
-										pendingMsaaFormatIndex = entry.formatIndex;
-										msaaFormatSeeded = true;
-										matched = true;
-										if SetMultisampleFormat then
-											SetMultisampleFormat(entry.formatIndex);
-										end
-										break;
-									end
-								end
-							end
-							if not matched then
-								msaaFormatSeeded = false;
-							end
+							ResetMsaaToValue(value);
+						else
+							SetCVar(o.cvar, value);
 						end
-						SetCVar(o.cvar, value);
 						if o.cvar == "comfySpellQuality" then
 							SyncSpellQualityDefaults();
+						end
+						if VIDEO_RESTART_CVARS[o.cvar] then
+							Say("Reset video setting. Click Apply Video to apply.");
 						end
 						WindowRefresh();
 					end
@@ -4134,7 +4196,7 @@ local function WindowBuild()
 	for t = 1, count do
 		local section = WINDOW_SECTIONS[t];
 		if section[1] == "Clouds" then
-			refreshCloudLayout = CloudSectionBuild(contents[t], scroll, Add, entryByCvar);
+			refreshCloudLayout = CloudSectionBuild(contents[t], scroll, Add, entryByCvar, t);
 		elseif section[1] == "Presets" then
 			local parent = contents[t];
 			local py = heights[t];
@@ -4144,28 +4206,21 @@ local function WindowBuild()
 			hdr1:SetText("Performance Presets");
 			py = py - 18;
 
-			local presets = {
-				{ "verylow", "Very Low", "Minimum GPU load: core effects off, fast view distance." },
-				{ "low",     "Low",      "Light fog, lamps & water with low shadow/volume cost." },
-				{ "medium",  "Medium",   "Balanced FXAA, medium shadows & volumetric light." },
-				{ "high",    "High",     "SMAA, 2048 shadows, full water & sun rays." },
-				{ "ultra",   "Ultra",    "Maximum quality: 4096 shadows, full volumetrics & SMAA." },
-			};
-			for idx = 1, table.getn(presets) do
+			local presets = ComfyAtmosphere_Presets or {};
+			local presetCount = table.getn(presets);
+			for idx = 1, presetCount do
 				local p = presets[idx];
 				local btn = CreateFrame("Button", "ComfyAtmospherePresetBtn" .. idx, parent, "UIPanelButtonTemplate");
-				local isLast = (idx == 5);
-				local col = (idx == 2 or idx == 4) and 1 or 0;
-				local bx = isLast and 4 or (4 + col * 96);
-				local bw = isLast and (CONTENT_WIDTH - 10) or 92;
-				btn:SetWidth(bw);
+				local col = math.mod(idx - 1, 2);
+				local bx = 4 + col * 96;
+				btn:SetWidth(92);
 				btn:SetHeight(20);
 				btn:SetPoint("TOPLEFT", parent, "TOPLEFT", bx, py);
-				btn:SetText(p[2]);
+				btn:SetText(p.label);
 				GreyButton(btn);
-				btn.comfyPresetKey = p[1];
-				btn.comfyPresetTitle = p[2];
-				btn.comfyPresetDesc = p[3];
+				btn.comfyPresetKey = p.key;
+				btn.comfyPresetTitle = p.label;
+				btn.comfyPresetDesc = p.desc or "";
 				btn:SetScript("OnClick", function()
 					if ComfyAtmosphere_ApplyPreset then
 						ComfyAtmosphere_ApplyPreset(this.comfyPresetKey, WindowRefresh);
@@ -4178,7 +4233,7 @@ local function WindowBuild()
 					GameTooltip:Show();
 				end);
 				btn:SetScript("OnLeave", function() GameTooltip:Hide(); end);
-				if col == 1 or isLast then
+				if col == 1 or idx == presetCount then
 					py = py - 24;
 				end
 			end
@@ -4337,10 +4392,10 @@ local function WindowBuild()
 			heights[t] = TimeSectionBuild(contents[t], heights[t], CONTENT_WIDTH, t, windowControls);
 		end
 	end
-	-- A "Reset this page" button at the foot of each non-Clouds page (Clouds manages its own dynamic height).
+	-- A "Reset this page" button at the foot of every page (Clouds manages its own dynamic layout).
 	if GetCVarDefault then
 		for t = 1, count do
-			if WINDOW_SECTIONS[t][1] ~= "Clouds" and WINDOW_SECTIONS[t][1] ~= "Presets" then
+			if WINDOW_SECTIONS[t][1] ~= "Clouds" then
 				local reset = CreateFrame("Button", "ComfyAtmosphereWindowReset" .. t, contents[t], "UIPanelButtonTemplate");
 				reset:SetWidth(120);
 				reset:SetHeight(22);
@@ -4349,38 +4404,56 @@ local function WindowBuild()
 				GreyButton(reset);
 				reset.comfyTab = t;
 				reset:SetScript("OnClick", function()
-					if WINDOW_SECTIONS[this.comfyTab][1] == "Time" then
+					local tabName = WINDOW_SECTIONS[this.comfyTab][1];
+					if tabName == "Time" then
 						TimeSend("lock", TimeOff());
-					else
+						TimeSectionRefresh();
+					elseif tabName == "Presets" then
+						local resetSpellQuality = false;
 						for _, control in ipairs(windowControls) do
-							if not control.isPresetMirror and control.tab == this.comfyTab and control.option.cvar then
+							if control.isPresetMirror and control.option.type ~= "button" and control.option.cvar then
 								local ok, value = pcall(GetCVarDefault, control.option.cvar);
 								if ok and value then
 									if control.option.cvar == "gxMultisample" then
-										pendingMsaaFormatIndex = nil;
-										local targetSamples = tonumber(value);
-										local matched = false;
-										if targetSamples then
-											local list = GetSupportedMsaaList();
-											for _, entry in ipairs(list) do
-												if entry.samples == targetSamples then
-													pendingMsaaFormatIndex = entry.formatIndex;
-													msaaFormatSeeded = true;
-													matched = true;
-													if SetMultisampleFormat then
-														SetMultisampleFormat(entry.formatIndex);
-													end
-													break;
-												end
-											end
-										end
-										if not matched then
-											msaaFormatSeeded = false;
-										end
+										ResetMsaaToValue(value);
+									else
+										SetCVar(control.option.cvar, value);
 									end
-									SetCVar(control.option.cvar, value);
+									if control.option.cvar == "comfySpellQuality" then
+										resetSpellQuality = true;
+									end
 								end
 							end
+						end
+						if resetSpellQuality then
+							SyncSpellQualityDefaults();
+						end
+					else
+						local resetSpellQuality = false;
+						local videoRestartNeeded = false;
+						for _, control in ipairs(windowControls) do
+							if not control.isPresetMirror and control.tab == this.comfyTab and control.option.type ~= "button" and control.option.cvar then
+								local ok, value = pcall(GetCVarDefault, control.option.cvar);
+								if ok and value then
+									if control.option.cvar == "gxMultisample" then
+										ResetMsaaToValue(value);
+									else
+										SetCVar(control.option.cvar, value);
+									end
+									if control.option.cvar == "comfySpellQuality" then
+										resetSpellQuality = true;
+									end
+									if VIDEO_RESTART_CVARS[control.option.cvar] then
+										videoRestartNeeded = true;
+									end
+								end
+							end
+						end
+						if resetSpellQuality then
+							SyncSpellQualityDefaults();
+						end
+						if videoRestartNeeded then
+							Say("Reset video settings. Click Apply Video to apply.");
 						end
 					end
 					WindowRefresh();
@@ -4388,8 +4461,13 @@ local function WindowBuild()
 				reset:SetScript("OnEnter", function()
 					GameTooltip:SetOwner(this, "ANCHOR_RIGHT");
 					GameTooltip:SetText("Reset this page", 1, 1, 1);
-					GameTooltip:AddLine("Puts every setting on this page back to its default. Other pages are left as they are.",
-						NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b, 1);
+					if WINDOW_SECTIONS[this.comfyTab][1] == "Time" then
+						GameTooltip:AddLine("Switch back to Server time.",
+							NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b, 1);
+					else
+						GameTooltip:AddLine("Puts every setting on this page back to its default. Other pages are left as they are.",
+							NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b, 1);
+					end
 					GameTooltip:Show();
 				end);
 				reset:SetScript("OnLeave", WindowTooltipHide);
@@ -4529,13 +4607,20 @@ local function WindowBuild()
 		defaults:SetText(DEFAULTS or "Defaults");
 		GreyButton(defaults);
 		defaults:SetScript("OnClick", function()
+			local resetSpellQuality = false;
 			for _, control in ipairs(windowControls) do
-				if not control.isPresetMirror and control.option.cvar and string.sub(control.option.cvar, 1, 5) == "comfy" then
+				if not control.isPresetMirror and control.option.type ~= "button" and control.option.cvar and string.sub(control.option.cvar, 1, 5) == "comfy" then
 					local ok, value = pcall(GetCVarDefault, control.option.cvar);
 					if ok and value then
 						SetCVar(control.option.cvar, value);
+						if control.option.cvar == "comfySpellQuality" then
+							resetSpellQuality = true;
+						end
 					end
 				end
+			end
+			if resetSpellQuality then
+				SyncSpellQualityDefaults();
 			end
 			WindowRefresh();
 		end);
