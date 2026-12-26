@@ -1267,8 +1267,62 @@ namespace
 
     void AnimateObjects(double now)
     {
-        for (ObjRec& o : g_objects)
+        auto updateUnseen = [&](ObjRec& o, const M2Anim& m)
         {
+            if (!o.timed)
+                return;
+            // The parts the client did not draw, turned from their last draw to now.
+            for (auto& kv : o.parts)
+            {
+                Entry& e = kv.second;
+                if (e.lastSeen == now)
+                    continue;
+                const auto it = o.anims.find(kv.first);
+                if (it == o.anims.end())
+                    continue;
+                ObjRec::PartAnim& pa = it->second;
+                PartBones(m, e, pa);
+                if (pa.seq < 0 || pa.bones.empty() || pa.base.size() != e.consts.size())
+                    continue;
+                for (size_t j = 0; j < pa.bones.size(); ++j)
+                {
+                    const int b = pa.bones[j];
+                    const size_t k = (31 + 3 * (pa.slot0 + j)) * 4;
+                    if (b < 0 || !m.bones[b].moves || k + 12 > pa.base.size())
+                        continue;
+                    float then[12], nowM[12], inv[12], turn[12];
+                    M2AnimBone(m, b, pa.seq, pa.ms, then);
+                    M2AnimBone(m, b, o.seq, o.ms, nowM);
+                    Inv34(then, inv);
+                    Mul34(inv, nowM, turn);
+                    Mul34(&pa.base[k], turn, &e.consts[k]);
+                }
+            }
+        };
+        auto finishNoSearch = [&](ObjRec& o, float err, const std::vector<ObjRec::Obs>& obs)
+        {
+            o.syncErr = err;
+            o.timed = false;
+            o.prevObs = obs;
+            o.prevAt = now;
+            for (auto& kv : o.parts)
+                if (kv.second.lastSeen == now)
+                {
+                    ObjRec::PartAnim& pa = o.anims[kv.first];
+                    pa.seq = -1;
+                    pa.ms = o.ms;
+                }
+        };
+        // At most one full pose search per frame: pick the most overdue object (smallest searchedAt)
+        // so multiple units entering view or desyncing together cannot stack into 20-31 ms spikes.
+        size_t searchIdx = g_objects.size();
+        const M2Anim* searchM = nullptr;
+        float searchErr = 1e9f;
+        double searchAt = 1e30;
+        std::vector<ObjRec::Obs> searchObs;
+        for (size_t oi = 0; oi < g_objects.size(); ++oi)
+        {
+            ObjRec& o = g_objects[oi];
             if (o.parts.empty())
                 continue;
             const M2Anim* m = ObjAnim(o);
@@ -1369,32 +1423,23 @@ namespace
                                 consider(o.seq, t, ObsError(*m, obs, o.seq, t));
                     }
                 }
-                if (bestErr > kSyncErr && now - o.searchedAt > 0.5)   // everywhere, at most twice a second
+                if (bestErr > kSyncErr && now - o.searchedAt > 0.5)   // deferred: at most one full search per frame
                 {
-                    o.searchedAt = now;
-                    ++o.searches;
-                    const bool prev = !o.prevObs.empty() && now - o.prevAt < 0.5;
-                    const float dt = static_cast<float>((now - o.prevAt) * 1000.0);
-                    bestErr = 1e9f;
-                    bestSeq = -1;
-                    const auto both = [&](int q, float t) {
-                        float e = ObsError(*m, obs, q, t);
-                        if (prev && t - dt >= static_cast<float>(m->seqs[q].start))
-                            e = 0.5f * (e + ObsError(*m, o.prevObs, q, t - dt));
-                        return e;
-                    };
-                    for (size_t q = 0; q < m->seqs.size(); ++q)
-                        for (float t = static_cast<float>(m->seqs[q].start); t <= static_cast<float>(m->seqs[q].end);
-                             t += 10.0f)
-                            consider(static_cast<int>(q), t, both(static_cast<int>(q), t));
-                    if (bestSeq >= 0)
+                    if (o.searchedAt < searchAt)
                     {
-                        const int q = bestSeq;
-                        const float mid = bestMs;
-                        for (float t = mid - 10.0f; t <= mid + 10.0f; t += 1.0f)
-                            if (t >= static_cast<float>(m->seqs[q].start) && t <= static_cast<float>(m->seqs[q].end))
-                                consider(q, t, both(q, t));
+                        if (searchIdx < g_objects.size())
+                            finishNoSearch(g_objects[searchIdx], searchErr, searchObs);
+                        searchIdx = oi;
+                        searchM = m;
+                        searchErr = bestErr;
+                        searchAt = o.searchedAt;
+                        searchObs = std::move(obs);
                     }
+                    else
+                    {
+                        finishNoSearch(o, bestErr, obs);
+                    }
+                    continue;
                 }
                 o.syncErr = bestErr;
                 if (bestSeq >= 0 && bestErr <= kSyncErr)
@@ -1417,35 +1462,65 @@ namespace
                         pa.ms = o.ms;
                     }
             }
-            if (!o.timed)
-                continue;
-            // The parts the client did not draw, turned from their last draw to now.
-            for (auto& kv : o.parts)
-            {
-                Entry& e = kv.second;
-                if (e.lastSeen == now)
-                    continue;
-                const auto it = o.anims.find(kv.first);
-                if (it == o.anims.end())
-                    continue;
-                ObjRec::PartAnim& pa = it->second;
-                PartBones(*m, e, pa);
-                if (pa.seq < 0 || pa.bones.empty() || pa.base.size() != e.consts.size())
-                    continue;
-                for (size_t j = 0; j < pa.bones.size(); ++j)
+            updateUnseen(o, *m);
+        }
+        if (searchIdx < g_objects.size() && searchM)
+        {
+            ObjRec& o = g_objects[searchIdx];
+            const M2Anim* m = searchM;
+            o.searchedAt = now;
+            ++o.searches;
+            const bool prev = !o.prevObs.empty() && now - o.prevAt < 0.5;
+            const float dt = static_cast<float>((now - o.prevAt) * 1000.0);
+            int bestSeq = -1;
+            float bestMs = 0.0f, bestErr = 1e9f;
+            const auto consider = [&](int q, float t, float e) {
+                if (e < bestErr)
                 {
-                    const int b = pa.bones[j];
-                    const size_t k = (31 + 3 * (pa.slot0 + j)) * 4;
-                    if (b < 0 || !m->bones[b].moves || k + 12 > pa.base.size())
-                        continue;
-                    float then[12], nowM[12], inv[12], turn[12];
-                    M2AnimBone(*m, b, pa.seq, pa.ms, then);
-                    M2AnimBone(*m, b, o.seq, o.ms, nowM);
-                    Inv34(then, inv);
-                    Mul34(inv, nowM, turn);
-                    Mul34(&pa.base[k], turn, &e.consts[k]);
+                    bestErr = e;
+                    bestSeq = q;
+                    bestMs = t;
                 }
+            };
+            const auto both = [&](int q, float t) {
+                float e = ObsError(*m, searchObs, q, t);
+                if (prev && t - dt >= static_cast<float>(m->seqs[q].start))
+                    e = 0.5f * (e + ObsError(*m, o.prevObs, q, t - dt));
+                return e;
+            };
+            for (size_t q = 0; q < m->seqs.size(); ++q)
+                for (float t = static_cast<float>(m->seqs[q].start); t <= static_cast<float>(m->seqs[q].end);
+                     t += 10.0f)
+                    consider(static_cast<int>(q), t, both(static_cast<int>(q), t));
+            if (bestSeq >= 0)
+            {
+                const int q = bestSeq;
+                const float mid = bestMs;
+                for (float t = mid - 10.0f; t <= mid + 10.0f; t += 1.0f)
+                    if (t >= static_cast<float>(m->seqs[q].start) && t <= static_cast<float>(m->seqs[q].end))
+                        consider(q, t, both(q, t));
             }
+            o.syncErr = bestErr;
+            if (bestSeq >= 0 && bestErr <= kSyncErr)
+            {
+                o.timed = true;
+                o.seq = bestSeq;
+                o.ms = bestMs;
+                o.clockAt = now;
+                ++o.syncs;
+            }
+            else
+                o.timed = false;
+            o.prevObs = std::move(searchObs);
+            o.prevAt = now;
+            for (auto& kv : o.parts)
+                if (kv.second.lastSeen == now)
+                {
+                    ObjRec::PartAnim& pa = o.anims[kv.first];
+                    pa.seq = o.timed ? o.seq : -1;
+                    pa.ms = o.ms;
+                }
+            updateUnseen(o, *m);
         }
     }
 
@@ -4239,6 +4314,15 @@ void ShadowWorldEnded(IDirect3DDevice9* dev)
     for (const ObjRec& o : g_objects)
         for (const auto& kv : o.parts)
             replayList.push_back({ &kv.second, doLeaves && isLeaf(kv.second) });
+    // Sort by (vs, vb, ib, tex0) so per-pass state-diff tracking hits consecutive draws.
+    std::sort(replayList.begin(), replayList.end(), [](const ReplayItem& a, const ReplayItem& b) {
+        const Rec& ra = a.e->rec;
+        const Rec& rb = b.e->rec;
+        if (ra.vs != rb.vs) return ra.vs < rb.vs;
+        if (ra.vb[0] != rb.vb[0]) return ra.vb[0] < rb.vb[0];
+        if (ra.ib != rb.ib) return ra.ib < rb.ib;
+        return ra.tex0 < rb.tex0;
+    });
     BenchProfEnd(kProfPrep, profPrep);
     const unsigned long long profPasses = BenchProfBegin();
     for (int pass = 0; pass < 7; ++pass)
@@ -4463,9 +4547,27 @@ void ShadowWorldEnded(IDirect3DDevice9* dev)
             float c[16];
             ToRegisters(m, c);
             const UINT regs = (std::min)(static_cast<UINT>(e.consts.size() / 4), (std::max)(e.rec.nregsOwn, 34u));
-            d->SetVertexShaderConstantF(dev, 0, e.consts.data(), regs);
-            bytesNow[pass] += static_cast<unsigned long long>(regs) * 16;
-            d->SetVertexShaderConstantF(dev, 2, c, 4);
+            // Patch registers 2..5 in a staging copy so each draw makes a single SetVertexShaderConstantF call.
+            if (regs >= 2)
+            {
+                const UINT uploadRegs = (std::max)(regs, 6u);
+                static std::vector<float> staged;
+                staged.resize(static_cast<size_t>(uploadRegs) * 4);
+                memcpy(staged.data(), e.consts.data(), static_cast<size_t>(regs) * 16);
+                memcpy(staged.data() + 8, c, 16 * sizeof(float));
+                d->SetVertexShaderConstantF(dev, 0, staged.data(), uploadRegs);
+                bytesNow[pass] += static_cast<unsigned long long>(uploadRegs) * 16;
+            }
+            else
+            {
+                if (regs > 0)
+                {
+                    d->SetVertexShaderConstantF(dev, 0, e.consts.data(), regs);
+                    bytesNow[pass] += static_cast<unsigned long long>(regs) * 16;
+                }
+                d->SetVertexShaderConstantF(dev, 2, c, 4);
+                bytesNow[pass] += 4 * 16;
+            }
             if (r.vs != lastVs)
             {
                 d->SetVertexShader(dev, r.vs);
