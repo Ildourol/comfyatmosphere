@@ -2475,11 +2475,23 @@ local ENTRIES = {
 	},
 	{
 		name = "COMFYATMOSPHERE_CLOUD_RENDERSCALE",
-		desc = "Offscreen render resolution scale for clouds, in percent. Lower cuts GPU shader cost. Available with MSAA off.",
+		desc = "Offscreen render resolution scale for clouds, in percent. Lower cuts GPU shader cost. Available with MSAA off (after Apply Video).",
 		type = "slider",
 		cvar = "comfyCloudRenderScale",
 		dependency = { "comfyClouds", "1" },
-		isEnabled = function() return (tonumber(GetCVar("gxMultisample")) or 1) <= 1; end,
+		isEnabled = function()
+			if GetCurrentMultisampleFormat and GetMultisampleFormats then
+				local curFmt = GetCurrentMultisampleFormat();
+				if curFmt and curFmt >= 1 then
+					local formats = { GetMultisampleFormats() };
+					local samples = formats[(curFmt - 1) * 3 + 3];
+					if samples then
+						return samples <= 1;
+					end
+				end
+			end
+			return (tonumber(GetCVar("gxMultisample")) or 1) <= 1;
+		end,
 		minval = 25,
 		maxval = 100,
 		step = 5,
@@ -4469,9 +4481,8 @@ local function WindowBuild()
 		defaults:SetText(DEFAULTS or "Defaults");
 		GreyButton(defaults);
 		defaults:SetScript("OnClick", function()
-			pendingMsaaFormatIndex = nil;
 			for _, control in ipairs(windowControls) do
-				if not control.isPresetMirror and control.option.cvar then
+				if not control.isPresetMirror and control.option.cvar and string.sub(control.option.cvar, 1, 5) == "comfy" then
 					local ok, value = pcall(GetCVarDefault, control.option.cvar);
 					if ok and value then
 						SetCVar(control.option.cvar, value);

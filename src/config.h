@@ -227,7 +227,7 @@ struct VolumeSettings
                                     // maxDistance, where a thin canopy can fall between two samples.
                                     // 96 until 2026-09-24; with the noise turned each frame and the
                                     // last frame kept, 64 looked the same in game
-    float smooth       = 0.85f;     // 0..0.95: how much of the last frame's glow is kept. The march is
+    float smooth       = 0.88f;     // 0..0.95: how much of the last frame's glow is kept. The march is
                                     // noisy and the map changes under it, and the light jittered as you
                                     // walked. The last frame is moved with the camera before it is
                                     // blended in, so a turn does not smear. 0 also stops the noise
@@ -406,7 +406,7 @@ struct LampSettings
                                     // drawn (2026-10-01) the air between them washed out. Indoor Lamps, in percent
     float density      = 0.03f;     // how much the air scatters a lamp's light, per yard
     float day          = 51.0f;     // % of the night strength by day (Lamps by Day), by [night] dusk, dawn and fade
-    float maxDistance  = 120.0f;    // yards: a light further away than this adds nothing
+    float maxDistance  = 85.0f;     // yards: a light further away than this adds nothing
     int   maxLights    = 16;        // the most lights one screen tile draws, nearest first, 1..32 (lampglow.cpp)
     float keep         = 2.0f;      // seconds a light on screen may go unseen before it fades out. A light
                                     // off screen is kept: the client draws a lamp's sprite only while the
@@ -665,7 +665,7 @@ struct CloudSettings
     float zoneBlendSpeed = 0.6f; // Fallback default for per-property zone*BlendSpeed keys during INI load only.
     float zoneDarkenBlendSpeed = 0.6f;
     float zoneSpeedBlendSpeed  = 0.6f;
-    float zoneCoverageBlendSpeed = 0.6f;
+    float zoneCoverageBlendSpeed = 0.02f;
     float zoneTintMixBlendSpeed  = 0.6f;
     float zoneWeatherBlendSpeedMultBlendSpeed = 0.6f;
     bool  areaLog        = false;
@@ -705,7 +705,7 @@ struct WaterSettings
     float jumpRipple = 4.0f;     // 0..6: how deep the ring is where someone lands in the water from a jump or a fall,
                                  // for a landing at 8 yards a second (Jump Ripple); 0 is none
     float wetSand   = 0.45f;     // 0..1: how much darker the sand is where the water reaches (Wet Sand)
-    float wetSandReach = 250.0f; // yards: the wet sand fades out over the second half of this distance from the
+    float wetSandReach = 150.0f; // yards: the wet sand fades out over the second half of this distance from the
                                  // camera (Wet Sand Distance, 2026-10-13)
     // The surface (2026-10-02): the water drawn by us in place of the game's: its colour by the real depth, the
     // sky in it, the sun's glint, small waves, whitecaps far out.

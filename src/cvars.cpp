@@ -788,7 +788,12 @@ namespace
         case kCloudHideOriginal:  snprintf(out, cap, "%d", s.sky.hideOriginalClouds ? 1 : 0); break;
         case kCloudDynamicSun:    snprintf(out, cap, "%d", s.clouds.useDynamicSun ? 1 : 0); break;
         case kCloudColorSource:   snprintf(out, cap, "%d", s.clouds.colorSource); break;
-        case kCloudDayEnabled:    snprintf(out, cap, "%d", s.clouds.dayTransparency != 0 ? 1 : 0); break;
+        case kCloudDayEnabled:
+        {
+            const bool on = s.clouds.dayTransparency < 0 ? (s.clouds.style == 1) : (s.clouds.dayTransparency > 0);
+            snprintf(out, cap, "%d", on ? 1 : 0);
+            break;
+        }
         case kNightDarknessOn:    snprintf(out, cap, "%d", s.night.enabled ? 1 : 0); break;
         case kNightSky:           snprintf(out, cap, "%.0f", s.night.sky * 100.0f); break;          // percent
         case kNightWeatherCompat: snprintf(out, cap, "%d", s.night.weatherCompat ? 1 : 0); break;
@@ -812,13 +817,13 @@ namespace
         if (c[kRays].seen)           s.rays.enabled    = c[kRays].value != 0.0f;
         if (c[kRaysStrength].seen)   s.rays.strength   = Clamp(c[kRaysStrength].value, 0.0f, 100.0f);
         if (c[kNightStrength].seen)  s.night.strength  = Clamp(c[kNightStrength].value, 0.0f, 100.0f);
-        if (c[kRaysSoften].seen)     s.rays.soften     = Clamp(c[kRaysSoften].value, 0.0f, 16.0f);
-        if (c[kRaysSmooth].seen)     s.rays.smooth     = Clamp(c[kRaysSmooth].value * 0.01f, 0.0f, 0.9f);
+        if (c[kRaysSoften].seen)     s.rays.soften     = Clamp(c[kRaysSoften].value, 0.0f, 32.0f);
+        if (c[kRaysSmooth].seen)     s.rays.smooth     = Clamp(c[kRaysSmooth].value * 0.01f, 0.0f, 0.95f);
         if (c[kShadowResolution].seen)
             s.shadow.size = 512 << static_cast<int>(Clamp(c[kShadowResolution].value, 1.0f, 3.0f) + 0.5f);
         if (c[kShadowSoftness].seen) s.sunShadows.softness = Clamp(c[kShadowSoftness].value, 0.0f, 8.0f);
         if (c[kShadowEvery].seen)    s.shadow.mapEvery = static_cast<int>(Clamp(c[kShadowEvery].value, 1.0f, 8.0f) + 0.5f);
-        if (c[kShadowNear].seen)     s.shadow.nearRange = Clamp(c[kShadowNear].value, 16.0f, 128.0f);
+        if (c[kShadowNear].seen)     s.shadow.nearRange = Clamp(c[kShadowNear].value, 0.0f, 200.0f);
         if (c[kSunShadows].seen)     s.sunShadows.enabled = c[kSunShadows].value != 0.0f;
         if (c[kSunShadowStrength].seen) s.sunShadows.strength = Clamp(c[kSunShadowStrength].value, 0.0f, 100.0f);
         if (c[kMaster].seen)         s.master          = c[kMaster].value != 0.0f;
@@ -880,7 +885,7 @@ namespace
         if (c[kGrass].seen)          s.grass.enabled = c[kGrass].value != 0.0f;
         if (c[kGrassWind].seen)      s.grass.scale = Clamp(c[kGrassWind].value * 0.01f, 0.0f, 5.0f);
         if (c[kGrassSpeed].seen)     s.grass.speed = Clamp(c[kGrassSpeed].value * 0.1f, 0.0f, 20.0f);
-        if (c[kGrassLean].seen)      s.grass.lean = Clamp(c[kGrassLean].value * 0.01f, 0.0f, 2.0f);
+        if (c[kGrassLean].seen)      s.grass.lean = Clamp(c[kGrassLean].value * 0.01f, -2.0f, 2.0f);
         if (c[kGrassWave].seen)      s.grass.wavelength = Clamp(c[kGrassWave].value, 0.5f, 200.0f);
         if (c[kGrassWindDir].seen)   s.grass.directionDeg = Clamp(c[kGrassWindDir].value, 0.0f, 360.0f);
         if (c[kGrassParting].seen)   s.grass.forceCenter = Clamp(c[kGrassParting].value * 0.01f, 0.0f, 3.0f);
@@ -906,7 +911,7 @@ namespace
         if (c[kCloudScale].seen)     s.clouds.scale = Clamp(c[kCloudScale].value, 200.0f, 50000.0f);
         if (c[kCloudLayerSoftness].seen) s.clouds.layerSoftness = Clamp(c[kCloudLayerSoftness].value * 0.01f, 0.0f, 1.0f);
         if (c[kCloudCutoutWidth].seen) s.clouds.cutoutWidth = Clamp(c[kCloudCutoutWidth].value * 0.01f, 0.0f, 1.0f);
-        if (c[kCloudShapeSize].seen) s.clouds.shapeSize = Clamp(c[kCloudShapeSize].value * 0.5f, 250.0f, 5000.0f);
+        if (c[kCloudShapeSize].seen) s.clouds.shapeSize = Clamp(c[kCloudShapeSize].value * 0.5f, 50.0f, 5000.0f);
         if (c[kCloudReshape].seen)   s.clouds.reshape = Clamp(c[kCloudReshape].value * 0.01f, 0.0f, 1.0f);
         if (c[kCloudPuffiness].seen) s.clouds.puffiness = Clamp(c[kCloudPuffiness].value * 0.01f, 0.0f, 1.0f);
         if (c[kCloudShapesOn].seen)  s.clouds.shapesOn = c[kCloudShapesOn].value != 0.0f;
@@ -914,8 +919,8 @@ namespace
         if (c[kWaterSwashHeight].seen) s.water.swashHeight = Clamp(c[kWaterSwashHeight].value * 0.01f, 0.0f, 1.0f);
         if (c[kWaterSwashLength].seen) s.water.swashLength = Clamp(c[kWaterSwashLength].value, 5.0f, 200.0f);
         if (c[kWaterSwashSpeed].seen)  s.water.swashSpeed  = Clamp(c[kWaterSwashSpeed].value * 0.01f, 0.1f, 4.0f);
-        if (c[kVolumeDensity].seen)  s.volume.density  = Clamp(c[kVolumeDensity].value * 0.001f, 0.0f, 0.05f);
-        if (c[kVolumeDistance].seen) s.volume.maxDistance = Clamp(c[kVolumeDistance].value, 20.0f, 1000.0f);
+        if (c[kVolumeDensity].seen)  s.volume.density  = Clamp(c[kVolumeDensity].value * 0.001f, 0.0f, 1.0f);
+        if (c[kVolumeDistance].seen) s.volume.maxDistance = Clamp(c[kVolumeDistance].value, 1.0f, 1000.0f);
         if (c[kVolumeDirection].seen) s.volume.anisotropy = Clamp(c[kVolumeDirection].value * 0.001f, 0.0f, 0.95f);
         if (c[kShadowsWorld].seen)   s.sunShadows.world = c[kShadowsWorld].value != 0.0f;
         if (c[kShadowsTerrain].seen)   s.sunShadows.worldTerrain   = c[kShadowsTerrain].value != 0.0f;
@@ -1065,8 +1070,8 @@ namespace
 
         // Extended performance and scalability overrides:
         if (c[kLampMaxLights].seen)     s.lamps.maxLights = static_cast<int>(Clamp(c[kLampMaxLights].value, 1.0f, 32.0f) + 0.5f);
-        if (c[kLampMaxDist].seen)       s.lamps.maxDistance = Clamp(c[kLampMaxDist].value, 20.0f, 500.0f);
-        if (c[kShadowRange].seen)       s.shadow.range = Clamp(c[kShadowRange].value, 50.0f, 1000.0f);
+        if (c[kLampMaxDist].seen)       s.lamps.maxDistance = Clamp(c[kLampMaxDist].value, 5.0f, 1000.0f);
+        if (c[kShadowRange].seen)       s.shadow.range = Clamp(c[kShadowRange].value, 5.0f, 1000.0f);
         if (c[kShadowMidRange].seen)    s.shadow.midRange = Clamp(c[kShadowMidRange].value, 0.0f, 250.0f);
         if (c[kShadowMinTriangles].seen) s.shadow.minTriangles = static_cast<int>(Clamp(c[kShadowMinTriangles].value, 0.0f, 2000.0f) + 0.5f);
         if (c[kShadowFarEvery].seen)    s.shadow.farEvery = static_cast<int>(Clamp(c[kShadowFarEvery].value, 1.0f, 8.0f) + 0.5f);
@@ -1079,12 +1084,12 @@ namespace
             s.volume.steps = static_cast<int>(Clamp(c[kVolumeSteps].value, 8.0f, 128.0f) + 0.5f);
         if (c[kVolumeDownscale].seen &&
             (s.volume.quality >= 3 || (c[kVolumeDownscale].changeSeq > 0 && c[kVolumeDownscale].changeSeq > c[kVolumeQuality].changeSeq)))
-            s.volume.downscale = static_cast<int>(Clamp(c[kVolumeDownscale].value, 1.0f, 4.0f) + 0.5f);
+            s.volume.downscale = static_cast<int>(Clamp(c[kVolumeDownscale].value, 1.0f, 8.0f) + 0.5f);
         if (c[kVolumeBlur].seen)        s.volume.blur = (c[kVolumeBlur].value != 0.0f);
         if (c[kVolumeOcclusion].seen)   s.volume.occlusion = (c[kVolumeOcclusion].value != 0.0f);
         if (c[kVolumeSmooth].seen)      s.volume.smooth = Clamp(c[kVolumeSmooth].value * 0.01f, 0.0f, 0.95f);
         if (c[kVolumeLeafShade].seen)   s.volume.leafShade = Clamp(c[kVolumeLeafShade].value * 0.01f, 0.0f, 1.0f);
-        if (c[kShadowMidEvery].seen)      s.shadow.midEvery = static_cast<int>(Clamp(c[kShadowMidEvery].value, 1.0f, 4.0f) + 0.5f);
+        if (c[kShadowMidEvery].seen)      s.shadow.midEvery = static_cast<int>(Clamp(c[kShadowMidEvery].value, 1.0f, 8.0f) + 0.5f);
         if (c[kShadowTerrainLeaves].seen) s.shadow.terrainLeaves = (c[kShadowTerrainLeaves].value != 0.0f);
         if (c[kShadowHorizonDepth].seen)  s.shadow.horizonDepth = Clamp(c[kShadowHorizonDepth].value, 0.0f, 5000.0f);
         if (c[kAaMode].seen)              s.aa.mode = static_cast<int>(Clamp(c[kAaMode].value, 0.0f, 2.0f) + 0.5f);
@@ -1120,9 +1125,14 @@ namespace
             s.clouds.colorSource = static_cast<int>(Clamp(c[kCloudColorSource].value, 0.0f, 6.0f) + 0.5f);
         if (c[kCloudHideOriginal].seen) s.sky.hideOriginalClouds = (c[kCloudHideOriginal].value != 0.0f);
         if (c[kCloudDynamicSun].seen)   s.clouds.useDynamicSun = (c[kCloudDynamicSun].value != 0.0f);
-        if (s.clouds.style == 1 && c[kCloudDayEnabled].seen &&
-            (c[kCloudDayEnabled].value != 0.0f) != (s.clouds.dayTransparency != 0))
-            s.clouds.dayTransparency = c[kCloudDayEnabled].value != 0.0f ? 1 : 0;
+        if (s.clouds.style == 1 && c[kCloudDayEnabled].seen)
+        {
+            const bool effectiveDayTrans = s.clouds.dayTransparency < 0
+                ? (s.clouds.style == 1)
+                : (s.clouds.dayTransparency > 0);
+            if ((c[kCloudDayEnabled].value != 0.0f) != effectiveDayTrans)
+                s.clouds.dayTransparency = c[kCloudDayEnabled].value != 0.0f ? 1 : 0;
+        }
 #define CLOUD_APPLY(key, field, ini, lo, hi) if (c[kCloudExtra##key].seen) s.field = Clamp(c[kCloudExtra##key].value, lo, hi);
         CLOUD_FLOAT_CONTROLS(CLOUD_APPLY)
 #undef CLOUD_APPLY
@@ -1194,8 +1204,11 @@ namespace
         collect(kCloudTintMix, "clouds.tintMix", live.clouds.tintMix, g_base.clouds.tintMix);
         collect(kCloudDynamicSun, "clouds.useDynamicSun", live.clouds.useDynamicSun, g_base.clouds.useDynamicSun);
         collect(kCloudRainDarken, "clouds.rainDarken", live.clouds.rainDarken, g_base.clouds.rainDarken);
+        const int baseDayTrans = g_base.clouds.dayTransparency < 0
+            ? (g_base.clouds.style == 1 ? 1 : 0)
+            : (g_base.clouds.dayTransparency > 0 ? 1 : 0);
         collect(kCloudDayEnabled, "clouds.dayTransparency", g_slots[kCloudDayEnabled].value != 0.0f ? 1 : 0,
-                g_base.clouds.dayTransparency);
+                baseDayTrans);
         collect(kCloudDayTrans, "clouds.dayTransparencyAmount", live.clouds.dayTransparencyAmount, g_base.clouds.dayTransparencyAmount);
         collect(kCloudLayer2, "cloudsLayer2.enabled", live.clouds.layer2.enabled, g_base.clouds.layer2.enabled);
         collect(kCloudLayer3, "cloudsLayer3.enabled", live.clouds.layer3.enabled, g_base.clouds.layer3.enabled);
