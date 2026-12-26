@@ -59,6 +59,11 @@ namespace
             nx /= cw;
             ny /= cw;
         }
+        else if (fabsf(nx) <= 1e-6f && fabsf(ny) <= 1e-6f)
+        {
+            nx = 0.0f;
+            ny = -1.0f;
+        }
         // The box the edge dots stay in: clear of the action bars at the bottom of the screen.
         constexpr float kSide = 0.94f, kTop = 0.94f, kBottom = 0.70f;
         edge = cw <= 1e-4f || fabsf(nx) > kSide || ny > kTop || ny < -kBottom;

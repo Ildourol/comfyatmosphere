@@ -539,7 +539,7 @@ bool ClientHour(float& hour)
         float f = 0.0f;
         if (!b.clockAddr || !SafeCopy(static_cast<uintptr_t>(b.clockAddr + Slide()), &f, 4))
             return false;
-        if (!(f >= 0.0f && f <= 1.0f))
+        if (!(f >= 0.0f && f < 1.0f))
             return false;
         hour = f * 24.0f;
         return true;

@@ -78,7 +78,9 @@ namespace
         if (!VirtualProtect(reinterpret_cast<void*>(at), len, PAGE_EXECUTE_READWRITE, &prot))
             return false;
         memcpy(reinterpret_cast<void*>(at), code, len);
-        VirtualProtect(reinterpret_cast<void*>(at), len, prot, &prot);
+        DWORD unused = 0;
+        if (!VirtualProtect(reinterpret_cast<void*>(at), len, prot, &unused))
+            Log("weather: restoring page protection at 0x%08X failed (%lu)", static_cast<DWORD>(at), GetLastError());
         FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(at), len);
         return true;
     }

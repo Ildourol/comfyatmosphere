@@ -112,9 +112,16 @@ void MemTraceReport(const char* when)
     const long long total = g_total, count = g_count;
     ReleaseSRWLockShared(&g_lock);
 
-    wchar_t path[MAX_PATH];
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    wcscpy_s(wcsrchr(path, L'\\') + 1, MAX_PATH - (wcsrchr(path, L'\\') + 1 - path), L"Logs\\comfyatmos-memtrace.log");
+    wchar_t path[MAX_PATH] = {};
+    const DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    wchar_t* slash = (len > 0 && len < MAX_PATH) ? wcsrchr(path, L'\\') : nullptr;
+    if (!slash)
+        return;
+    constexpr wchar_t kLogName[] = L"Logs\\comfyatmos-memtrace.log";
+    const size_t avail = MAX_PATH - static_cast<size_t>(slash + 1 - path);
+    if (avail < sizeof(kLogName) / sizeof(kLogName[0]))
+        return;
+    wcscpy_s(slash + 1, avail, kLogName);
     FILE* f = nullptr;
     if (_wfopen_s(&f, path, L"a") != 0 || !f)
         return;

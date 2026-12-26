@@ -191,6 +191,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             g_psBright = MakeEither(dev, kBrightHlsl, "cover_bright");
             // ps_2_b only (2026-10-07): it takes 81 arithmetic slots, past ps_2_0's 64, so that try always failed.
             g_psDepth  = MakePixelShader(dev, kDepthHlsl, "cover_depth", "ps_2_b");
+            if (!g_psDepth)
+                g_psDepth = MakePixelShader(dev, kDepthHlsl, "cover_depth", "ps_3_0");
             g_psEase   = MakePixelShader(dev, kEaseHlsl, "cover_ease", "ps_2_0");
         }
         if (!g_psBright || !g_psDepth || !g_psEase || g_failed)
@@ -285,15 +287,24 @@ IDirect3DTexture9* CoverMeasure(IDirect3DDevice9* dev, CoverSlot slot, const Cov
         c[8 + 4 * i + 1] = sinf(a) * k;
     }
 
+    IDirect3DTexture9* const s1 = in.sky ? in.sky : (in.scene ? in.scene : in.depth);
     d->SetVertexShader(dev, nullptr);
     d->SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_TEX1);
     d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, FALSE);
     d->SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0xF);
-    d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(in.sky ? in.sky : in.scene));
-    SamplerClamp(dev, 1, D3DTEXF_LINEAR);
-    SamplerClamp(dev, 0, byDepth ? D3DTEXF_POINT : D3DTEXF_LINEAR);
-    Pass(dev, byDepth ? in.depth : in.scene, g_raw.surf, byDepth ? g_psDepth : g_psBright, c, 10);
-    d->SetTexture(dev, 1, nullptr);
+    if (!test || (!byDepth && !in.scene) || !s1)
+    {
+        d->SetRenderTarget(dev, 0, g_raw.surf);
+        d->Clear(dev, 0, nullptr, D3DCLEAR_TARGET, 0xFFFFFFFFu, 0.0f, 0);
+    }
+    else
+    {
+        d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(s1));
+        SamplerClamp(dev, 1, s1 == in.depth ? D3DTEXF_POINT : D3DTEXF_LINEAR);
+        SamplerClamp(dev, 0, byDepth ? D3DTEXF_POINT : D3DTEXF_LINEAR);
+        Pass(dev, byDepth ? in.depth : in.scene, g_raw.surf, byDepth ? g_psDepth : g_psBright, c, 10);
+        d->SetTexture(dev, 1, nullptr);
+    }
 
     if (g_log[slot])
     {

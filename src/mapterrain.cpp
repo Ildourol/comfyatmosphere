@@ -1488,7 +1488,12 @@ namespace
     }
 
     // The lights of the buildings held, in the world: rebuilt with the cover.
-    std::vector<MapLight> g_fileLights;
+    struct FileLight
+    {
+        MapLight light;
+        bool     isBuilding;
+    };
+    std::vector<FileLight> g_fileLights;
 
     // The game objects' lights (2026-10-01): each display id's light, once the loader has read it, and the
     // lights of the game objects in the world, rebuilt four times a second.
@@ -1568,11 +1573,12 @@ namespace
                 w.fill = L.fill;
                 w.step = L.step;
                 memcpy(w.model, L.model, sizeof(w.model));
-                g_fileLights.push_back(w);
+                g_fileLights.push_back({ w, strcmp(w.what, "BUILDING") == 0 });
             }
         }
         for (const auto& kv : g_tiles)
-            g_fileLights.insert(g_fileLights.end(), kv.second.mesh.dLights.begin(), kv.second.mesh.dLights.end());
+            for (const MapLight& L : kv.second.mesh.dLights)
+                g_fileLights.push_back({ L, strcmp(L.what, "BUILDING") == 0 });
     }
 
     void RebuildCover()
@@ -1984,28 +1990,36 @@ int MapLightsNear(const float at[3], float radius, MapLight* out, int max)
         if (dx * dx + dy * dy + dz * dz <= flameReach * flameReach)
             flames.push_back(&L);
     }
-    for (const std::vector<MapLight>* list : { &g_fileLights, &g_objLights })
-        for (const MapLight& L : *list)
+    for (const FileLight& FL : g_fileLights)
+    {
+        const MapLight& L = FL.light;
+        const float dx = L.pos[0] - at[0], dy = L.pos[1] - at[1], dz = L.pos[2] - at[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > radius * radius)
+            continue;
+        MapLight kept = L;
+        if (FL.isBuilding)
         {
-            const float dx = L.pos[0] - at[0], dy = L.pos[1] - at[1], dz = L.pos[2] - at[2];
-            const float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 > radius * radius)
-                continue;
-            MapLight kept = L;
-            if (list == &g_fileLights && strcmp(L.what, "BUILDING") == 0)
+            bool same = false;
+            for (const MapLight* f : flames)
             {
-                bool same = false;
-                for (const MapLight* f : flames)
-                {
-                    const BuildingLightIs is = BuildingLightBy(L.pos, f->pos);
-                    same = same || is == BuildingLightIs::SameLamp;
-                    kept.fill = kept.fill || is == BuildingLightIs::Floor;
-                }
-                if (same)
-                    continue;
+                const BuildingLightIs is = BuildingLightBy(L.pos, f->pos);
+                same = same || is == BuildingLightIs::SameLamp;
+                kept.fill = kept.fill || is == BuildingLightIs::Floor;
             }
-            inReach.emplace_back(d2, kept);
+            if (same)
+                continue;
         }
+        inReach.emplace_back(d2, kept);
+    }
+    for (const MapLight& L : g_objLights)
+    {
+        const float dx = L.pos[0] - at[0], dy = L.pos[1] - at[1], dz = L.pos[2] - at[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > radius * radius)
+            continue;
+        inReach.emplace_back(d2, L);
+    }
     const int n = (std::min)(max, static_cast<int>(inReach.size()));
     std::partial_sort(inReach.begin(), inReach.begin() + n, inReach.end(),
                       [](const std::pair<float, MapLight>& a, const std::pair<float, MapLight>& b)
@@ -2038,18 +2052,29 @@ void MapObjectsLog(const float at[3], float radius)
     }
     Log("map terrain: %d of %d game objects within %.0f yards", shown, n, radius);
     int lights = 0;
-    for (const std::vector<MapLight>* list : { &g_fileLights, &g_objLights })
-        for (const MapLight& L : *list)
-        {
-            const float dx = L.pos[0] - at[0], dy = L.pos[1] - at[1], dz = L.pos[2] - at[2];
-            const float d = sqrtf(dx * dx + dy * dy + dz * dz);
-            if (d > radius)
-                continue;
-            ++lights;
-            Log("map terrain:   %s light %5.1f yd at (%.1f %.1f %.1f), %s, %s, placed by %s",
-                list == &g_fileLights ? "file" : "object", d, L.pos[0], L.pos[1], L.pos[2], L.what,
-                L.model[0] ? L.model : "(no model)", LightStepName(L.step));
-        }
+    for (const FileLight& FL : g_fileLights)
+    {
+        const MapLight& L = FL.light;
+        const float dx = L.pos[0] - at[0], dy = L.pos[1] - at[1], dz = L.pos[2] - at[2];
+        const float d = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (d > radius)
+            continue;
+        ++lights;
+        Log("map terrain:   file light %5.1f yd at (%.1f %.1f %.1f), %s, %s, placed by %s",
+            d, L.pos[0], L.pos[1], L.pos[2], L.what,
+            L.model[0] ? L.model : "(no model)", LightStepName(L.step));
+    }
+    for (const MapLight& L : g_objLights)
+    {
+        const float dx = L.pos[0] - at[0], dy = L.pos[1] - at[1], dz = L.pos[2] - at[2];
+        const float d = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (d > radius)
+            continue;
+        ++lights;
+        Log("map terrain:   object light %5.1f yd at (%.1f %.1f %.1f), %s, %s, placed by %s",
+            d, L.pos[0], L.pos[1], L.pos[2], L.what,
+            L.model[0] ? L.model : "(no model)", LightStepName(L.step));
+    }
     Log("map terrain: %d lights within %.0f yards", lights, radius);
 }
 

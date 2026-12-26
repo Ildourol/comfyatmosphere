@@ -211,7 +211,8 @@ bool SunDirection(float dir[3])
     if (have && rawDot < 0.9999939f && stepLogs < 60)   // > 0.2 degrees in one frame
     {
         ++stepLogs;
-        Log("sun: the table's light moved %.2f degrees in one frame, at %.1f s", acosf(rawDot > 1.0f ? 1.0f : rawDot) * 57.29578f,
+        const float clampedDot = rawDot < -1.0f ? -1.0f : (rawDot > 1.0f ? 1.0f : rawDot);
+        Log("sun: the table's light moved %.2f degrees in one frame, at %.1f s", acosf(clampedDot) * 57.29578f,
             now);
     }
     memcpy(raw, meas, sizeof(raw));

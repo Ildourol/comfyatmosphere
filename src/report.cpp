@@ -494,11 +494,12 @@ namespace
         Put("=== client report (%s) ===", j->why.c_str());
 
         HMODULE self = nullptr;
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(&Run), &self);
         wchar_t selfPath[MAX_PATH] = L"";
-        GetModuleFileNameW(self, selfPath, MAX_PATH);
-        Put("comfyatmos: %s, built %s %s, %s", COMFYATMOS_VERSION, __DATE__, __TIME__, Describe(selfPath).c_str());
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&Run), &self) && self)
+            GetModuleFileNameW(self, selfPath, MAX_PATH);
+        Put("comfyatmos: %s, built %s %s, %s", COMFYATMOS_VERSION, __DATE__, __TIME__,
+            selfPath[0] ? Describe(selfPath).c_str() : "module path unavailable");
         Put("client folder: %s", Shown(dir).c_str());
         unsigned exeCode = 0;
         Put("WoW.exe: %s", Describe(dir + L"WoW.exe", &exeCode).c_str());

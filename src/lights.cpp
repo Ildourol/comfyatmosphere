@@ -47,7 +47,10 @@ namespace
             memcpy(&fields, &data[8], 4);
             memcpy(&size, &data[12], 4);
             memcpy(&strings, &data[16], 4);
-            return size >= 4 && 20 + static_cast<size_t>(rows) * size + strings <= data.size();
+            const uint64_t tableBytes = static_cast<uint64_t>(rows) * static_cast<uint64_t>(size);
+            const uint64_t totalBytes = 20ull + tableBytes + static_cast<uint64_t>(strings);
+            return size >= 4 && static_cast<uint64_t>(fields) * 4ull <= size &&
+                   totalBytes <= static_cast<uint64_t>(data.size());
         }
         uint32_t U(uint32_t r, uint32_t f) const
         {
@@ -63,8 +66,11 @@ namespace
         }
         const char* S(uint32_t off) const
         {
+            if (off >= strings)
+                return "";
             const size_t base = 20 + static_cast<size_t>(rows) * size;
-            return off < strings ? reinterpret_cast<const char*>(&data[base + off]) : "";
+            const char* s = reinterpret_cast<const char*>(&data[base + off]);
+            return memchr(s, '\0', strings - off) ? s : "";
         }
     };
 
@@ -98,10 +104,10 @@ namespace
     void Build()
     {
         const Dbc& m = g_dbc[kMap];
-        for (uint32_t r = 0; r < m.rows; ++r)
+        for (uint32_t r = 0; r < m.rows && m.fields >= 2 && static_cast<uint64_t>(m.fields) * 4ull <= m.size; ++r)
             g_mapIds[Upper(m.S(m.U(r, 1)))] = m.U(r, 0);
         const Dbc& l = g_dbc[kLight];
-        for (uint32_t r = 0; r < l.rows && l.fields >= 8; ++r)
+        for (uint32_t r = 0; r < l.rows && l.fields >= 8 && static_cast<uint64_t>(l.fields) * 4ull <= l.size; ++r)
         {
             Light x;
             x.id = l.U(r, 0);
@@ -116,7 +122,7 @@ namespace
             g_lights.push_back(x);
         }
         const Dbc& b = g_dbc[kBand];
-        for (uint32_t r = 0; r < b.rows && b.fields >= 34; ++r)
+        for (uint32_t r = 0; r < b.rows && b.fields >= 34 && static_cast<uint64_t>(b.fields) * 4ull <= b.size; ++r)
         {
             Band x;
             x.n = (std::min)(b.U(r, 1), 16u);
@@ -198,11 +204,29 @@ namespace
         return true;
     }
 
-    float HalfMinutes()
+    bool HalfMinutes(float& hm)
     {
-        float hour = 12.0f;
-        ClientHour(hour);
-        return hour * 120.0f;
+        static float lastHour = 12.0f;
+        static bool  haveHour = false;
+        static bool  loggedMiss = false;
+        float hour = 0.0f;
+        if (!ClientHour(hour))
+        {
+            if (!loggedMiss)
+            {
+                loggedMiss = true;
+                Log("lights: game clock unreadable; %s", haveHour ? "keeping the last hour" : "no light update yet");
+            }
+            if (!haveHour)
+                return false;
+            hm = lastHour * 120.0f;
+            return true;
+        }
+        loggedMiss = false;
+        lastHour = hour;
+        haveHour = true;
+        hm = hour * 120.0f;
+        return true;
     }
 
     // The bands where you stand: the map's default zone, then each zone you are within, the larger first, mixed in by
@@ -275,7 +299,8 @@ void LightsFrame()
         g_nextNow = now + 0.25;
         uint32_t map = 0;
         float pl[3];
-        g_haveNow = ClientPlayer(pl) && MapId(map) && Blend(pl, map, HalfMinutes(), g_now);
+        float hm = 0.0f;
+        g_haveNow = ClientPlayer(pl) && MapId(map) && HalfMinutes(hm) && Blend(pl, map, hm, g_now);
         return;
     }
     bool all = true;
@@ -320,10 +345,15 @@ void LightsProbe()
     float pl[3];
     const bool havePl = ClientPlayer(pl);
     const bool haveMap = MapId(map);
-    const float hm = HalfMinutes();
-    Log("lights: map id %d, you at (%.1f %.1f %.1f), %.0f half-minutes (%02d:%02d)", haveMap ? static_cast<int>(map) : -1,
-        pl[0], pl[1], pl[2], hm, static_cast<int>(hm / 120.0f), static_cast<int>(fmodf(hm / 2.0f, 60.0f)));
-    if (!havePl || !haveMap)
+    float hm = 0.0f;
+    const bool haveHm = HalfMinutes(hm);
+    if (haveHm)
+        Log("lights: map id %d, you at (%.1f %.1f %.1f), %.0f half-minutes (%02d:%02d)", haveMap ? static_cast<int>(map) : -1,
+            pl[0], pl[1], pl[2], hm, static_cast<int>(hm / 120.0f), static_cast<int>(fmodf(hm / 2.0f, 60.0f)));
+    else
+        Log("lights: map id %d, you at (%.1f %.1f %.1f), game clock unreadable", haveMap ? static_cast<int>(map) : -1,
+            pl[0], pl[1], pl[2]);
+    if (!havePl || !haveMap || !haveHm)
         return;
     // The zones nearest you, and the default one.
     std::vector<std::pair<float, const Light*>> nearest;
