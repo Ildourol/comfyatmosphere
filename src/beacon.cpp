@@ -601,33 +601,42 @@ bool BeaconSkipsDraw(IDirect3DDevice9* dev)
     IDirect3DVertexBuffer9* vb = nullptr;
     UINT off = 0, stride = 0;
     d->GetStreamSource(dev, 0, &vb, &off, &stride);
-    if (vb)
-        vb->lpVtbl->Release(vb);   // only compared
+    bool skip = false;
     for (int i = 0; i < g_lightVbCount; ++i)
         if (vb && g_lightVbs[i] == vb)
-            return true;
-    float p[3];
-    if (!ShadowDrawPosition(dev, p))
-        return false;
-    for (int i = 0; i < g_effectCount; ++i)
-    {
-        const float dx = p[0] - g_effects[i][0], dy = p[1] - g_effects[i][1], dz = p[2] - g_effects[i][2];
-        if (dx * dx + dy * dy + dz * dz < 6.0f * 6.0f)
         {
-            // Remembered, if it is a buffer of its own: a small one, as the light's is (768 bytes).
-            D3DVERTEXBUFFER_DESC vd = {};
-            if (vb && SUCCEEDED(vb->lpVtbl->GetDesc(vb, &vd)) && vd.Size <= 64 * 1024 && g_lightVbCount < 8)
+            skip = true;
+            break;
+        }
+    if (!skip)
+    {
+        float p[3];
+        if (ShadowDrawPosition(dev, p))
+        {
+            for (int i = 0; i < g_effectCount; ++i)
             {
-                bool seen = false;
-                for (int j = 0; j < g_lightVbCount; ++j)
-                    if (g_lightVbs[j] == vb) { seen = true; break; }
-                if (!seen)
-                    g_lightVbs[g_lightVbCount++] = vb;
+                const float dx = p[0] - g_effects[i][0], dy = p[1] - g_effects[i][1], dz = p[2] - g_effects[i][2];
+                if (dx * dx + dy * dy + dz * dz < 6.0f * 6.0f)
+                {
+                    // Remembered, if it is a buffer of its own: a small one, as the light's is (768 bytes).
+                    D3DVERTEXBUFFER_DESC vd = {};
+                    if (vb && SUCCEEDED(vb->lpVtbl->GetDesc(vb, &vd)) && vd.Size <= 64 * 1024 && g_lightVbCount < 8)
+                    {
+                        bool seen = false;
+                        for (int j = 0; j < g_lightVbCount; ++j)
+                            if (g_lightVbs[j] == vb) { seen = true; break; }
+                        if (!seen)
+                            g_lightVbs[g_lightVbCount++] = vb;
+                    }
+                    skip = true;
+                    break;
+                }
             }
-            return true;
         }
     }
-    return false;
+    if (vb)
+        vb->lpVtbl->Release(vb);
+    return skip;
 }
 
 bool BeaconBeamWay(float way[2], bool& two)

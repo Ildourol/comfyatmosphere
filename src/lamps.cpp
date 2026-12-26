@@ -98,7 +98,13 @@ namespace
     constexpr float    kNearLight     = 1.5f;  // yards: a sprite this near a client light is that light
     constexpr double   kGrace         = 0.25;  // seconds unseen before a light starts to fade
     constexpr float    kEdge          = 0.03f; // share of the screen at each edge that does not count as on it
-    constexpr float    kForget        = 60.0f; // yards past [lamps] maxDistance at which a held light goes
+    constexpr float    kForget        = 60.0f; // yards past gather reach at which a held light goes
+    constexpr float    kMaxLampReach  = 1000.0f; // cap stretched reach (maxDistance * fogReach)
+
+    float LampGatherReach()
+    {
+        return (std::min)(g_cfg.lamps.maxDistance * (std::max)(1.0f, g_cfg.lamps.fogReach), kMaxLampReach);
+    }
     constexpr double   kFadeIn[2]     = { 0.2, 0.35 };    // seconds, by kind
     constexpr double   kSpriteDelay   = 0.25;  // seconds a sprite must be seen before it glows
     constexpr double   kSettle        = 3.0;   // seconds over which a client light must be seen in one place to
@@ -460,7 +466,7 @@ namespace
         if (!decl)
         {
             DWORD fvf = 0;
-            dev->lpVtbl->GetFVF(dev, &fvf);
+            DrawFvf(dev, &fvf);
             static DeclInfo fvfInfo;
             fvfInfo = DeclInfo();
             const DWORD p = fvf & D3DFVF_POSITION_MASK;
@@ -964,7 +970,7 @@ namespace
             return;
         EnsureFrame();
         const float camRel[3] = { L.Position.x, L.Position.y, L.Position.z };
-        if (Len3(camRel) > g_cfg.lamps.maxDistance + 40.0f)
+        if (Len3(camRel) > LampGatherReach() + 40.0f)
             return;
         float colour[3] = { L.Diffuse.r, L.Diffuse.g, L.Diffuse.b };
         const float att[3] = { L.Attenuation0, L.Attenuation1, L.Attenuation2 };
@@ -1037,7 +1043,7 @@ namespace
         float centre[3], size = 0.0f;
         if (!GlowCentre(dev, d, &sh, centre, size))
             return;
-        if (size < 0.2f || size > 4.0f || Len3(centre) > g_cfg.lamps.maxDistance)
+        if (size < 0.2f || size > 4.0f || Len3(centre) > LampGatherReach())
             return;
         if (OnCharacter(centre))
             return;   // a spell's sprite on someone, not a lamp
@@ -1244,7 +1250,7 @@ namespace
         // those models while the torch stayed in view put it out after [lamps] keep seconds (2026-10-01). A
         // client light that has moved (an NPC's torch) counts it off screen too: the NPC may have walked off
         // with it, and kept off screen it stayed where it was last seen until it came back into view.
-        const float forget = g_cfg.lamps.maxDistance + kForget;
+        const float forget = LampGatherReach() + kForget;
         for (Tracked& t : g_tracked)
         {
             if (t.claimed || !g_haveCam)
@@ -1562,7 +1568,7 @@ int LampsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, i
     const Frustum frustum = MakeFrustum(viewProj);
     const double now   = Now();
     const double keep  = g_cfg.lamps.keep;
-    const float  reach = g_cfg.lamps.maxDistance * (std::max)(1.0f, g_cfg.lamps.fogReach);   // Lamp Distance stretches it
+    const float  reach = LampGatherReach();   // Lamp Distance stretches it
     // The last 15% of the distance fades a light out, so walking away does not put it out at once.
     auto edge = [&](float dist) { return (std::min)(1.0f, (std::max)(0.0f, (reach - dist) / (0.15f * reach))); };
     g_gathered.clear();
