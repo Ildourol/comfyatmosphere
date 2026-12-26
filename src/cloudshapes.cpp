@@ -55,10 +55,11 @@ namespace
         bool ok = false;
         if (SUCCEEDED(f->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
                                                    &dec)) &&
-            SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(f->CreateFormatConverter(&conv)) &&
+            SUCCEEDED(dec->GetFrame(0, &frame)) &&
+            SUCCEEDED(frame->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 4096 && h <= 4096 &&
+            SUCCEEDED(f->CreateFormatConverter(&conv)) &&
             SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0,
-                                       WICBitmapPaletteTypeCustom)) &&
-            SUCCEEDED(conv->GetSize(&w, &h)) && w > 0 && h > 0 && w <= 4096 && h <= 4096)
+                                       WICBitmapPaletteTypeCustom)))
         {
             std::vector<unsigned char> px(static_cast<size_t>(w) * h * 4);
             if (SUCCEEDED(conv->CopyPixels(nullptr, w * 4, static_cast<UINT>(px.size()), px.data())))
@@ -213,6 +214,8 @@ namespace
                         bx0 = std::min(bx0, x); bx1 = std::max(bx1, x);
                         by0 = std::min(by0, y); by1 = std::max(by1, y);
                     }
+            if (bx1 < bx0 || by1 < by0)
+                return false;
             const float ocx = (bx0 + bx1 + 1) * 0.5f, ocy = (by0 + by1 + 1) * 0.5f;
             float ea = (bx1 - bx0 + 1) * 0.5f * 1.1f, eb = (by1 - by0 + 1) * 0.5f * 1.1f;
             ea = std::max(ea, eb * 0.55f);   // not too thin either way
@@ -266,7 +269,8 @@ namespace
     void WriteAtlasPicture(const wchar_t* exePath)
     {
         std::wstring path = exePath;
-        path.resize(path.find_last_of(L"\\/") + 1);
+        const size_t sep = path.find_last_of(L"\\/");
+        path.resize(sep == std::wstring::npos ? 0 : sep + 1);
         path += L"Logs\\comfyatmos_cloudshapes.bmp";
         const int n = kCloudAtlas, row = n * 3;
         BITMAPFILEHEADER fh = {};
@@ -301,68 +305,87 @@ namespace
 
     DWORD WINAPI Load(void*)
     {
-        const double t0 = Now();
-        wchar_t exe[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::wstring dir = exe;
-        dir.resize(dir.find_last_of(L"\\/") + 1);
-        dir += L"Interface\\AddOns\\ComfyAtmosphere\\clouds\\";
-
-        std::vector<std::wstring> files;
-        WIN32_FIND_DATAW fd;
-        HANDLE h = FindFirstFileW((dir + L"*.png").c_str(), &fd);
-        if (h != INVALID_HANDLE_VALUE)
-        {
-            do
-                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-                    files.push_back(fd.cFileName);
-            while (FindNextFileW(h, &fd));
-            FindClose(h);
-        }
-        std::sort(files.begin(), files.end(), [](const std::wstring& a, const std::wstring& b) {
-            return _wcsicmp(a.c_str(), b.c_str()) < 0;
-        });
-
-        g_atlas.assign(static_cast<size_t>(kCloudAtlas) * kCloudAtlas * 2, 0);
-        const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        HRESULT co = E_FAIL;
         IWICImagingFactory* f = nullptr;
-        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))))
-            Log("clouds: the image decoder is not available: no shaped clouds");
-        else
+        try
         {
-            const int maxShapes = kCloudAnimals;
-            for (const std::wstring& name : files)
+            const double t0 = Now();
+            wchar_t exe[MAX_PATH] = {};
+            GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            std::wstring dir = exe;
+            const size_t sep = dir.find_last_of(L"\\/");
+            dir.resize(sep == std::wstring::npos ? 0 : sep + 1);
+            dir += L"Interface\\AddOns\\ComfyAtmosphere\\clouds\\";
+
+            std::vector<std::wstring> files;
+            WIN32_FIND_DATAW fd;
+            HANDLE h = FindFirstFileW((dir + L"*.png").c_str(), &fd);
+            if (h != INVALID_HANDLE_VALUE)
             {
-                std::string narrow;
-                for (wchar_t c : name.substr(0, name.size() - 4))
-                    narrow += static_cast<char>(c < 128 ? c : '?');
-                if (g_count >= maxShapes)
-                {
-                    Log("clouds: %s left out: %d shapes at most", narrow.c_str(), maxShapes);
-                    continue;
-                }
-                std::vector<float> cov;
-                UINT w = 0, ht = 0;
-                if (!Decode(f, dir + name, cov, w, ht))
-                    Log("clouds: %s could not be read", narrow.c_str());
-                else if (!MakeField(cov, w, ht, g_count))
-                    Log("clouds: %s has no dark, opaque part: left out", narrow.c_str());
-                else
-                {
-                    g_names.push_back(narrow);
-                    ++g_count;
-                }
+                do
+                    if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                        files.push_back(fd.cFileName);
+                while (FindNextFileW(h, &fd));
+                FindClose(h);
             }
-            f->Release();
+            std::sort(files.begin(), files.end(), [](const std::wstring& a, const std::wstring& b) {
+                return _wcsicmp(a.c_str(), b.c_str()) < 0;
+            });
+
+            g_atlas.assign(static_cast<size_t>(kCloudAtlas) * kCloudAtlas * 2, 0);
+            co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))))
+                Log("clouds: the image decoder is not available: no shaped clouds");
+            else
+            {
+                const int maxShapes = kCloudAnimals;
+                for (const std::wstring& name : files)
+                {
+                    std::string narrow;
+                    for (wchar_t c : name.substr(0, name.size() - 4))
+                        narrow += static_cast<char>(c < 128 ? c : '?');
+                    if (g_count >= maxShapes)
+                    {
+                        Log("clouds: %s left out: %d shapes at most", narrow.c_str(), maxShapes);
+                        continue;
+                    }
+                    std::vector<float> cov;
+                    UINT w = 0, ht = 0;
+                    if (!Decode(f, dir + name, cov, w, ht))
+                        Log("clouds: %s could not be read", narrow.c_str());
+                    else if (!MakeField(cov, w, ht, g_count))
+                        Log("clouds: %s has no dark, opaque part: left out", narrow.c_str());
+                    else
+                    {
+                        g_names.push_back(narrow);
+                        ++g_count;
+                    }
+                }
+                f->Release();
+                f = nullptr;
+            }
+            if (SUCCEEDED(co))
+            {
+                CoUninitialize();
+                co = E_FAIL;
+            }
+            std::string list;
+            for (const std::string& n : g_names)
+                list += (list.empty() ? "" : ", ") + n;
+            Log("clouds: %d shapes in %.0f ms (%s)", g_count, (Now() - t0) * 1000.0,
+            g_count ? list.c_str() : "none");
+            if (g_count > 0)
+                WriteAtlasPicture(exe);
         }
-        if (SUCCEEDED(co))
-            CoUninitialize();
-        std::string list;
-        for (const std::string& n : g_names)
-            list += (list.empty() ? "" : ", ") + n;
-        Log("clouds: %d shapes in %.0f ms (%s)", g_count, (Now() - t0) * 1000.0,
-        g_count ? list.c_str() : "none");
-        WriteAtlasPicture(exe);
+        catch (...)
+        {
+            if (f) { f->Release(); f = nullptr; }
+            if (SUCCEEDED(co)) { CoUninitialize(); co = E_FAIL; }
+            g_count = 0;
+            g_names.clear();
+            g_atlas.clear();
+            Log("clouds: shape loader failed with an exception; shaped clouds disabled");
+        }
         g_ready = true;
         return 0;
     }

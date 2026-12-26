@@ -328,6 +328,8 @@ float4 main(I i) : COLOR
     IDirect3DPixelShader9*  g_psShaped    = nullptr;
     IDirect3DPixelShader9*  g_psWow       = nullptr;
     IDirect3DPixelShader9*  g_psWowShaped = nullptr;
+    bool                    g_psShapedTried    = false;
+    bool                    g_psWowShapedTried = false;
     IDirect3DTexture9*      g_noise       = nullptr;
     IDirect3DTexture9*      g_atlas       = nullptr;
     IDirect3DStateBlock9*   g_sb          = nullptr;
@@ -709,10 +711,22 @@ float4 main(I i) : COLOR
         static const char* const kShapedDefs[] = { "WITH_SHAPES", "1", nullptr, nullptr };
         if (!g_vs)          g_vs          = MakeVS(dev, kVsHlsl, "clouds_vs");
         if (!g_ps)          g_ps          = MakePS(dev, kPsHlsl, "clouds_ps");
-        if (!g_psShaped)    g_psShaped    = MakePS(dev, kPsHlsl, "clouds_shaped_ps", kShapedDefs);
+        if (!g_psShaped && !g_psShapedTried)
+        {
+            g_psShapedTried = true;
+            g_psShaped = MakePS(dev, kPsHlsl, "clouds_shaped_ps", kShapedDefs);
+            if (!g_psShaped)
+                Log("clouds: shaped pixel shader unavailable; falling back to unshaped clouds (style 0)");
+        }
         if (!g_psWow)       g_psWow       = MakePS(dev, kWowPsHlsl, "clouds_wow_ps");
-        if (!g_psWowShaped) g_psWowShaped = MakePS(dev, kWowPsHlsl, "clouds_wow_shaped_ps", kShapedDefs);
-        return g_vs && g_ps && g_psShaped && g_psWow && g_psWowShaped;
+        if (!g_psWowShaped && !g_psWowShapedTried)
+        {
+            g_psWowShapedTried = true;
+            g_psWowShaped = MakePS(dev, kWowPsHlsl, "clouds_wow_shaped_ps", kShapedDefs);
+            if (!g_psWowShaped)
+                Log("clouds: shaped WoW pixel shader unavailable; falling back to unshaped clouds (style 1)");
+        }
+        return g_vs && g_ps && g_psWow;
     }
 
     // --- sky sampling & color computation -------------------------------------------------------
@@ -734,6 +748,17 @@ float4 main(I i) : COLOR
         if (fwdUp < 0.0f) return;
         if (rd.MultiSampleType != D3DMULTISAMPLE_NONE || (rd.Format != D3DFMT_A8R8G8B8 && rd.Format != D3DFMT_X8R8G8B8))
         {
+            static bool loggedUnsupported = false;
+            if (!loggedUnsupported)
+            {
+                loggedUnsupported = true;
+                if (rd.MultiSampleType != D3DMULTISAMPLE_NONE)
+                    Log("clouds: screen sky sampling disabled while MSAA is active (MultiSampleType=%u)",
+                        static_cast<unsigned>(rd.MultiSampleType));
+                else
+                    Log("clouds: screen sky sampling disabled for unsupported backbuffer format (%u)",
+                        static_cast<unsigned>(rd.Format));
+            }
             g_sampleFailed = true;
             return;
         }
@@ -1107,7 +1132,7 @@ float4 main(I i) : COLOR
 
         d->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
         d->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-        if (withShapes && !g_shapes.empty())
+        if (withShapes && !g_shapes.empty() && g_psWowShaped)
         {
             FillShapeConstants(cl, &pc[56], &pc[184], g_rainBlend);
             d->SetPixelShader(dev, g_psWowShaped);
@@ -1257,7 +1282,7 @@ float4 main(I i) : COLOR
 
                 d->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_ONE);
                 d->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-                d->SetPixelShader(dev, g_shapes.empty() ? g_ps : g_psShaped);
+                d->SetPixelShader(dev, (g_shapes.empty() || !g_psShaped) ? g_ps : g_psShaped);
                 d->SetPixelShaderConstantF(dev, 0, pc, 48);
                 DrawQuad(dev, w, h, quadZ);
                 any = true;
@@ -1268,9 +1293,7 @@ float4 main(I i) : COLOR
             const float t1 = static_cast<float>(fmod(g_animTime[0], 36000.0));
             const float t2 = static_cast<float>(fmod(g_animTime[1], 36000.0));
             const float t3 = static_cast<float>(fmod(g_animTime[2], 36000.0));
-            CloudLayerSettings l1 = cl.layer1;
-            l1.noiseSeed = 0.0f;
-            if (DrawWowLayer(dev, cl, l1, t1, inv, sun, wowLit, wowShade, true, w, h, quadZ))
+            if (DrawWowLayer(dev, cl, cl.layer1, t1, inv, sun, wowLit, wowShade, true, w, h, quadZ))
                 any = true;
             if (cl.layer2.enabled && DrawWowLayer(dev, cl, cl.layer2, t2, inv, sun, wowLit, wowShade, false, w, h, quadZ))
                 any = true;
@@ -1441,7 +1464,7 @@ void CloudsFrameEnd()
     float classicAmount = (wtype >= 1 && wtype <= 3) ? wgrade : WaterRainAmount();
     const float classicTarget = std::min(1.0f, std::clamp(classicAmount, 0.0f, 1.0f) * 2.0f);
     const float ease = g_overcastLast > 0.0
-        ? static_cast<float>(1.0 - exp(-(now - g_overcastLast) * g_zoneWeatherBlendSpeedMult / cl.transitionTime))
+        ? static_cast<float>(1.0 - exp(-(now - g_overcastLast) * (cl.zonePresets ? g_zoneWeatherBlendSpeedMult : 1.0f) / cl.transitionTime))
         : 1.0f;
     g_overcast += (classicTarget - g_overcast) * std::min(1.0f, ease);
     g_overcastLast = now;
@@ -1505,6 +1528,8 @@ void CloudsReset()
     SafeRelease(g_psShaped);
     SafeRelease(g_psWow);
     SafeRelease(g_psWowShaped);
+    g_psShapedTried    = false;
+    g_psWowShapedTried = false;
     SafeRelease(g_noise);
     SafeRelease(g_atlas);
     ReleaseCloudRT();
