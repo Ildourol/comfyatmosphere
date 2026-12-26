@@ -132,7 +132,14 @@ namespace
             else if (_stricmp(s.c_str(), "false") == 0 || _stricmp(s.c_str(), "off") == 0 || _stricmp(s.c_str(), "no") == 0)
                 v = false;
             else if (!s.empty())
-                v = atoi(s.c_str()) != 0;
+            {
+                char* end = nullptr;
+                const long n = strtol(s.c_str(), &end, 10);
+                if (end != s.c_str() && *end == '\0')
+                    v = n != 0;
+                else
+                    src = kFromDefault;
+            }
             else
                 src = kFromDefault;
         }

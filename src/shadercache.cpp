@@ -93,7 +93,7 @@ namespace
         uint32_t size;           // payload byte length
         uint32_t fnv32;          // FNV-1a 32-bit checksum of payload
         uint64_t key;            // cache key stored in filename
-        uint64_t compilerStamp;  // d3dcompiler_47.dll PE stamp (TimeDateStamp | SizeOfImage)
+        uint64_t compilerStamp;  // d3dcompiler_47.dll PE/version/file + Wine stamp
     };
     static_assert(sizeof(DiskHeader) == 32, "unexpected DiskHeader padding");
     constexpr uint32_t kDiskVersion = 1;
@@ -118,13 +118,62 @@ namespace
             return 0;
         const auto* base = reinterpret_cast<const unsigned char*>(m);
         const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-        if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE ||
+            dos->e_lfanew < static_cast<LONG>(sizeof(IMAGE_DOS_HEADER)) ||
+            dos->e_lfanew > 0x10000)
             return 0;
         const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
         if (nt->Signature != IMAGE_NT_SIGNATURE)
             return 0;
-        return (static_cast<uint64_t>(nt->FileHeader.TimeDateStamp) << 32) |
-               static_cast<uint64_t>(nt->OptionalHeader.SizeOfImage);
+        uint64_t h = 14695981039346656037ull;
+        Mix(h, &nt->FileHeader.TimeDateStamp, sizeof(nt->FileHeader.TimeDateStamp));
+        Mix(h, &nt->OptionalHeader.SizeOfImage, sizeof(nt->OptionalHeader.SizeOfImage));
+        // Wine ships reproducible PE headers on builtin DLLs; mix wine_get_version() and
+        // file/version metadata so Wine or compiler updates never collide.
+        if (HMODULE ntdll = GetModuleHandleA("ntdll.dll"))
+        {
+            using PFN_WineGetVersion = const char*(__cdecl*)();
+            if (auto wineVer = reinterpret_cast<PFN_WineGetVersion>(GetProcAddress(ntdll, "wine_get_version")))
+            {
+                if (const char* v = wineVer())
+                    Mix(h, v, strlen(v));
+            }
+        }
+        wchar_t modPath[MAX_PATH] = {};
+        const DWORD pathLen = GetModuleFileNameW(m, modPath, MAX_PATH);
+        if (pathLen > 0 && pathLen < MAX_PATH)
+        {
+            Mix(h, modPath, pathLen * sizeof(wchar_t));
+            WIN32_FILE_ATTRIBUTE_DATA fad = {};
+            if (GetFileAttributesExW(modPath, GetFileExInfoStandard, &fad))
+            {
+                Mix(h, &fad.nFileSizeHigh, sizeof(fad.nFileSizeHigh));
+                Mix(h, &fad.nFileSizeLow, sizeof(fad.nFileSizeLow));
+                Mix(h, &fad.ftLastWriteTime, sizeof(fad.ftLastWriteTime));
+            }
+        }
+        if (HRSRC res = FindResourceW(m, MAKEINTRESOURCEW(1), RT_VERSION))
+        {
+            const DWORD resSize = SizeofResource(m, res);
+            if (HGLOBAL hres = LoadResource(m, res))
+            {
+                if (const unsigned char* raw = static_cast<const unsigned char*>(LockResource(hres)))
+                {
+                    // VS_VERSIONINFO header: WORD wLength, WORD wValueLength, WORD wType,
+                    // WCHAR szKey[16] ("VS_VERSION_INFO\0"), 2-byte pad -> 40 bytes to VS_FIXEDFILEINFO (52 bytes).
+                    if (resSize >= 92)
+                    {
+                        uint16_t valLen = 0;
+                        uint32_t sig = 0;
+                        memcpy(&valLen, raw + 2, sizeof(valLen));
+                        memcpy(&sig, raw + 40, sizeof(sig));
+                        if (valLen >= 52 && sig == 0xFEEF04BDU)
+                            Mix(h, raw + 40, 52);
+                    }
+                }
+            }
+        }
+        return h;
     }
 
     bool ReadAll(HANDLE h, void* buf, size_t n)
@@ -247,9 +296,9 @@ namespace
         hdr.fnv32 = Fnv32(code.data(), code.size());
         hdr.key = key;
         hdr.compilerStamp = CompilerStamp();
-        const bool ok = WriteAll(h, &hdr, sizeof(hdr)) && WriteAll(h, code.data(), code.size()) && FlushFileBuffers(h);
+        const bool ok = WriteAll(h, &hdr, sizeof(hdr)) && WriteAll(h, code.data(), code.size());
         CloseHandle(h);
-        if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
             DeleteFileW(tmp.c_str());
     }
 

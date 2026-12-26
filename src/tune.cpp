@@ -319,10 +319,14 @@ namespace
     // What comfyatmos.ini itself says for a key, without its comment, or empty.
     std::string IniText(const ConfigKey& k)
     {
-        char buf[128] = {};
-        char ini[MAX_PATH] = {};
-        WideCharToMultiByte(CP_ACP, 0, ConfigIniPath(), -1, ini, MAX_PATH, nullptr, nullptr);
-        GetPrivateProfileStringA(k.section.c_str(), k.key.c_str(), "", buf, sizeof(buf), ini);
+        wchar_t sec[64] = {}, key[64] = {}, wbuf[128] = {};
+        if (!MultiByteToWideChar(CP_UTF8, 0, k.section.c_str(), -1, sec, 64) ||
+            !MultiByteToWideChar(CP_UTF8, 0, k.key.c_str(), -1, key, 64))
+            return {};
+        GetPrivateProfileStringW(sec, key, L"", wbuf, 128, ConfigIniPath());
+        char buf[256] = {};
+        if (!WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, buf, sizeof(buf), nullptr, nullptr))
+            return {};
         std::string s = buf;
         const size_t semi = s.find(';');
         if (semi != std::string::npos)

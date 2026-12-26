@@ -400,7 +400,9 @@ namespace
             return false;
         const int rel = static_cast<int>(target - (reinterpret_cast<DWORD>(p) + 5));
         memcpy(p + 1, &rel, 4);
-        VirtualProtect(p, 5, old, &old);
+        DWORD unused = 0;
+        if (!VirtualProtect(p, 5, old, &unused))
+            Log("time: restoring page protection at 0x%08X failed (%lu)", reinterpret_cast<DWORD>(p), GetLastError());
         FlushInstructionCache(GetCurrentProcess(), p, 5);
         return true;
     }

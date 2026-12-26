@@ -2102,7 +2102,7 @@ bool MapIndoors(const float p[3], char* why, size_t whySize, float* roomBox)
     {
         if (s_cache.in && roomBox && s_cache.hasBox)
             memcpy(roomBox, s_cache.box, sizeof(s_cache.box));
-        if (why)
+        if (why && whySize > 0)
             strncpy_s(why, whySize, s_cache.why, _TRUNCATE);
         return s_cache.in;
     }
@@ -2234,7 +2234,7 @@ bool MapIndoors(const float p[3], char* why, size_t whySize, float* roomBox)
         if (hasBox)
             memcpy(s_cache.box, box, sizeof(box));
         strncpy_s(s_cache.why, sizeof(s_cache.why), whyText, _TRUNCATE);
-        if (why)
+        if (why && whySize > 0)
             strncpy_s(why, whySize, whyText, _TRUNCATE);
         return in;
     }
@@ -2246,7 +2246,7 @@ bool MapIndoors(const float p[3], char* why, size_t whySize, float* roomBox)
     s_cache.in = in;
     s_cache.hasBox = false;
     strncpy_s(s_cache.why, sizeof(s_cache.why), whyText, _TRUNCATE);
-    if (why)
+    if (why && whySize > 0)
         strncpy_s(why, whySize, whyText, _TRUNCATE);
     return in;
 }
