@@ -54,6 +54,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     IDirect3DPixelShader9* g_ps = nullptr;
     IDirect3DStateBlock9*  g_sb = nullptr;
     bool                   g_failed = false;   // a resource could not be made: off until the next Reset
+    bool                   g_loggedResolveFail = false;
 
     float  g_now = 1.0f;     // the saturation in use, eased toward the target
     double g_last = 0.0;     // when g_now was last moved
@@ -156,9 +157,23 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     };
     constexpr int kTouchedCount = sizeof(kTouched) / sizeof(kTouched[0]);
 
-    void Run(IDirect3DDevice9* dev, IDirect3DSurface9* bb, UINT w, UINT h, float saturation)
+    bool Run(IDirect3DDevice9* dev, IDirect3DSurface9* bb, UINT w, UINT h, float saturation)
     {
         auto* d = dev->lpVtbl;
+
+        // A multisampled back buffer is resolved by the same call.
+        // Check before touching device state so a transient resolve failure leaves the back buffer intact.
+        const HRESULT hrResolve = d->StretchRect(dev, bb, nullptr, g_copySurf, nullptr, D3DTEXF_NONE);
+        if (FAILED(hrResolve))
+        {
+            if (!g_loggedResolveFail)
+            {
+                g_loggedResolveFail = true;
+                Log("grade: StretchRect resolve failed (hr=0x%08lx), skipping saturation pass",
+                    static_cast<unsigned long>(hrResolve));
+            }
+            return false;
+        }
 
         // --- save ---------------------------------------------------------------------------------
         IDirect3DSurface9* oldRT = nullptr;
@@ -179,8 +194,6 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         d->GetFVF(dev, &oldFVF);
 
         // --- the pass -----------------------------------------------------------------------------
-        // A multisampled back buffer is resolved by the same call.
-        d->StretchRect(dev, bb, nullptr, g_copySurf, nullptr, D3DTEXF_NONE);
         const bool began = SUCCEEDED(d->BeginScene(dev));   // fails harmlessly mid-scene
         d->SetRenderTarget(dev, 0, bb);
         d->SetDepthStencilSurface(dev, nullptr);
@@ -237,6 +250,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         SafeRelease(oldTex0);
         SafeRelease(oldVS);
         SafeRelease(oldDecl);
+        return true;
     }
 }
 
@@ -269,8 +283,7 @@ bool GradeBeforeUI(IDirect3DDevice9* dev)
     }
     else
     {
-        Run(dev, bb, desc.Width, desc.Height, g_now);
-        drawn = true;
+        drawn = Run(dev, bb, desc.Width, desc.Height, g_now);
     }
     bb->lpVtbl->Release(bb);
     return drawn;
@@ -285,6 +298,7 @@ void GradeReset()
     g_copyW = g_copyH = 0;
     g_copyFmt = D3DFMT_UNKNOWN;
     g_failed = false;
+    g_loggedResolveFail = false;
 }
 
 // The shaders this pass compiles, as it compiles them, for the cache's worker (shadercache.cpp, 2026-10-06).

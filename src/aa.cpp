@@ -411,7 +411,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     IDirect3DPixelShader9* g_psSmaaBlend  = nullptr;
     IDirect3DPixelShader9* g_psSharpen    = nullptr;
     IDirect3DStateBlock9*  g_sb           = nullptr;
-    bool                   g_failed       = false;
+    bool                   g_failedMode[3] = {};   // per-mode failure latch: 0 = RCAS, 1 = FXAA, 2 = SMAA
     bool                   g_loggedResolveFail = false;
     int                    g_loggedMode   = -1;
     int                    g_loggedQual   = -1;
@@ -460,6 +460,12 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
 
     bool EnsureTargets(IDirect3DDevice9* dev, const D3DSURFACE_DESC& d, bool needSmaa)
     {
+        if (!needSmaa && g_haveSmaaTargets)
+        {
+            ReleaseTarget(g_edges);
+            ReleaseTarget(g_weights);
+            g_haveSmaaTargets = false;
+        }
         if (g_scene.surf && g_w == d.Width && g_h == d.Height && g_fmt == d.Format && (!needSmaa || g_haveSmaaTargets))
             return true;
         if (g_w != d.Width || g_h != d.Height || g_fmt != d.Format)
@@ -475,7 +481,11 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         {
             if (!MakeTarget(dev, g_edges, d.Width, d.Height, D3DFMT_A8R8G8B8) ||
                 !MakeTarget(dev, g_weights, d.Width, d.Height, D3DFMT_A8R8G8B8))
+            {
+                ReleaseTarget(g_edges);
+                ReleaseTarget(g_weights);
                 return false;
+            }
             g_haveSmaaTargets = true;
         }
         g_w = d.Width;
@@ -699,9 +709,15 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
 
 bool AaBeforeUI(IDirect3DDevice9* dev)
 {
-    const int mode = g_cfg.aa.mode;
+    const int mode = std::clamp(g_cfg.aa.mode, 0, 2);
     const bool wantSharp = g_cfg.aa.sharpen > 0.001f;
-    if (!g_cfg.master || (mode == 0 && !wantSharp) || g_failed || DebugViewOn())
+    if (mode != 2 && (g_edges.tex || g_edges.surf || g_weights.tex || g_weights.surf))
+    {
+        ReleaseTarget(g_edges);
+        ReleaseTarget(g_weights);
+        g_haveSmaaTargets = false;
+    }
+    if (!g_cfg.master || (mode == 0 && !wantSharp) || g_failedMode[mode] || DebugViewOn())
         return false;
     float pl[3];
     if (!ClientPlayer(pl))
@@ -716,8 +732,9 @@ bool AaBeforeUI(IDirect3DDevice9* dev)
     if (!EnsureShaders(dev, mode) || !EnsureTargets(dev, desc, mode == 2) ||
         (!g_sb && (FAILED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &g_sb)) || !g_sb)))
     {
-        g_failed = true;
-        Log("aa: resources unavailable: anti-aliasing disabled until next device reset");
+        const char* label = (mode == 1) ? "FXAA" : (mode == 2 ? "SMAA" : "RCAS");
+        g_failedMode[mode] = true;
+        Log("aa: resources unavailable for %s: %s disabled until next device reset", label, label);
     }
     else
     {
@@ -752,7 +769,7 @@ void AaReset()
     g_w = g_h = 0;
     g_fmt = D3DFMT_UNKNOWN;
     g_haveSmaaTargets = false;
-    g_failed = false;
+    g_failedMode[0] = g_failedMode[1] = g_failedMode[2] = false;
     g_loggedResolveFail = false;
     g_loggedMode = -1;
     g_loggedQual = -1;

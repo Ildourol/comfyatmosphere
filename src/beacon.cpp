@@ -617,7 +617,13 @@ bool BeaconSkipsDraw(IDirect3DDevice9* dev)
             // Remembered, if it is a buffer of its own: a small one, as the light's is (768 bytes).
             D3DVERTEXBUFFER_DESC vd = {};
             if (vb && SUCCEEDED(vb->lpVtbl->GetDesc(vb, &vd)) && vd.Size <= 64 * 1024 && g_lightVbCount < 8)
-                g_lightVbs[g_lightVbCount++] = vb;
+            {
+                bool seen = false;
+                for (int j = 0; j < g_lightVbCount; ++j)
+                    if (g_lightVbs[j] == vb) { seen = true; break; }
+                if (!seen)
+                    g_lightVbs[g_lightVbCount++] = vb;
+            }
             return true;
         }
     }
@@ -657,6 +663,9 @@ int BeaconLamps(float (*out)[3], int max, float* fades)
 void BeaconReset()
 {
     g_lightVbCount = 0;
+    g_lampCount = 0;
+    g_effectCount = 0;
+    g_lastNight = 0.0f;
     SafeRelease(g_vs);
     SafeRelease(g_ps);
     SafeRelease(g_sb);
