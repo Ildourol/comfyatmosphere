@@ -25,12 +25,12 @@
 #include "gameglow.h"
 
 #include <string>
+#include <unordered_map>
 
 namespace
 {
-    struct Seen { IDirect3DPixelShader9* ps; bool glow; };
-    Seen g_seen[256];
-    int  g_seenCount = 0;
+    constexpr size_t kSeenMax = 4096;
+    std::unordered_map<IDirect3DPixelShader9*, bool> g_seen;
     IDirect3DPixelShader9* g_copy = nullptr;
     bool g_copyFailed = false;
 
@@ -74,14 +74,17 @@ namespace
 
     bool IsGlow(IDirect3DPixelShader9* ps)
     {
-        for (int i = 0; i < g_seenCount; ++i)
-            if (g_seen[i].ps == ps)
-                return g_seen[i].glow;
+        auto it = g_seen.find(ps);
+        if (it != g_seen.end())
+            return it->second;
         const bool glow = IsGlowComposite(Disassemble(ps));
         if (glow)
             Log("gameglow: pixel shader %p is the Full Screen Glow's composite", ps);
-        if (g_seenCount < 256)
-            g_seen[g_seenCount++] = { ps, glow };
+        // Full: start again rather than stop remembering (matching 9904524). With a cap that refused new
+        // entries, every shader past the 256th was disassembled on every draw of every frame.
+        if (g_seen.size() >= kSeenMax)
+            g_seen.clear();
+        g_seen[ps] = glow;
         return glow;
     }
 
@@ -139,5 +142,5 @@ void GameGlowReset()
         g_copy = nullptr;
     }
     g_copyFailed = false;
-    g_seenCount = 0;
+    g_seen.clear();
 }

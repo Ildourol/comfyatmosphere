@@ -106,8 +106,9 @@ namespace
     constexpr double   kFixedKeep     = 5.0;   // a fixed client light's unseen time counts this many times slower
     constexpr float    kCatchUp       = 6.0f;  // yards a second a client light may have moved while unseen: an
     constexpr float    kCatchUpMax    = 15.0f; // NPC walks on between the frames that name its torch
-    constexpr unsigned kCacheFrames   = 600;   // the shader and declaration caches are dropped this often,
-                                               // so a freed object's address cannot be taken for a new one
+    constexpr size_t   kMaxCachedShaders = 512; // high-water caps keep memory bounded without periodic
+    constexpr size_t   kMaxCachedDecls   = 512; // D3DDisassemble/LockRect hitches every ~10 s
+    constexpr size_t   kMaxCachedTexs    = 1024;
 
     // ---------------------------------------------------------------------------------------------
     // matrices (D3D9: row vectors, v' = v * M)
@@ -928,7 +929,6 @@ namespace
     bool                  g_cValid    = false;   // g_c holds the client's constants
     bool                  g_merged    = false;   // this frame's sightings are in
     unsigned              g_trackReads = 0;
-    unsigned              g_cacheAge  = 0;
     std::vector<Sighting> g_sightings;
     std::vector<Tracked>  g_tracked;
 
@@ -1715,12 +1715,11 @@ void LampsFrameEnd()
             g_merged = false;
             g_trackReads = 0;
         }
-        if (++g_cacheAge >= kCacheFrames && !g_active)
+        if (!g_active)
         {
-            g_cacheAge = 0;
-            g_shaders.clear();
-            g_decls.clear();
-            g_texs.clear();
+            if (g_shaders.size() > kMaxCachedShaders) g_shaders.clear();
+            if (g_decls.size() > kMaxCachedDecls)     g_decls.clear();
+            if (g_texs.size() > kMaxCachedTexs)       g_texs.clear();
         }
     }
     if (!g_active)
@@ -1742,6 +1741,9 @@ void LampsReset()
     g_merged = false;
     g_sightings.clear();
     g_tracked.clear();
+    g_shaders.clear();
+    g_decls.clear();
+    g_texs.clear();
     g_projReads = 0;
     ClearHeldLights();
 }

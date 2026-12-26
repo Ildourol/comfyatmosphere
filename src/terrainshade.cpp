@@ -30,12 +30,12 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 
 namespace
 {
-    struct Seen { IDirect3DPixelShader9* ps; int layers; };   // layers 0 = not a terrain shader
-    Seen g_seen[256];
-    int  g_seenCount = 0;
+    constexpr size_t kSeenMax = 4096;
+    std::unordered_map<IDirect3DPixelShader9*, int> g_seen;  // layers 0 = not a terrain shader
     IDirect3DPixelShader9* g_copy[5] = {};                   // by the number of ground layers, 1..4
     bool g_copyFailed[5] = {};
 
@@ -142,9 +142,9 @@ namespace
 
     int Layers(IDirect3DPixelShader9* ps)
     {
-        for (int i = 0; i < g_seenCount; ++i)
-            if (g_seen[i].ps == ps)
-                return g_seen[i].layers;
+        auto it = g_seen.find(ps);
+        if (it != g_seen.end())
+            return it->second;
         const std::string t = Disassemble(ps);
         const int layers = t.empty() ? 0 : TerrainLayers(t);
         if (layers > 0)
@@ -152,9 +152,13 @@ namespace
         else if (layers < 0)
             Log("terrainshade: pixel shader %p uses the terrain shade's numbers in an unknown way; left alone:\n%s",
                 ps, t.c_str());
-        if (g_seenCount < 256)
-            g_seen[g_seenCount++] = { ps, layers > 0 ? layers : 0 };
-        return layers > 0 ? layers : 0;
+        // Full: start again rather than stop remembering (matching 9904524). With a cap that refused new
+        // entries, every shader past the 256th was disassembled and logged on every draw of every frame.
+        const int stored = layers > 0 ? layers : 0;
+        if (g_seen.size() >= kSeenMax)
+            g_seen.clear();
+        g_seen[ps] = stored;
+        return stored;
     }
 }
 
@@ -190,10 +194,8 @@ bool TerrainShadeIsTerrain(IDirect3DPixelShader9* ps)
     for (int i = 1; i < 5; ++i)
         if (g_copy[i] == ps)
             return true;
-    for (int i = 0; i < g_seenCount; ++i)
-        if (g_seen[i].ps == ps)
-            return g_seen[i].layers > 0;
-    return false;
+    auto it = g_seen.find(ps);
+    return it != g_seen.end() && it->second > 0;
 }
 
 void TerrainShadeReset()
@@ -203,5 +205,5 @@ void TerrainShadeReset()
         SafeRelease(g_copy[i]);
         g_copyFailed[i] = false;
     }
-    g_seenCount = 0;
+    g_seen.clear();
 }

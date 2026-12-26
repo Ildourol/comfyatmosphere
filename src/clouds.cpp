@@ -60,6 +60,7 @@ O main(float3 pos : POSITION, float2 uv : TEXCOORD0)
 )HLSL";
 
     // Style 0: ComfyAtmosphere cumulus + shaped-clouds pixel shader (with optional dome curvature & 3-tone cel shading).
+    // Compiled both without WITH_SHAPES ("clouds_ps") and with WITH_SHAPES=1 ("clouds_shaped_ps").
     const char* kPsHlsl = R"HLSL(
 sampler2D sNoise  : register(s0);   // tiling noise: r, g billows at two sizes, b round puffs, a the cover
 float4 gInv0  : register(c0);       // rows of inverse(view-projection): clip -> camera-relative world
@@ -77,12 +78,16 @@ float4 gL2    : register(c10);
 float4 gL3    : register(c11);      // the cover's layer
 float4 gHaze  : register(c12);      // rgb the horizon's colour, w 1 / the yards at which clouds fade into it
 float4 gMisc  : register(c13);      // x the horizon's sine, y layerSoftness, z Cloud Puffiness, w dome curvature
+#ifdef WITH_SHAPES
 float4 gS[32] : register(c14);      // up to 8 shapes, 4 rows each
+#endif
 float4 gQ     : register(c46);      // x a shape's edge, y Cloud Clearing, z a shape's opacity, w overcast (rain)
 float4 gCel   : register(c47);      // x > 0.5: 3-tone BotW cel shading, y: bandSoftness
 
 struct I { float2 uv : TEXCOORD0; };
+#ifdef WITH_SHAPES
 sampler2D sShapes : register(s1);
+#endif
 
 float4 Read(float2 p, float2 gx, float2 gy, float4 l)
 {
@@ -118,6 +123,7 @@ float4 main(I i) : COLOR
     float dens = saturate((f - (1.0 - cover)) / edge) * step(0.0001, gSun.w);
 
     float shapeA = 0.0, near = 0.0, shapeThick = 0.0;
+#ifdef WITH_SHAPES
     float lump = smoothstep(0.2, 0.8, f);
     [unroll] for (int n = 0; n < 8; ++n)
     {
@@ -135,6 +141,7 @@ float4 main(I i) : COLOR
         near = max(near, w * smoothstep(-0.05, 0.35, cut + s3.w + (f - 0.5) * 0.12));
     }
     dens *= 1.0 - gQ.y * near;
+#endif
 
     float2 toSun = gSun.xy * 350.0;
     float4 t2 = Read(p + toSun, gx, gy, gL0);
@@ -318,6 +325,7 @@ float4 main(I i) : COLOR
 
     IDirect3DVertexShader9* g_vs          = nullptr;
     IDirect3DPixelShader9*  g_ps          = nullptr;
+    IDirect3DPixelShader9*  g_psShaped    = nullptr;
     IDirect3DPixelShader9*  g_psWow       = nullptr;
     IDirect3DPixelShader9*  g_psWowShaped = nullptr;
     IDirect3DTexture9*      g_noise       = nullptr;
@@ -701,9 +709,10 @@ float4 main(I i) : COLOR
         static const char* const kShapedDefs[] = { "WITH_SHAPES", "1", nullptr, nullptr };
         if (!g_vs)          g_vs          = MakeVS(dev, kVsHlsl, "clouds_vs");
         if (!g_ps)          g_ps          = MakePS(dev, kPsHlsl, "clouds_ps");
+        if (!g_psShaped)    g_psShaped    = MakePS(dev, kPsHlsl, "clouds_shaped_ps", kShapedDefs);
         if (!g_psWow)       g_psWow       = MakePS(dev, kWowPsHlsl, "clouds_wow_ps");
         if (!g_psWowShaped) g_psWowShaped = MakePS(dev, kWowPsHlsl, "clouds_wow_shaped_ps", kShapedDefs);
-        return g_vs && g_ps && g_psWow && g_psWowShaped;
+        return g_vs && g_ps && g_psShaped && g_psWow && g_psWowShaped;
     }
 
     // --- sky sampling & color computation -------------------------------------------------------
@@ -1126,7 +1135,7 @@ float4 main(I i) : COLOR
         const float wind[2] = { cosf(wr) * windSpeed, sinf(wr) * windSpeed };
         const double now = UtcSeconds();
         const double shapeClock = cl.style == 1 && g_sky2ShapeClock > 0.0
-            ? g_sky2ShapeClock : now + (cl.zonePresets ? g_style0Offset : 0.0);
+            ? g_sky2ShapeClock : now + g_style0Offset;
 
         if (g_atlas && (cl.style == 0 || (cl.shapesOn && cl.shapes > 0.0f) || cl.testShape >= 0))
             FindShapes(cl, cam, shapeClock, wind, rain, view, g_shapes);
@@ -1248,7 +1257,7 @@ float4 main(I i) : COLOR
 
                 d->SetRenderState(dev, D3DRS_SRCBLEND, D3DBLEND_ONE);
                 d->SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-                d->SetPixelShader(dev, g_ps);
+                d->SetPixelShader(dev, g_shapes.empty() ? g_ps : g_psShaped);
                 d->SetPixelShaderConstantF(dev, 0, pc, 48);
                 DrawQuad(dev, w, h, quadZ);
                 any = true;
@@ -1365,6 +1374,15 @@ bool CloudsDraw(IDirect3DDevice9* dev, bool atSky)
             const bool haveVp = SUCCEEDED(d->GetViewport(dev, &oldVp));
             if (SUCCEEDED(d->SetRenderTarget(dev, 0, g_cloudRT)))
             {
+                static bool loggedScale = false;
+                if (!loggedScale)
+                {
+                    loggedScale = true;
+                    Log("clouds: renderScale=%.2f active at %ux%u (note: upscaling the downscaled sky copy softens the sky behind clouds)",
+                        cl.renderScale, w, h);
+                }
+                const D3DVIEWPORT9 vp = { 0, 0, w, h, 0.0f, 1.0f };
+                d->SetViewport(dev, &vp);
                 drew = DrawAllLayers(dev, true, w, h, view, inv, cam, logThis);
                 d->SetRenderTarget(dev, 0, rt);
                 if (haveVp)
@@ -1374,6 +1392,16 @@ bool CloudsDraw(IDirect3DDevice9* dev, bool atSky)
                 rt->lpVtbl->Release(rt);
                 return drew;
             }
+        }
+    }
+    else if (atSky && cl.renderScale < 0.999f && cl.renderScale > 0.0f && rd.MultiSampleType != D3DMULTISAMPLE_NONE)
+    {
+        static bool loggedMsaa = false;
+        if (!loggedMsaa)
+        {
+            loggedMsaa = true;
+            Log("clouds: renderScale=%.2f disabled while MSAA is active (MultiSampleType=%u); rendering at full resolution",
+                cl.renderScale, static_cast<unsigned>(rd.MultiSampleType));
         }
     }
 
@@ -1451,7 +1479,8 @@ void CloudsFrameEnd()
     g_animTime[0] += animDt * cl.layer1.timeScale;
     g_animTime[1] += animDt * cl.layer2.timeScale;
     g_animTime[2] += animDt * cl.layer3.timeScale;
-    g_style0Offset += static_cast<double>(dt) * (static_cast<double>(g_zoneSpeedMult) - 1.0);
+    const double style0Rate = static_cast<double>(cl.animationSpeed) * (cl.zonePresets ? static_cast<double>(g_zoneSpeedMult) : 1.0);
+    g_style0Offset += static_cast<double>(dt) * (style0Rate - 1.0);
 
     if (cl.presetLog && (g_frame % 60) == 0)
     {
@@ -1473,6 +1502,7 @@ void CloudsReset()
     SafeRelease(g_sb);
     SafeRelease(g_vs);
     SafeRelease(g_ps);
+    SafeRelease(g_psShaped);
     SafeRelease(g_psWow);
     SafeRelease(g_psWowShaped);
     SafeRelease(g_noise);
@@ -1558,6 +1588,7 @@ void CloudsShaderList()
     static const char* const kShapedDefs[] = { "WITH_SHAPES", "1", nullptr, nullptr };
     ShaderPrecompile("clouds_vs", kVsHlsl, "vs_3_0");
     ShaderPrecompile("clouds_ps", kPsHlsl, "ps_3_0");
+    ShaderPrecompile("clouds_shaped_ps", kPsHlsl, "ps_3_0", kShapedDefs);
     ShaderPrecompile("clouds_wow_ps", kWowPsHlsl, "ps_3_0");
     ShaderPrecompile("clouds_wow_shaped_ps", kWowPsHlsl, "ps_3_0", kShapedDefs);
 }
