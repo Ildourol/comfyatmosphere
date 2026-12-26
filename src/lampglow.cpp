@@ -629,7 +629,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         {
             const float half[3] = { 0.5f * L.pos[0], 0.5f * L.pos[1], 0.5f * L.pos[2] };
             const float at = FogThicknessAt(L.pos);
-            const float mistMul = L.spell ? (std::min)(1.0f + g_cfg.fog.lampMist * at, 2.0f) : (1.0f + g_cfg.fog.lampMist * at);
+            const float mistMul = L.spell ? (std::min)(1.0f + g_cfg.fog.lampMist * at, 1.5f) : (1.0f + g_cfg.fog.lampMist * at);
             v *= expf(-fogDensity * FogThicknessAt(half) * L.dist) * mistMul;
             mist[i] = at;
         }
@@ -637,8 +637,10 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         float k = 0.0f, ks = 0.0f;
         if (L.spell)
         {
-            k  = 0.045f * v;
-            ks = (v < 1.0f ? v : 1.0f);
+            // Keep spell air glow and surface light balanced (matching a torch rather than 2.5x brighter in daylight).
+            const float dayFactor = 0.45f + 0.55f * (std::min)((std::max)(scale, 0.0f), 1.0f);
+            k  = 0.016f * v * dayFactor;
+            ks = (std::min)(0.75f * v, 0.90f);
             glows[i]  = g_cfg.spells.airGlow && k > 0.0f;
             shines[i] = g_cfg.spells.surface && ks > 0.0f;
         }
