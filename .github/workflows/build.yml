@@ -5,11 +5,19 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   windows-x86:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0   # cmake/version.cmake reads the version from git
 
@@ -22,11 +30,16 @@ jobs:
       - name: Offline time-of-day tests
         run: ctest --test-dir build -C Release --output-on-failure
 
-      - name: Upload comfyatmos.dll
-        uses: actions/upload-artifact@v4
+      - name: Stage complete GPL-3.0 runtime package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist\Interface\AddOns -Force | Out-Null
+          Copy-Item comfyatmos.dll, comfyatmos.ini, LICENSE, README.md dist\
+          Copy-Item addon\ComfyAtmosphere dist\Interface\AddOns\ComfyAtmosphere -Recurse
+
+      - name: Upload comfyatmos-win32 runtime package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: comfyatmos-win32
-          path: |
-            comfyatmos.dll
-            comfyatmos.ini
+          path: dist/
           if-no-files-found: error
