@@ -503,6 +503,10 @@ namespace
     // A model change has the client draw the portrait again, first, into the back buffer: then it switches to the
     // world's own target to draw the world, and with Full Screen Glow that switch was taken for the world's end.
     IDirect3DSurface9* g_worldRt = nullptr;
+    uint64_t           g_bbSizeFrame = ~0ull;
+    IDirect3DDevice9*  g_bbSizeDev   = nullptr;
+    UINT               g_bbWidth     = 0;
+    UINT               g_bbHeight    = 0;
     bool     g_reloadDown = false;
     bool     g_probeDown  = false;
     bool     g_scanDown = false, g_upDown = false, g_dnDown = false, g_dayNightDown = false;
@@ -785,6 +789,16 @@ namespace
                g_cfg.spells.radiusScale > 0.0f && (g_cfg.spells.airGlow || g_cfg.spells.surface);
     }
 
+    static bool NightOrAoWanted()
+    {
+        if (!g_cfg.master || !g_cfg.depth.enabled)
+            return false;
+        const bool night = g_cfg.night.enabled && (g_cfg.night.darkness > 0.0f || g_cfg.night.tint > 0.0f);
+        const bool ao    = g_cfg.sunShadows.enabled && !g_cfg.sunShadows.debug &&
+                           g_cfg.sunShadows.aoEnabled && g_cfg.sunShadows.aoStrength > 0.0f;
+        return night || ao;
+    }
+
     // The world has finished drawing: depth and the shadow map go in now, with the world's render target
     // and depth buffer still bound. The light itself waits for the rays' place before the UI (FireRays):
     // drawn here, it went through the client's Full Screen Glow, which blooms a small copy of the screen,
@@ -853,7 +867,7 @@ namespace
         }
         BenchSectionBegin(dev, kBenchMask);
         BodyMarkWorldEnded(dev);               // the body mask, from the stencil, before anything is rebound
-        DepthWorldEnded(dev, VolumeActive() || SpellsRenderable());   // a multisampled depth buffer is resolved only for the pass
+        DepthWorldEnded(dev, VolumeActive() || SpellsRenderable() || NightOrAoWanted());   // a multisampled depth buffer is resolved only for the pass
         BenchSectionEnd(dev, kBenchMask, true);
         if (VolumeLightActive())     // the map costs more than the light does; it is only for the light
         {
@@ -864,7 +878,7 @@ namespace
         }
         else
         {
-            if (VolumeActive() || SpellsRenderable())      // the fog or spells alone: the world camera, and no map
+            if (VolumeActive() || SpellsRenderable() || NightOrAoWanted())      // the fog, spells, night, or AO alone: the world camera, and no map
             {
                 ShadowVotesEnded();
                 g_volumePending = true;
@@ -1324,7 +1338,7 @@ namespace
             DepthBeginScene(dev);
             if (!g_worldEnded)
             {
-                ShadowSetPhase(g_inWorld && VolumeLightActive(), g_inWorld && (VolumeActive() || SpellsRenderable()));
+                ShadowSetPhase(g_inWorld && VolumeLightActive(), g_inWorld && (VolumeActive() || SpellsRenderable() || NightOrAoWanted()));
                 LampsSetTracking(g_inWorld && LampGlowWantsLights());
             }
         }
@@ -1692,6 +1706,10 @@ namespace
             return g_oReset(dev, pp);
         CheckDevice(dev);
         g_worldRt = nullptr;   // the client makes its targets again
+        g_bbSizeFrame = ~0ull;
+        g_bbSizeDev   = nullptr;
+        g_bbWidth     = 0;
+        g_bbHeight    = 0;
         DepthReset(dev);   // Reset fails outright while any D3DPOOL_DEFAULT object is alive
         ShadowReset();
         VolumeReset();
@@ -2276,14 +2294,24 @@ namespace
     bool SmallViewport(IDirect3DDevice9* dev)
     {
         D3DVIEWPORT9 vp = {};
-        IDirect3DSurface9* bb = nullptr;
-        if (FAILED(dev->lpVtbl->GetViewport(dev, &vp)) ||
-            FAILED(dev->lpVtbl->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb)
+        if (FAILED(dev->lpVtbl->GetViewport(dev, &vp)))
             return false;
-        D3DSURFACE_DESC b = {};
-        bb->lpVtbl->GetDesc(bb, &b);
-        bb->lpVtbl->Release(bb);
-        return vp.Width * 2 < b.Width || vp.Height * 2 < b.Height;
+        if (g_bbSizeFrame != g_frame || g_bbSizeDev != dev || g_bbWidth == 0 || g_bbHeight == 0)
+        {
+            IDirect3DSurface9* bb = nullptr;
+            if (FAILED(dev->lpVtbl->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb)
+                return false;
+            D3DSURFACE_DESC b = {};
+            const HRESULT hr = bb->lpVtbl->GetDesc(bb, &b);
+            bb->lpVtbl->Release(bb);
+            if (FAILED(hr) || b.Width == 0 || b.Height == 0)
+                return false;
+            g_bbSizeFrame = g_frame;
+            g_bbSizeDev   = dev;
+            g_bbWidth     = b.Width;
+            g_bbHeight    = b.Height;
+        }
+        return vp.Width * 2 < g_bbWidth || vp.Height * 2 < g_bbHeight;
     }
 
     HRESULT STDMETHODCALLTYPE hkSetRenderTarget(IDirect3DDevice9* dev, DWORD idx, IDirect3DSurface9* s)

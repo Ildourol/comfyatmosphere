@@ -418,7 +418,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
                           (n.moonColor & 0xFF) / 255.0f };
         const float lum = 0.2126f * moon[0] + 0.7152f * moon[1] + 0.0722f * moon[2];
         for (float& c : moon)
-            c = lum > 1e-3f ? c / lum : 1.0f;
+            c = lum > 1e-3f ? (std::min)(c / lum, 4.0f) : 1.0f;
         // Rain/weather at night: WaterRainAmount() catches drawn rain streaks; with weatherCompat enabled,
         // WeatherEffective() also covers rain, snow, and sandstorms (and avoids streak lag), smoothed over ~0.8s.
         float wxTarget = WaterRainAmount();
@@ -452,14 +452,19 @@ static bool LampsOn()
     return l.enabled && (l.strength > 0.0f || l.debug);
 }
 
+static bool NightOn()
+{
+    const NightSettings& n = g_cfg.night;
+    return n.enabled && (n.darkness > 0.0f || n.tint > 0.0f);
+}
+
 bool LampGlowActive()
 {
     if (g_failed)
         return false;
-    const NightSettings& n = g_cfg.night;
-    const bool lampsOrNight = (LampsOn() || (n.enabled && (n.darkness > 0.0f || n.tint > 0.0f))) && VolumeLightActive();
-    const bool spells = SpellLightActive() && DepthWorldTexture() != nullptr;
-    return lampsOrNight || spells;
+    const bool lamps = LampsOn() && VolumeLightActive();
+    const bool nightOrSpells = (NightOn() || SpellLightActive()) && DepthWorldTexture() != nullptr;
+    return lamps || nightOrSpells;
 }
 
 bool LampGlowWantsLights()
@@ -553,14 +558,15 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     D3DMATRIX camVP, inv;
     Mul(view, proj, camVP);
 
-    const bool allowLampsOrNight = (LampsOn() || (g_cfg.night.enabled && (g_cfg.night.darkness > 0.0f || g_cfg.night.tint > 0.0f))) && VolumeLightActive();
+    const bool allowLamps = LampsOn() && VolumeLightActive();
+    const bool allowNight = NightOn();
     // Gather up to kLampsMax nearest lights so per-tile overflow splitting (perTile <= kTileLights) can run.
     const int maxGather = kLampsMax;
     static LampLight lights[kLampsMax];
-    int found = (allowLampsOrNight && LampsOn()) ? LampsGather(cam, camVP, lights, maxGather) : 0;
+    int found = allowLamps ? LampsGather(cam, camVP, lights, maxGather) : 0;
     // The lighthouses' lamps (2026-10-05, the owner): each lights the surfaces round it, the tower's top and the
     // rocks below, so Night Darkness is cut round it as round a street lamp. A fill light: the glow is beacon.cpp's.
-    if (allowLampsOrNight && LampsOn())
+    if (allowLamps)
     {
         float lh[4][3], fades[4];
         const int nl = BeaconLamps(lh, 4, fades);
@@ -587,10 +593,9 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     if (SpellLightActive() && found < maxGather)
         found += SpellsGather(cam, camVP, lights + found, maxGather - found, lights, staticFound);
     // The night's darkness, drawn in the pass that lights surfaces. Not in a debug view: those show one part
-    // alone, over black. Keep gated on allowLampsOrNight so enabling Spell Effects alone with Volume off
-    // does not unexpectedly turn on Night Darkness.
+    // alone, over black. Decoupled from VolumeLightActive(): uses depth and room-box, not the shadow map.
     float darkWorld[3] = { 1.0f, 1.0f, 1.0f }, darkSky[3] = { 1.0f, 1.0f, 1.0f }, darkRoom[12] = {};
-    const bool dark = allowLampsOrNight && !l.debug && NightDark(darkWorld, darkSky, cam, darkRoom);
+    const bool dark = allowNight && !l.debug && NightDark(darkWorld, darkSky, cam, darkRoom);
 
     const float scale = DayScale();
     // debug shows the same glow, over black, so its shape can be seen as it is drawn.
@@ -1034,7 +1039,22 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
         d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, l.debug ? FALSE : TRUE);
         d->SetRenderState(dev, D3DRS_SRCBLEND,         D3DBLEND_DESTCOLOR);
         d->SetRenderState(dev, D3DRS_DESTBLEND,        D3DBLEND_SRCALPHA);
-        drawLayer(surfL, dark || l.debug, g_psSurf, scol);
+        if (dark && !shining)
+        {
+            // No active surface lights: draw 1 full-screen quad with the 0-light shader instead of 48-192 tiles.
+            d->SetPixelShader(dev, g_psSurf[0]);
+            const ClipVertex q[4] = {
+                { -1.0f,  1.0f, 0.0f, 0.0f, 0.0f },
+                {  1.0f,  1.0f, 0.0f, 1.0f, 0.0f },
+                { -1.0f, -1.0f, 0.0f, 0.0f, 1.0f },
+                {  1.0f, -1.0f, 0.0f, 1.0f, 1.0f },
+            };
+            d->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(ClipVertex));
+        }
+        else
+        {
+            drawLayer(surfL, dark || l.debug, g_psSurf, scol);
+        }
     }
     if (l.debug != 3 && (glowing || l.debug))
     {

@@ -1151,71 +1151,88 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
     const SunShadowSettings& ss = g_cfg.sunShadows;
     if (g_cfg.shadow.debugSkip & 1)
         return false;
-    if (!ss.enabled || g_failed || (ss.strength <= 0.0f && ss.sunlight <= 0.0f && !ss.debug) || !VolumeLightActive())
+    const bool wantAO = !ss.debug && ss.aoEnabled && ss.aoStrength > 0.0f;
+    const bool wantSun = (ss.strength > 0.0f || ss.sunlight > 0.0f || ss.debug) && VolumeLightActive();
+    if (!ss.enabled || g_failed || (!wantSun && !wantAO))
     {
         if (logThis)
             Log("sunshadows: not drawn: %s", !ss.enabled ? "off" : g_failed ? "failed earlier" :
-                !VolumeLightActive() ? "the volumetric light is not drawing" : "strength and sunlight 0");
+                (!VolumeLightActive() && (ss.strength > 0.0f || ss.sunlight > 0.0f || ss.debug)) ?
+                "the volumetric light is not drawing" : "strength, sunlight and ao 0");
         return false;
     }
 
     IDirect3DTexture9* depth  = DepthWorldTexture();
-    IDirect3DTexture9* shadow = ShadowTexture();
+    float cam[3], player[3];
+    D3DMATRIX view, proj;
+    const bool haveCam = ShadowWorldCamera(view, proj) || SunCamera(view, proj);
+    if (!depth || !haveCam || !ClientCamera(cam) || !ClientPlayer(player))
+    {
+        if (logThis)
+            Log("sunshadows: skipped: %s", !depth ? "no readable depth" : "no camera or player");
+        return false;
+    }
+
+    IDirect3DTexture9* shadow = wantSun ? ShadowTexture() : nullptr;
     IDirect3DTexture9* nearTex = nullptr;
     D3DMATRIX nearVP = {};
     float nearRange = 0.0f;
-    const bool haveNear = ShadowNear(nearTex, nearVP, nearRange);
+    const bool haveNear = wantSun && ShadowNear(nearTex, nearVP, nearRange);
     IDirect3DTexture9* midTex = nullptr;
     D3DMATRIX midVP = {};
     float midRange = 0.0f;
-    const bool haveMid = ShadowMid(midTex, midVP, midRange);
-    IDirect3DTexture9* terrMap = ShadowFarTerrain();
+    const bool haveMid = wantSun && ShadowMid(midTex, midVP, midRange);
+    IDirect3DTexture9* terrMap = wantSun ? ShadowFarTerrain() : nullptr;
     IDirect3DTexture9* nearLeaf = haveNear ? ShadowNearLeaves() : nullptr;
-    IDirect3DTexture9* farLeaf  = ShadowFarLeaves();
+    IDirect3DTexture9* farLeaf  = wantSun ? ShadowFarLeaves() : nullptr;
     IDirect3DTexture9* unitMap  = haveNear ? ShadowNearUnits() : nullptr;
-    float sunDir[3], cam[3], player[3];
-    D3DMATRIX view, proj, shadowVP;
-    const bool haveCam = ShadowWorldCamera(view, proj) || SunCamera(view, proj);
-    float realSun[3];   // the dusk fade follows the real sun; the geometry, the shadows' own ([sunshadows] lock)
-    if (!depth || !shadow || !ShadowMatrix(shadowVP) || !SunDirection(realSun) || !ShadowSunDirection(sunDir) ||
-        !haveCam || !ClientCamera(cam) ||
-        !ClientPlayer(player))
+    float sunDir[3] = {}, realSun[3] = {};   // the dusk fade follows the real sun; the geometry, the shadows' own ([sunshadows] lock)
+    D3DMATRIX shadowVP = {};
+    bool doSun = wantSun && shadow && ShadowMatrix(shadowVP) && SunDirection(realSun) && ShadowSunDirection(sunDir);
+    if (!doSun && !wantAO)
     {
         if (logThis)
-            Log("sunshadows: skipped: %s", !depth ? "no readable depth" : !shadow ? "no shadow map" :
-                "no sun, camera or player");
+            Log("sunshadows: skipped: %s", !shadow ? "no shadow map" : "no sun");
         return false;
     }
 
     // Not faded as the sun or the moon sets: below [sunshadows] riseFrom the shadows' light climbs back up
     // instead (ShadowSunDirection), and with neither up the shadows are short, as at noon. With riseFrom 0
     // they fade over the last 6 degrees, as before. At night [sunshadows] night, not [night] strength.
-    const float sunset = (ss.riseFrom > 0.0f || ss.lock ? 1.0f :
-                          realSun[2] > 0.0f ? (realSun[2] < 0.1f ? realSun[2] / 0.1f : 1.0f) : 0.0f) *
-                         NightScale(ss.night);
-    // Indoors ([sunshadows] indoor): faded to that share over half a second while the player is in one of a
-    // building's indoor groups.
-    static float  inside = 0.0f;
-    static double insideAt = 0.0;
+    float sunset = 0.0f, keep = 1.0f, strength = 0.0f, sunlight = 0.0f;
+    if (doSun)
     {
-        float pl[3];
-        const bool in = ClientPlayer(pl) && MapIndoors(pl);
-        const double now = Now();
-        const float step = insideAt > 0.0 ? static_cast<float>((std::min)(now - insideAt, 0.5) / 0.5) : 1.0f;
-        insideAt = now;
-        inside += ((in ? 1.0f : 0.0f) - inside) * step;
-    }
-    const float keep     = 1.0f - inside * (1.0f - ss.indoor);
-    const float strength = ss.debug ? 1.0f : ss.strength * 0.01f * sunset * keep;
-    const float sunlight = ss.debug ? 0.0f : ss.sunlight * sunset * keep;
-    // World shadows off or faded indoors: keep the terrain's baked shadow proportional to remaining share.
-    g_share = ss.debug ? 1.0f : ss.world ? sunset * keep : 0.0f;
-    if (strength <= 0.0f && sunlight <= 0.0f)
-    {
-        if (logThis)
-            Log("sunshadows: not drawn: strength 0 (indoors %.2f, kept %.2f; sun height and night %.2f)", inside, keep,
-                sunset);
-        return false;
+        sunset = (ss.riseFrom > 0.0f || ss.lock ? 1.0f :
+                  realSun[2] > 0.0f ? (realSun[2] < 0.1f ? realSun[2] / 0.1f : 1.0f) : 0.0f) *
+                 NightScale(ss.night);
+        // Indoors ([sunshadows] indoor): faded to that share over half a second while the player is in one of a
+        // building's indoor groups.
+        static float  inside = 0.0f;
+        static double insideAt = 0.0;
+        {
+            float pl[3];
+            const bool in = ClientPlayer(pl) && MapIndoors(pl);
+            const double now = Now();
+            const float step = insideAt > 0.0 ? static_cast<float>((std::min)(now - insideAt, 0.5) / 0.5) : 1.0f;
+            insideAt = now;
+            inside += ((in ? 1.0f : 0.0f) - inside) * step;
+        }
+        keep     = 1.0f - inside * (1.0f - ss.indoor);
+        strength = ss.debug ? 1.0f : ss.strength * 0.01f * sunset * keep;
+        sunlight = ss.debug ? 0.0f : ss.sunlight * sunset * keep;
+        // World shadows off or faded indoors: keep the terrain's baked shadow proportional to remaining share.
+        g_share = ss.debug ? 1.0f : ss.world ? sunset * keep : 0.0f;
+        if (strength <= 0.0f && sunlight <= 0.0f)
+        {
+            doSun = false;
+            if (!wantAO)
+            {
+                if (logThis)
+                    Log("sunshadows: not drawn: strength 0 (indoors %.2f, kept %.2f; sun height and night %.2f)", inside, keep,
+                        sunset);
+                return false;
+            }
+        }
     }
 
     D3DMATRIX camVP, inv;
@@ -1223,8 +1240,9 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
     bool finite = Invert(camVP, inv);
     for (int r = 0; r < 4 && finite; ++r)
         for (int c = 0; c < 4; ++c)
-            if (!std::isfinite(inv.m[r][c]) || !std::isfinite(shadowVP.m[r][c]) ||
-                (haveNear && !std::isfinite(nearVP.m[r][c]))) { finite = false; break; }
+            if (!std::isfinite(inv.m[r][c]) ||
+                (doSun && (!std::isfinite(shadowVP.m[r][c]) || (haveNear && !std::isfinite(nearVP.m[r][c])))))
+            { finite = false; break; }
     if (!finite)
         return false;
 
@@ -1233,6 +1251,8 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
         g_failed = true;
         return false;
     }
+    if (!doSun && !EnsureAO(dev))
+        return false;
     auto* d = dev->lpVtbl;
     IDirect3DSurface9* target = nullptr;
     d->GetRenderTarget(dev, 0, &target);
@@ -1258,18 +1278,23 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
     d->GetFVF(dev, &oldFVF);
 
     // --- draw ---------------------------------------------------------------------------------------
-    if (g_f4State == 0 && ss.fetch4)
+    bool f4 = false;
+    IDirect3DPixelShader9* psF4 = nullptr;
+    if (doSun)
     {
-        D3DVIEWPORT9 vp = {};
-        const bool haveVp = SUCCEEDED(d->GetViewport(dev, &vp));
-        g_f4State = Fetch4Probe(dev, g_f4Order) ? 1 : -1;
-        d->SetRenderTarget(dev, 0, target);
-        if (haveVp)
-            d->SetViewport(dev, &vp);
+        if (g_f4State == 0 && ss.fetch4)
+        {
+            D3DVIEWPORT9 vp = {};
+            const bool haveVp = SUCCEEDED(d->GetViewport(dev, &vp));
+            g_f4State = Fetch4Probe(dev, g_f4Order) ? 1 : -1;
+            d->SetRenderTarget(dev, 0, target);
+            if (haveVp)
+                d->SetViewport(dev, &vp);
+        }
+        const bool isSoft1 = fabsf(ss.softness - 1.0f) < 0.01f;
+        psF4 = ss.fetch4 && g_f4State == 1 ? Fetch4Shader(dev, isSoft1 ? 1 : 0) : nullptr;
+        f4 = psF4 != nullptr;
     }
-    const bool isSoft1 = fabsf(ss.softness - 1.0f) < 0.01f;
-    IDirect3DPixelShader9* psF4 = ss.fetch4 && g_f4State == 1 ? Fetch4Shader(dev, isSoft1 ? 1 : 0) : nullptr;
-    const bool f4 = psF4 != nullptr;
     d->SetDepthStencilSurface(dev, nullptr);   // the scene's depth is read, so it cannot be bound
     d->SetRenderState(dev, D3DRS_ZENABLE,           D3DZB_FALSE);
     d->SetRenderState(dev, D3DRS_ZWRITEENABLE,      FALSE);
@@ -1282,159 +1307,73 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
     d->SetRenderState(dev, D3DRS_COLORWRITEENABLE,  D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN |
                                                     D3DCOLORWRITEENABLE_BLUE);
     // scene x shade; debug shows the shade alone, white = lit.
-    d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE,  ss.debug ? FALSE : TRUE);
+    d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE,  (doSun && ss.debug) ? FALSE : TRUE);
     // 2 x modulate: scene x out + out x scene, so an output of 0.5 leaves the scene as it is.
     d->SetRenderState(dev, D3DRS_SRCBLEND,          D3DBLEND_DESTCOLOR);
     d->SetRenderState(dev, D3DRS_DESTBLEND,         D3DBLEND_SRCCOLOR);
     d->SetRenderState(dev, D3DRS_BLENDOP,           D3DBLENDOP_ADD);
+    IDirect3DTexture9* under = WaterUnderDepth();
     d->SetTexture(dev, 0, reinterpret_cast<IDirect3DBaseTexture9*>(depth));
-    d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(shadow));
-    d->SetTexture(dev, 2, reinterpret_cast<IDirect3DBaseTexture9*>(haveNear ? nearTex : shadow));
-    d->SetTexture(dev, 3, reinterpret_cast<IDirect3DBaseTexture9*>(nearLeaf ? nearLeaf : (haveNear ? nearTex : shadow)));
-    d->SetTexture(dev, 4, reinterpret_cast<IDirect3DBaseTexture9*>(farLeaf ? farLeaf : shadow));
-    d->SetTexture(dev, 5, reinterpret_cast<IDirect3DBaseTexture9*>(unitMap ? unitMap : shadow));
-    IDirect3DTexture9* bodyMask = BodyMaskTexture();
-    d->SetTexture(dev, 6, reinterpret_cast<IDirect3DBaseTexture9*>(bodyMask ? bodyMask : depth));
-    d->SetTexture(dev, 7, reinterpret_cast<IDirect3DBaseTexture9*>(haveMid ? midTex : shadow));
-    d->SetTexture(dev, 8, reinterpret_cast<IDirect3DBaseTexture9*>(terrMap ? terrMap : shadow));
-    d->SetTexture(dev, 9, reinterpret_cast<IDirect3DBaseTexture9*>(WaterUnderDepth() ? WaterUnderDepth() : depth));
-    d->SetSamplerState(dev, 6, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-    d->SetSamplerState(dev, 6, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-    for (DWORD st = 0; st < 10; ++st)
-    {
-        d->SetSamplerState(dev, st, D3DSAMP_MINFILTER, D3DTEXF_POINT);
-        d->SetSamplerState(dev, st, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
-        d->SetSamplerState(dev, st, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-        d->SetSamplerState(dev, st, D3DSAMP_SRGBTEXTURE, 0);
-    }
+    d->SetTexture(dev, 9, reinterpret_cast<IDirect3DBaseTexture9*>(under ? under : depth));
     d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
     d->SetSamplerState(dev, 0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-    // Off a map reads as far: lit.
-    for (DWORD st = 1; st < 9; ++st)
+    d->SetSamplerState(dev, 9, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+    d->SetSamplerState(dev, 9, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+    d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+    d->SetSamplerState(dev, 0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    d->SetSamplerState(dev, 0, D3DSAMP_SRGBTEXTURE, 0);
+    d->SetSamplerState(dev, 9, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+    d->SetSamplerState(dev, 9, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+    d->SetSamplerState(dev, 9, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    d->SetSamplerState(dev, 9, D3DSAMP_SRGBTEXTURE, 0);
+    if (doSun)
     {
-        if (st == 6)
-            continue;   // the body mask, clamped above
-        d->SetSamplerState(dev, st, D3DSAMP_ADDRESSU, D3DTADDRESS_BORDER);
-        d->SetSamplerState(dev, st, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
-        d->SetSamplerState(dev, st, D3DSAMP_BORDERCOLOR, 0xFFFFFFFF);
+        d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(shadow));
+        d->SetTexture(dev, 2, reinterpret_cast<IDirect3DBaseTexture9*>(haveNear ? nearTex : shadow));
+        d->SetTexture(dev, 3, reinterpret_cast<IDirect3DBaseTexture9*>(nearLeaf ? nearLeaf : (haveNear ? nearTex : shadow)));
+        d->SetTexture(dev, 4, reinterpret_cast<IDirect3DBaseTexture9*>(farLeaf ? farLeaf : shadow));
+        d->SetTexture(dev, 5, reinterpret_cast<IDirect3DBaseTexture9*>(unitMap ? unitMap : shadow));
+        IDirect3DTexture9* bodyMask = BodyMaskTexture();
+        d->SetTexture(dev, 6, reinterpret_cast<IDirect3DBaseTexture9*>(bodyMask ? bodyMask : depth));
+        d->SetTexture(dev, 7, reinterpret_cast<IDirect3DBaseTexture9*>(haveMid ? midTex : shadow));
+        d->SetTexture(dev, 8, reinterpret_cast<IDirect3DBaseTexture9*>(terrMap ? terrMap : shadow));
+        d->SetSamplerState(dev, 6, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+        d->SetSamplerState(dev, 6, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+        for (DWORD st = 1; st < 9; ++st)
+        {
+            d->SetSamplerState(dev, st, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+            d->SetSamplerState(dev, st, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+            d->SetSamplerState(dev, st, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+            d->SetSamplerState(dev, st, D3DSAMP_SRGBTEXTURE, 0);
+            if (st == 6)
+                continue;   // the body mask, clamped above
+            // Off a map reads as far: lit.
+            d->SetSamplerState(dev, st, D3DSAMP_ADDRESSU, D3DTADDRESS_BORDER);
+            d->SetSamplerState(dev, st, D3DSAMP_ADDRESSV, D3DTADDRESS_BORDER);
+            d->SetSamplerState(dev, st, D3DSAMP_BORDERCOLOR, 0xFFFFFFFF);
+        }
+        if (f4)
+            for (DWORD st : kF4Samplers)
+                d->SetSamplerState(dev, st, D3DSAMP_MIPMAPLODBIAS, kGet4);
     }
-    if (f4)
-        for (DWORD st : kF4Samplers)
-            d->SetSamplerState(dev, st, D3DSAMP_MIPMAPLODBIAS, kGet4);
     d->SetVertexShader(dev, g_vs);
-    d->SetPixelShader(dev, f4 ? psF4 : g_ps);
 
-    const float span = 2.0f * ShadowMapDepth() - 1.0f;       // the shadow map's z range, yards
     float minZ = 0.0f, maxZ = 1.0f;
     ShadowWorldDepthRange(minZ, maxZ);
     float pc[144] = {};
     for (int r = 0; r < 4; ++r)
         for (int c = 0; c < 4; ++c)
-        {
-            pc[r * 4 + c]      = inv.m[r][c];
-            pc[20 + r * 4 + c] = shadowVP.m[r][c];
-        }
+            pc[r * 4 + c] = inv.m[r][c];
     pc[16] = minZ; pc[17] = (maxZ - minZ) > 1e-6f ? 1.0f / (maxZ - minZ) : 1.0f;
     D3DSURFACE_DESC dd = {};
     depth->lpVtbl->GetLevelDesc(depth, 0, &dd);
     pc[18] = 1.0f / static_cast<float>(dd.Width ? dd.Width : td.Width);
     pc[19] = 1.0f / static_cast<float>(dd.Height ? dd.Height : td.Height);
-    pc[36] = sunDir[0]; pc[37] = sunDir[1]; pc[38] = sunDir[2]; pc[39] = strength;
-    // Bias and offset are in texels of each map: yards = texels x the map's width / its size.
-    const float size    = static_cast<float>(g_cfg.shadow.size > 0 ? g_cfg.shadow.size : 2048);
-    const float farTex  = g_cfg.shadow.range * 2.0f / size;
-    const float nearSize = static_cast<float>(ShadowNearSize());   // the near maps can be larger (nearMinSize)
-    const float nearTex_ = nearRange * 2.0f / nearSize;
-    // The slack in the depth test: bias texels of the map, plus minGap yards on either map. The map is
-    // orthographic, so its depth is yards / span.
-    // The bias follows the sun's height (2026-09-29). Flat ground changes depth, as the sun sees it, by
-    // 1 / tan(height) texels for every texel across the map, and the taps reach softness + 1.5 texels
-    // (the soft edge and the bilinear pair), so less than that and the ground shaded itself in stripes:
-    // at a 29-degree sun that is 3.6 texels, over the 3 set. It never goes under [sunshadows] bias, nor
-    // over 20. Taken from the sun alone, not from each surface's facing, which is per triangle on a model.
-    const float horiz   = sqrtf((std::max)(1.0f - sunDir[2] * sunDir[2], 0.0f));
-    const float tanSun  = sunDir[2] / (std::max)(horiz, 1e-3f);
-    const float biasTex = (std::min)((std::max)(ss.bias, (ss.softness + 1.5f) / (std::max)(tanSun, 0.1f) * 1.2f),
-                                     20.0f);
-    // The normal offset is one distance on every map (2026-10-02): normalBias texels of the finest map. In
-    // texels of each map it grew 3 times on the middle map and 8 on the far one, and moved a point near the
-    // top of a merlon's shaded side clear of the merlon: its shade went missing past the near map.
-    const float midRangeNow = haveMid ? midRange : 0.0f;
-    float finest = farTex;
-    if (haveNear) finest = (std::min)(finest, nearRange * 2.0f / nearSize);
-    if (haveMid)  finest = (std::min)(finest, midRangeNow * 2.0f / size);
-    const float offYards = ss.normalBias * finest;
-    pc[40] = (biasTex * farTex + ss.minGap) / span; pc[41] = offYards; pc[42] = 1.0f / size; pc[43] = ss.softness;
-    pc[44] = sunlight; pc[45] = static_cast<float>(ss.debug);
-    for (int r = 0; r < 4; ++r)
-        for (int c = 0; c < 4; ++c)
-            pc[48 + r * 4 + c] = nearVP.m[r][c];
-    pc[64] = (biasTex * nearTex_ + ss.minGap) / span; pc[65] = offYards; pc[66] = 1.0f / nearSize;
-    pc[67] = haveNear ? 1.0f : 0.0f;
-    // The largest slope, 8 yards of depth a yard, in each map's units: depth (0..1 over span) per uv
-    // (0..1 over the map's width).
-    pc[68] = 8.0f * g_cfg.shadow.range * 2.0f / span;
-    pc[69] = 8.0f * nearRange * 2.0f / span;
-    pc[70] = 8.0f * midRange * 2.0f / span;
-    pc[72] = ss.slope;
-    pc[73] = ss.sunOffset;
-    pc[74] = (ss.slope > 0.0f || ss.normalBias > 0.0f) ? 1.0f : 0.0f;
-    pc[75] = ss.modelGap / span;
-    pc[76] = view.m[0][2]; pc[77] = view.m[1][2]; pc[78] = view.m[2][2]; pc[79] = view.m[3][2];
-    // The shade fades with the game's fog, so a shaded tree at the fog wall does not come out darker than it.
-    float fogStart = 0.0f, fogEnd = 0.0f;
-    if (WorldFog(fogStart, fogEnd) && fogEnd > fogStart + 1.0f)
-    {
-        pc[80] = fogStart; pc[81] = 1.0f / (fogEnd - fogStart); pc[82] = 1.0f;
-    }
-    pc[84] = ss.leafShade;
-    pc[85] = nearLeaf ? 1.0f : 0.0f;
-    pc[86] = farLeaf ? 1.0f : 0.0f;
-    // World shadows off: the far map holds the world for the volumetric light, and the sun shadows leave
-    // it; past the near map nothing is shaded.
-    pc[87] = ss.world ? 1.0f : 0.0f;
-    pc[88] = ss.lodBias * 0.01f / span;
-    pc[89] = ss.lodStart;
-    UnitColour(ss.shadeColor, &pc[92]); pc[95] = ss.debug ? 0.0f : ss.shadeTint * keep;
-    UnitColour(ss.sunColor, &pc[96]);   pc[99] = ss.debug ? 0.0f : ss.sunTint * keep;
-    // The units' map: the near map's size and texel (half its size until 2026-10-01).
-    const float unitTex = nearRange * 2.0f / nearSize;
-    pc[100] = ss.debug ? 0.0f : ss.unitStrength * 0.01f * sunset * keep;
-    pc[101] = unitTex / span;                                   // one texel: no ground in this map
-    pc[102] = 1.0f / nearSize;                                  // one texel (uv): the near map's size
-    pc[103] = unitMap ? 1.0f : 0.0f;
-    pc[104] = ss.unitGap > 0.0f ? span / ss.unitGap : 1e6f;
-    pc[105] = span * sunDir[2];                                 // yards straight down per map unit along the sun
-    pc[106] = ss.unitDrop; pc[107] = ss.unitDrop + 3.0f;
-    pc[108] = ss.bodyShade * 0.01f;
-    pc[109] = bodyMask ? 1.0f : 0.0f;
-    pc[110] = ss.sunOffset / span;                              // undone off a body, in the units' map
-    pc[111] = ss.foliageSlack / span;                           // foliage against the leaf maps, map units
-    pc[140] = ss.foliageRadius; pc[141] = ss.foliageEdge;      // c35: foliage takes a disc's share, dark or lit
-    pc[142] = ss.foliageUnits;                                 // and this much of the creatures' shadows
-    pc[138] = ss.grazeShade; pc[143] = ss.grazeBand;          // a model's face the sun grazes
-    // The middle map: its texel, and the same bias and normal offset in texels of it.
-    const float midTex_ = midRange * 2.0f / size;
-    for (int r = 0; r < 4; ++r)
-        for (int c = 0; c < 4; ++c)
-            pc[112 + r * 4 + c] = midVP.m[r][c];
-    pc[128] = (biasTex * midTex_ + ss.minGap) / span; pc[129] = offYards; pc[130] = 1.0f / size;
-    pc[131] = haveMid ? 1.0f : 0.0f;
-    pc[132] = ss.worldTerrain ? ss.terrainShade : 0.0f;
-    pc[133] = terrMap ? 1.0f : 0.0f;
-    // The terrain's slack: at least [sunshadows] terrainBias yards. A hill shades from yards away, and at the
-    // far map's texel the ground near you shaded itself in faint bands (2026-10-02).
-    pc[134] = ss.terrainBias / span;
-    // How far a caster's shade carries inside a hill's ([sunshadows] hillCarry, 2026-10-04); 0 is no limit.
-    pc[135] = (ss.hillCarry > 0.0f ? ss.hillCarry : 1.0e6f) / span;
-    // The water (c34): the depth under it, and how fast it hides the bed: as the water shader hides the bed itself
-    // (2026-10-06; 0.25 a yard / Water Clarity until then, some 2.5 times sooner: a ship's shade on the sea floor
-    // in Stormwind's harbour was too faint to see while the floor showed clearly).
-    IDirect3DTexture9* under = WaterUnderDepth();
+    // The water (c34): shared by sun shadows and SSAO.
     pc[136] = under ? 1.0f : 0.0f;
     pc[137] = WaterBedFade() > 0.0f ? WaterBedFade() : 0.25f / g_cfg.water.clarity;
     pc[139] = ss.water;                                              // Shadow on Water
-    d->SetPixelShaderConstantF(dev, 0, pc, 36);
 
     const float half[4] = { -1.0f / td.Width, 1.0f / td.Height, 0.0f, 0.0f };
     d->SetVertexShaderConstantF(dev, 0, half, 1);
@@ -1445,15 +1384,122 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
         {  1.0f, -1.0f, 0.0f, 1.0f, 1.0f },
     };
     d->SetFVF(dev, D3DFVF_XYZ | D3DFVF_TEX1);
-    d->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(ClipVertex));
-    if (f4)
-        for (DWORD st : kF4Samplers)
+
+    float farTex = 0.0f, nearTex_ = 0.0f, biasTex = 0.0f, offYards = 0.0f;
+    if (doSun)
+    {
+        const float span = 2.0f * ShadowMapDepth() - 1.0f;       // the shadow map's z range, yards
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                pc[20 + r * 4 + c] = shadowVP.m[r][c];
+        pc[36] = sunDir[0]; pc[37] = sunDir[1]; pc[38] = sunDir[2]; pc[39] = strength;
+        // Bias and offset are in texels of each map: yards = texels x the map's width / its size.
+        const float size    = static_cast<float>(g_cfg.shadow.size > 0 ? g_cfg.shadow.size : 2048);
+        farTex              = g_cfg.shadow.range * 2.0f / size;
+        const float nearSize = static_cast<float>(ShadowNearSize());   // the near maps can be larger (nearMinSize)
+        nearTex_            = nearRange * 2.0f / nearSize;
+        // The slack in the depth test: bias texels of the map, plus minGap yards on either map. The map is
+        // orthographic, so its depth is yards / span.
+        // The bias follows the sun's height (2026-09-29). Flat ground changes depth, as the sun sees it, by
+        // 1 / tan(height) texels for every texel across the map, and the taps reach softness + 1.5 texels
+        // (the soft edge and the bilinear pair), so less than that and the ground shaded itself in stripes:
+        // at a 29-degree sun that is 3.6 texels, over the 3 set. It never goes under [sunshadows] bias, nor
+        // over 20. Taken from the sun alone, not from each surface's facing, which is per triangle on a model.
+        const float horiz   = sqrtf((std::max)(1.0f - sunDir[2] * sunDir[2], 0.0f));
+        const float tanSun  = sunDir[2] / (std::max)(horiz, 1e-3f);
+        biasTex             = (std::min)((std::max)(ss.bias, (ss.softness + 1.5f) / (std::max)(tanSun, 0.1f) * 1.2f),
+                                         20.0f);
+        // The normal offset is one distance on every map (2026-10-02): normalBias texels of the finest map. In
+        // texels of each map it grew 3 times on the middle map and 8 on the far one, and moved a point near the
+        // top of a merlon's shaded side clear of the merlon: its shade went missing past the near map.
+        const float midRangeNow = haveMid ? midRange : 0.0f;
+        float finest = farTex;
+        if (haveNear) finest = (std::min)(finest, nearRange * 2.0f / nearSize);
+        if (haveMid)  finest = (std::min)(finest, midRangeNow * 2.0f / size);
+        offYards = ss.normalBias * finest;
+        pc[40] = (biasTex * farTex + ss.minGap) / span; pc[41] = offYards; pc[42] = 1.0f / size; pc[43] = ss.softness;
+        pc[44] = sunlight; pc[45] = static_cast<float>(ss.debug);
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                pc[48 + r * 4 + c] = nearVP.m[r][c];
+        pc[64] = (biasTex * nearTex_ + ss.minGap) / span; pc[65] = offYards; pc[66] = 1.0f / nearSize;
+        pc[67] = haveNear ? 1.0f : 0.0f;
+        // The largest slope, 8 yards of depth a yard, in each map's units: depth (0..1 over span) per uv
+        // (0..1 over the map's width).
+        pc[68] = 8.0f * g_cfg.shadow.range * 2.0f / span;
+        pc[69] = 8.0f * nearRange * 2.0f / span;
+        pc[70] = 8.0f * midRange * 2.0f / span;
+        pc[72] = ss.slope;
+        pc[73] = ss.sunOffset;
+        pc[74] = (ss.slope > 0.0f || ss.normalBias > 0.0f) ? 1.0f : 0.0f;
+        pc[75] = ss.modelGap / span;
+        pc[76] = view.m[0][2]; pc[77] = view.m[1][2]; pc[78] = view.m[2][2]; pc[79] = view.m[3][2];
+        // The shade fades with the game's fog, so a shaded tree at the fog wall does not come out darker than it.
+        float fogStart = 0.0f, fogEnd = 0.0f;
+        if (WorldFog(fogStart, fogEnd) && fogEnd > fogStart + 1.0f)
         {
-            d->SetSamplerState(dev, st, D3DSAMP_MIPMAPLODBIAS, kGet1);   // off: see kGet4
-            d->SetSamplerState(dev, st, D3DSAMP_MIPMAPLODBIAS, 0);
+            pc[80] = fogStart; pc[81] = 1.0f / (fogEnd - fogStart); pc[82] = 1.0f;
         }
+        pc[84] = ss.leafShade;
+        pc[85] = nearLeaf ? 1.0f : 0.0f;
+        pc[86] = farLeaf ? 1.0f : 0.0f;
+        // World shadows off: the far map holds the world for the volumetric light, and the sun shadows leave
+        // it; past the near map nothing is shaded.
+        pc[87] = ss.world ? 1.0f : 0.0f;
+        pc[88] = ss.lodBias * 0.01f / span;
+        pc[89] = ss.lodStart;
+        UnitColour(ss.shadeColor, &pc[92]); pc[95] = ss.debug ? 0.0f : ss.shadeTint * keep;
+        UnitColour(ss.sunColor, &pc[96]);   pc[99] = ss.debug ? 0.0f : ss.sunTint * keep;
+        // The units' map: the near map's size and texel (half its size until 2026-10-01).
+        const float unitTex = nearRange * 2.0f / nearSize;
+        pc[100] = ss.debug ? 0.0f : ss.unitStrength * 0.01f * sunset * keep;
+        pc[101] = unitTex / span;                                   // one texel: no ground in this map
+        pc[102] = 1.0f / nearSize;                                  // one texel (uv): the near map's size
+        pc[103] = unitMap ? 1.0f : 0.0f;
+        pc[104] = ss.unitGap > 0.0f ? span / ss.unitGap : 1e6f;
+        pc[105] = span * sunDir[2];                                 // yards straight down per map unit along the sun
+        pc[106] = ss.unitDrop; pc[107] = ss.unitDrop + 3.0f;
+        IDirect3DTexture9* bodyMask = BodyMaskTexture();
+        pc[108] = ss.bodyShade * 0.01f;
+        pc[109] = bodyMask ? 1.0f : 0.0f;
+        pc[110] = ss.sunOffset / span;                              // undone off a body, in the units' map
+        pc[111] = ss.foliageSlack / span;                           // foliage against the leaf maps, map units
+        pc[140] = ss.foliageRadius; pc[141] = ss.foliageEdge;      // c35: foliage takes a disc's share, dark or lit
+        pc[142] = ss.foliageUnits;                                 // and this much of the creatures' shadows
+        pc[138] = ss.grazeShade; pc[143] = ss.grazeBand;          // a model's face the sun grazes
+        // The middle map: its texel, and the same bias and normal offset in texels of it.
+        const float midTex_ = midRange * 2.0f / size;
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                pc[112 + r * 4 + c] = midVP.m[r][c];
+        pc[128] = (biasTex * midTex_ + ss.minGap) / span; pc[129] = offYards; pc[130] = 1.0f / size;
+        pc[131] = haveMid ? 1.0f : 0.0f;
+        pc[132] = ss.worldTerrain ? ss.terrainShade : 0.0f;
+        pc[133] = terrMap ? 1.0f : 0.0f;
+        // The terrain's slack: at least [sunshadows] terrainBias yards. A hill shades from yards away, and at the
+        // far map's texel the ground near you shaded itself in faint bands (2026-10-02).
+        pc[134] = ss.terrainBias / span;
+        // How far a caster's shade carries inside a hill's ([sunshadows] hillCarry, 2026-10-04); 0 is no limit.
+        pc[135] = (ss.hillCarry > 0.0f ? ss.hillCarry : 1.0e6f) / span;
+
+        d->SetPixelShader(dev, f4 ? psF4 : g_ps);
+        d->SetPixelShaderConstantF(dev, 0, pc, 36);
+        d->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(ClipVertex));
+        if (f4)
+            for (DWORD st : kF4Samplers)
+            {
+                d->SetSamplerState(dev, st, D3DSAMP_MIPMAPLODBIAS, kGet1);   // off: see kGet4
+                d->SetSamplerState(dev, st, D3DSAMP_MIPMAPLODBIAS, 0);
+            }
+    }
+    else
+    {
+        // AO-only path: bind only the inverse camera, depth range, and water flag that kAoHlsl reads.
+        d->SetPixelShaderConstantF(dev, 0, pc, 5);
+        d->SetPixelShaderConstantF(dev, 34, &pc[136], 1);
+    }
     // After clearing Fetch4, reuse the quad and state before restoring the client.
-    if (!ss.debug && ss.aoEnabled && ss.aoStrength > 0.0f && EnsureAO(dev))
+    if (wantAO && EnsureAO(dev))
     {
         const float settings[8] = {
             ss.aoStrength * 0.01f, ss.aoRadius, ss.aoBias, 4.0f * (ss.aoQuality + 1),
@@ -1463,14 +1509,17 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
             SUCCEEDED(d->SetPixelShader(dev, g_aoPS)))
             d->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, q, sizeof(ClipVertex));
     }
-    d->SetTexture(dev, 1, nullptr);
-    d->SetTexture(dev, 2, nullptr);
-    d->SetTexture(dev, 3, nullptr);
-    d->SetTexture(dev, 4, nullptr);
-    d->SetTexture(dev, 5, nullptr);
-    d->SetTexture(dev, 6, nullptr);
-    d->SetTexture(dev, 7, nullptr);
-    d->SetTexture(dev, 8, nullptr);
+    if (doSun)
+    {
+        d->SetTexture(dev, 1, nullptr);
+        d->SetTexture(dev, 2, nullptr);
+        d->SetTexture(dev, 3, nullptr);
+        d->SetTexture(dev, 4, nullptr);
+        d->SetTexture(dev, 5, nullptr);
+        d->SetTexture(dev, 6, nullptr);
+        d->SetTexture(dev, 7, nullptr);
+        d->SetTexture(dev, 8, nullptr);
+    }
     d->SetTexture(dev, 9, nullptr);
 
     // --- restore ------------------------------------------------------------------------------------
@@ -1491,13 +1540,18 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
     target->lpVtbl->Release(target);
 
     if (logThis)
-        Log("sunshadows: drawn, strength %.2f (sun height x night %.2f), sun (%.2f %.2f %.2f); far map %.3f yd a "
-            "texel, near map %s %.3f yd a texel, middle map %s %.3f yd a texel; bias %.1f texels (set %.1f, by the "
-            "sun's height), sunOffset %.2f yd, normalBias %.1f texels (%.3f yd on every map), slope %.2f, softness %.1f; units' map %s, %.2f "
-            "more (fades in over %.2f yd)",
-            strength, sunset, sunDir[0], sunDir[1], sunDir[2], farTex, haveNear ? "on," : "off,", nearTex_,
-            haveMid ? "on," : "off,", midTex_, biasTex, ss.bias, ss.sunOffset, ss.normalBias, offYards, ss.slope, ss.softness,
-            unitMap ? "on" : "off", pc[100], ss.unitGap);
+    {
+        if (doSun)
+            Log("sunshadows: drawn, strength %.2f (sun height x night %.2f), sun (%.2f %.2f %.2f); far map %.3f yd a "
+                "texel, near map %s %.3f yd a texel, middle map %s %.3f yd a texel; bias %.1f texels (set %.1f, by the "
+                "sun's height), sunOffset %.2f yd, normalBias %.1f texels (%.3f yd on every map), slope %.2f, softness %.1f; units' map %s, %.2f "
+                "more (fades in over %.2f yd)",
+                strength, sunset, sunDir[0], sunDir[1], sunDir[2], farTex, haveNear ? "on," : "off,", nearTex_,
+                haveMid ? "on," : "off,", midTex_, biasTex, ss.bias, ss.sunOffset, ss.normalBias, offYards, ss.slope, ss.softness,
+                unitMap ? "on" : "off", pc[100], ss.unitGap);
+        else
+            Log("sunshadows: AO only drawn, strength %.2f, radius %.2f", ss.aoStrength * 0.01f, ss.aoRadius);
+    }
     return true;
 }
 
