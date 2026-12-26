@@ -17,6 +17,7 @@
 #include "shadercache.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -85,6 +86,77 @@ namespace
         return h;
     }
 
+    struct DiskHeader
+    {
+        char     magic[4];       // "CMFS"
+        uint32_t version;        // kDiskVersion
+        uint32_t size;           // payload byte length
+        uint32_t fnv32;          // FNV-1a 32-bit checksum of payload
+        uint64_t key;            // cache key stored in filename
+        uint64_t compilerStamp;  // d3dcompiler_47.dll PE stamp (TimeDateStamp | SizeOfImage)
+    };
+    static_assert(sizeof(DiskHeader) == 32, "unexpected DiskHeader padding");
+    constexpr uint32_t kDiskVersion = 1;
+    constexpr size_t   kMaxDiskPayload = (1u << 24);
+
+    uint32_t Fnv32(const void* data, size_t n)
+    {
+        uint32_t h = 2166136261u;
+        const unsigned char* b = static_cast<const unsigned char*>(data);
+        for (size_t i = 0; i < n; ++i)
+        {
+            h ^= b[i];
+            h *= 16777619u;
+        }
+        return h;
+    }
+
+    uint64_t CompilerStamp()
+    {
+        HMODULE m = GetModuleHandleA("d3dcompiler_47.dll");
+        if (!m)
+            return 0;
+        const auto* base = reinterpret_cast<const unsigned char*>(m);
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+            return 0;
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE)
+            return 0;
+        return (static_cast<uint64_t>(nt->FileHeader.TimeDateStamp) << 32) |
+               static_cast<uint64_t>(nt->OptionalHeader.SizeOfImage);
+    }
+
+    bool ReadAll(HANDLE h, void* buf, size_t n)
+    {
+        unsigned char* p = static_cast<unsigned char*>(buf);
+        size_t done = 0;
+        while (done < n)
+        {
+            const DWORD chunk = static_cast<DWORD>((n - done) > 0x40000000u ? 0x40000000u : (n - done));
+            DWORD got = 0;
+            if (!ReadFile(h, p + done, chunk, &got, nullptr) || got == 0)
+                return false;
+            done += got;
+        }
+        return true;
+    }
+
+    bool WriteAll(HANDLE h, const void* buf, size_t n)
+    {
+        const unsigned char* p = static_cast<const unsigned char*>(buf);
+        size_t done = 0;
+        while (done < n)
+        {
+            const DWORD chunk = static_cast<DWORD>((n - done) > 0x40000000u ? 0x40000000u : (n - done));
+            DWORD put = 0;
+            if (!WriteFile(h, p + done, chunk, &put, nullptr) || put == 0)
+                return false;
+            done += put;
+        }
+        return true;
+    }
+
     std::wstring PathFor(uint64_t key)
     {
         wchar_t file[40];
@@ -96,41 +168,106 @@ namespace
     {
         if (!g_dirReady.load())
             return false;
-        FILE* f = nullptr;
-        if (_wfopen_s(&f, PathFor(key).c_str(), L"rb") != 0 || !f)
+        const std::wstring path = PathFor(key);
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE)
             return false;
-        fseek(f, 0, SEEK_END);
-        const long n = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        bool ok = n > 0 && n < (1 << 24);
-        if (ok)
+        LARGE_INTEGER fsz = {};
+        const uint64_t stamp = CompilerStamp();
+        DiskHeader hdr = {};
+        const char* bad = nullptr;
+        if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart < static_cast<LONGLONG>(sizeof(DiskHeader)) ||
+            static_cast<uint64_t>(fsz.QuadPart) >= sizeof(DiskHeader) + kMaxDiskPayload)
         {
-            out.resize(static_cast<size_t>(n));
-            ok = fread(out.data(), 1, out.size(), f) == out.size();
+            bad = "bad file size";
         }
-        fclose(f);
-        return ok;
+        else if (!ReadAll(h, &hdr, sizeof(hdr)))
+        {
+            bad = "short header";
+        }
+        else if (memcmp(hdr.magic, "CMFS", 4) != 0)
+        {
+            bad = "bad magic";
+        }
+        else if (hdr.version != kDiskVersion)
+        {
+            bad = "version mismatch";
+        }
+        else if (hdr.size == 0 || hdr.size >= kMaxDiskPayload ||
+                 static_cast<uint64_t>(fsz.QuadPart) != sizeof(DiskHeader) + static_cast<uint64_t>(hdr.size))
+        {
+            bad = "payload size mismatch";
+        }
+        else if (hdr.key != key)
+        {
+            bad = "key mismatch";
+        }
+        else if (hdr.compilerStamp != stamp)
+        {
+            bad = "compiler stamp mismatch";
+        }
+        else
+        {
+            out.resize(hdr.size);
+            if (!ReadAll(h, out.data(), out.size()))
+                bad = "short payload";
+            else if (Fnv32(out.data(), out.size()) != hdr.fnv32)
+                bad = "checksum mismatch";
+        }
+        CloseHandle(h);
+        if (bad)
+        {
+            out.clear();
+            DeleteFileW(path.c_str());
+            Log("shaders: dropped corrupt/stale cache entry %016llx.cso (%s)",
+                static_cast<unsigned long long>(key), bad);
+            return false;
+        }
+        return true;
     }
 
     void WriteDisk(uint64_t key, const std::vector<unsigned char>& code)
     {
-        if (!g_dirReady.load() || code.empty())
+        if (!g_dirReady.load() || code.empty() || code.size() >= kMaxDiskPayload)
             return;
         CreateDirectoryW(g_dir.c_str(), nullptr);
-        const std::wstring path = PathFor(key), tmp = path + L".tmp";
-        FILE* f = nullptr;
-        if (_wfopen_s(&f, tmp.c_str(), L"wb") != 0 || !f)
+        static std::atomic<uint32_t> g_tmpSeq{0};
+        const uint32_t seq = g_tmpSeq.fetch_add(1, std::memory_order_relaxed);
+        wchar_t suffix[64];
+        swprintf_s(suffix, L".%lu.%lu.%u.tmp", GetCurrentProcessId(), GetCurrentThreadId(), seq);
+        const std::wstring path = PathFor(key), tmp = path + suffix;
+        HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE)
             return;
-        const bool ok = fwrite(code.data(), 1, code.size(), f) == code.size();
-        fclose(f);
-        if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+        DiskHeader hdr = {};
+        memcpy(hdr.magic, "CMFS", 4);
+        hdr.version = kDiskVersion;
+        hdr.size = static_cast<uint32_t>(code.size());
+        hdr.fnv32 = Fnv32(code.data(), code.size());
+        hdr.key = key;
+        hdr.compilerStamp = CompilerStamp();
+        const bool ok = WriteAll(h, &hdr, sizeof(hdr)) && WriteAll(h, code.data(), code.size()) && FlushFileBuffers(h);
+        CloseHandle(h);
+        if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
             DeleteFileW(tmp.c_str());
     }
 
     OgBlob* MakeBlob(const void* data, size_t n)
     {
-        static auto create = reinterpret_cast<PFN_D3DCreateBlob>(
-            GetProcAddress(GetModuleHandleA("d3dcompiler_47.dll"), "D3DCreateBlob"));
+        static std::atomic<PFN_D3DCreateBlob> g_createBlob{nullptr};
+        PFN_D3DCreateBlob create = g_createBlob.load(std::memory_order_acquire);
+        if (!create)
+        {
+            if (HMODULE mod = GetModuleHandleA("d3dcompiler_47.dll"))
+            {
+                if (auto fn = reinterpret_cast<PFN_D3DCreateBlob>(GetProcAddress(mod, "D3DCreateBlob")))
+                {
+                    g_createBlob.store(fn, std::memory_order_release);
+                    create = fn;
+                }
+            }
+        }
         OgBlob* b = nullptr;
         if (!create || FAILED(create(n, &b)) || !b)
             return nullptr;
@@ -311,9 +448,25 @@ HRESULT ShaderCacheCompile(PFN_D3DCompile real, LPCVOID src, SIZE_T size, LPCSTR
         else if (it->second.state == Entry::kPending)
         {
             const double t0 = Now();
-            g_cv.wait(lock, [&] { return g_detached || g_entries.at(key).state != Entry::kPending; });
+            const bool finished = g_cv.wait_for(
+                lock, std::chrono::seconds(5),
+                [&] { return g_detached || g_entries.at(key).state != Entry::kPending; });
             if (g_detached)
                 return E_ABORT;
+            if (!finished)
+            {
+                Log("shaders: %s (%s) timed out waiting for the worker after %.0f ms; compiling directly",
+                    name ? name : "(unnamed)", target ? target : "?", (Now() - t0) * 1000.0);
+                lock.unlock();
+                OgBlob* c = nullptr;
+                OgBlob* e = nullptr;
+                const HRESULT hr = real(src, size, name, defines, include, entry, target, f1, f2, &c, &e);
+                if (code) *code = c;
+                else if (c) c->lpVtbl->Release(c);
+                if (errs) *errs = e;
+                else if (e) e->lpVtbl->Release(e);
+                return hr;
+            }
             Log("shaders: %s (%s) waited %.0f ms for the worker", name ? name : "(unnamed)", target ? target : "?",
                 (Now() - t0) * 1000.0);
         }
