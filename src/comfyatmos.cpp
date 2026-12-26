@@ -57,6 +57,7 @@
 #include "textprotection.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -100,6 +101,52 @@ void Log(const char* fmt, ...)
     va_end(ap);
     fputc('\n', f);
     fclose(f);
+}
+
+void DrawFvf(IDirect3DDevice9* dev, unsigned long* out)
+{
+    DWORD fvf = 0;
+    dev->lpVtbl->GetFVF(dev, &fvf);
+    *out = fvf;
+    if (fvf)
+        return;
+    IDirect3DVertexDeclaration9* decl = nullptr;
+    dev->lpVtbl->GetVertexDeclaration(dev, &decl);
+    if (!decl)
+        return;
+    D3DVERTEXELEMENT9 el[MAXD3DDECLLENGTH + 1];
+    UINT n = MAXD3DDECLLENGTH + 1;
+    const bool got = SUCCEEDED(decl->lpVtbl->GetDeclaration(decl, el, &n));
+    decl->lpVtbl->Release(decl);
+    if (!got)
+        return;
+    DWORD f = 0, texCount = 0;
+    for (UINT i = 0; i < n && el[i].Stream != 0xFF; ++i)
+    {
+        const D3DVERTEXELEMENT9& e = el[i];
+        if (e.Stream != 0)
+            return;   // more than one stream: no FVF says that
+        switch (e.Usage)
+        {
+        case D3DDECLUSAGE_POSITION:  f |= e.Type == D3DDECLTYPE_FLOAT4 ? D3DFVF_XYZW : D3DFVF_XYZ; break;
+        case D3DDECLUSAGE_POSITIONT: f |= D3DFVF_XYZRHW; break;
+        case D3DDECLUSAGE_NORMAL:    f |= D3DFVF_NORMAL; break;
+        case D3DDECLUSAGE_PSIZE:     f |= D3DFVF_PSIZE; break;
+        case D3DDECLUSAGE_COLOR:     f |= e.UsageIndex == 0 ? D3DFVF_DIFFUSE : D3DFVF_SPECULAR; break;
+        case D3DDECLUSAGE_TEXCOORD:
+            if (e.UsageIndex >= 8)
+                return;
+            if (e.UsageIndex + 1u > texCount)
+                texCount = e.UsageIndex + 1u;
+            if (e.Type == D3DDECLTYPE_FLOAT1) f |= D3DFVF_TEXCOORDSIZE1(e.UsageIndex);
+            else if (e.Type == D3DDECLTYPE_FLOAT3) f |= D3DFVF_TEXCOORDSIZE3(e.UsageIndex);
+            else if (e.Type == D3DDECLTYPE_FLOAT4) f |= D3DFVF_TEXCOORDSIZE4(e.UsageIndex);
+            break;
+        default:
+            return;   // blend weights and the rest: not one of the FVFs looked for
+        }
+    }
+    *out = f | (texCount << D3DFVF_TEXCOUNT_SHIFT);
 }
 
 double Now()
@@ -532,8 +579,22 @@ namespace
                                                       IDirect3DSurface9*, const RECT*, D3DTEXTUREFILTERTYPE);
     SetRTFn         g_oSetRT         = nullptr;
 
-    StretchRectFn   g_oStretchRect   = nullptr;
-    bool            g_inPass         = false;   // our own passes: their calls stay out of the mirrors and the probe
+    StretchRectFn          g_oStretchRect   = nullptr;
+    bool                   g_inPass         = false;   // our own passes: their calls stay out of the mirrors and the probe
+    std::atomic<bool>      g_detached{false};          // set during HotDetach so any chained hook forwards straight through
+    IDirect3DPixelShader9* g_psClient       = nullptr;   // the client's last pixel shader, before any swap (owned COM ref)
+
+    void SetClientPs(IDirect3DPixelShader9* sh)
+    {
+        if (g_psClient == sh)
+            return;
+        if (sh)
+            sh->lpVtbl->AddRef(sh);
+        IDirect3DPixelShader9* old = g_psClient;
+        g_psClient = sh;
+        if (old)
+            old->lpVtbl->Release(old);
+    }
 
     // ---------------------------------------------------------------------------------------------
     // vertex shader dumps
@@ -578,8 +639,8 @@ namespace
     HRESULT STDMETHODCALLTYPE hkSetVertexShaderConstantF(IDirect3DDevice9* dev, UINT reg, const float* data,
                                                          UINT count)
     {
-        if (g_inPass)
-            return g_oSetVSConstF(dev, reg, data, count);   // our own passes: no fog remap, no recording
+        if (g_detached.load(std::memory_order_acquire) || g_inPass)
+            return g_oSetVSConstF(dev, reg, data, count);   // our own passes or detached: no fog remap, no recording
         RecordConstants(reg, data, count);
         GrassConstants(reg, data, count);   // the client's values, put back after each grass draw
         LampsConstants(reg, data, count);
@@ -682,7 +743,7 @@ namespace
             dev->lpVtbl->GetRenderState(dev, D3DRS_SRCBLEND, &src);
             dev->lpVtbl->GetRenderState(dev, D3DRS_DESTBLEND, &dst);
             dev->lpVtbl->GetRenderState(dev, D3DRS_FOGENABLE, &fog);
-            dev->lpVtbl->GetFVF(dev, &fvf);
+            DrawFvf(dev, &fvf);
             IDirect3DBaseTexture9* tex = nullptr;
             dev->lpVtbl->GetTexture(dev, 0, &tex);
             IDirect3DPixelShader9* ps = nullptr;
@@ -1204,6 +1265,7 @@ namespace
             BeaconReset();
             GrassReset();
             TextProtectionReset();
+            SetClientPs(nullptr);
             MapTerrainRelease();
             g_waterPs.clear();
             g_fog       = ClientFog();
@@ -1227,12 +1289,14 @@ namespace
     // recording opens.
     HRESULT STDMETHODCALLTYPE hkBeginScene(IDirect3DDevice9* dev)
     {
-        // The chosen time first: the last chance to put it in place before the sky is drawn, and before the sun
-        // and the night read the clock.
-        TimeApply("BeginScene");
-        CheckDevice(dev);
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oBeginScene(dev);
         if (!g_inPass)
         {
+            // The chosen time first: the last chance to put it in place before the sky is drawn, and before the sun
+            // and the night read the clock.
+            TimeApply("BeginScene");
+            CheckDevice(dev);
             // Character selection also draws a perspective scene, and the camera
             // can still hold the last map's coordinates after logout.
             const bool inWorld = ClientInWorld();
@@ -1270,6 +1334,8 @@ namespace
     // The client binding a depth buffer: hand the device our readable stand-in instead (depth.cpp).
     HRESULT STDMETHODCALLTYPE hkSetDepthStencilSurface(IDirect3DDevice9* dev, IDirect3DSurface9* s)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oSetDS(dev, s);
         CheckDevice(dev);
         return g_oSetDS(dev, g_inPass ? s : DepthSubstitute(dev, s));
     }
@@ -1337,6 +1403,7 @@ namespace
 
     void HotDetach(IDirect3DDevice9* dev)
     {
+        g_detached.store(true, std::memory_order_release);
         MemTraceReport("at detach, before the clean-up");
         HotHandOver();
         TimeDetach();
@@ -1364,17 +1431,24 @@ namespace
         BeaconReset();
         GrassReset();
         TextProtectionReset();
+        SetClientPs(nullptr);
         MapTerrainDetach();
         VolumeDetach();
         ShaderCacheDetach();
         MemTraceReport("after the clean-up");
-        Log("hot reload: detached, %d of %u slots given back; this copy does nothing from now on", restored,
-            static_cast<unsigned>(slots));
+        if (restored < static_cast<int>(slots))
+            Log("hot reload: detached, %d of %u slots given back (remaining chained hooks forward straight through via g_detached)",
+                restored, static_cast<unsigned>(slots));
+        else
+            Log("hot reload: detached, %d of %u slots given back; this copy does nothing from now on", restored,
+                static_cast<unsigned>(slots));
     }
 
     HRESULT STDMETHODCALLTYPE hkPresent(IDirect3DDevice9* dev, const RECT* src, const RECT* dst,
                                         HWND wnd, const RGNDATA* dirty)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oPresent(dev, src, dst, wnd, dirty);
         if (g_hotState == 1)
         {
             const PresentFn present = g_oPresent;
@@ -1384,7 +1458,6 @@ namespace
             return present(dev, src, dst, wnd, dirty);
         }
         TimeScanTick();
-        TextProtectionBeginFrame(dev);
         TimeApply("Present");
         CheckDevice(dev);
         StartupFrame(g_raysDone || g_raysArmed || g_worldEnded);   // the start-up measurement (2026-10-06)
@@ -1403,6 +1476,9 @@ namespace
         if (g_raysArmed)
             FireRays(dev, "at Present (no UI draw followed)");
         g_inPass = true;
+        // Fallback composite if world-space text was captured but FireRays did not run before Present
+        // (e.g. [rays] placement == 1 or no world->UI transition armed the rays), before clearing for next frame.
+        TextProtectionComposite(dev);
         if (g_cfg.rays.placement == 1)             // over the finished frame, UI included
         {
             BenchSectionBegin(dev, kBenchRays);
@@ -1414,6 +1490,7 @@ namespace
             RaysPresent(dev, g_inWorld);                      // ends the frame for the rays
         }
         g_inPass = false;
+        TextProtectionBeginFrame(dev);
         g_raysArmed = false;
         g_raysDone  = false;
         g_volumePending = false;     // the rays never armed: no place before the UI was found this frame
@@ -1611,6 +1688,8 @@ namespace
     // afterwards, so the mirror goes back to defaults too, rather than re-pushing stale values.
     HRESULT STDMETHODCALLTYPE hkReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oReset(dev, pp);
         CheckDevice(dev);
         g_worldRt = nullptr;   // the client makes its targets again
         DepthReset(dev);   // Reset fails outright while any D3DPOOL_DEFAULT object is alive
@@ -1634,6 +1713,7 @@ namespace
         BeaconReset();
         GrassReset();
         TextProtectionReset();
+        SetClientPs(nullptr);
         const HRESULT hr = g_oReset(dev, pp);
         if (SUCCEEDED(hr))
         {
@@ -1651,6 +1731,8 @@ namespace
 
     HRESULT STDMETHODCALLTYPE hkSetRenderState(IDirect3DDevice9* dev, D3DRENDERSTATETYPE st, DWORD value)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oSetRS(dev, st, value);
         switch (st)
         {
         case D3DRS_FOGSTART:
@@ -1702,7 +1784,6 @@ namespace
     // copy scaled v0.z down and mixed in the first texture, a DXT3 whose colour is yellow under its clear part, and
     // the sprite's whole quad was added. The client may leave a shader bound across the switch without setting it
     // again, so the switch itself puts the right one in place (hkSetTransform).
-    IDirect3DPixelShader9* g_psClient = nullptr;   // the client's last pixel shader, before any swap; compared only
     float GameGlowScale()
     {
         return g_cfg.master ? g_cfg.colour.gameGlow * 0.01f : 1.0f;
@@ -1731,6 +1812,8 @@ namespace
     // client makes at the top of the frame, before anything is drawn.
     HRESULT STDMETHODCALLTYPE hkSetTransform(IDirect3DDevice9* dev, D3DTRANSFORMSTATETYPE st, const D3DMATRIX* m)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oSetTransform(dev, st, m);
         CheckDevice(dev);
         if (g_inPass)
             return g_oSetTransform(dev, st, m);   // our passes' own transforms: not the client's camera
@@ -1776,20 +1859,27 @@ namespace
     // (terrainshade.cpp). What is kept follows the sun shadows' share, so it is back in full at dusk.
     HRESULT STDMETHODCALLTYPE hkSetPixelShader(IDirect3DDevice9* dev, IDirect3DPixelShader9* sh)
     {
-        if (!g_inPass && sh)
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oSetPS(dev, sh);
+        if (!g_inPass)
         {
-            g_psClient = sh;
-            const float share = g_cfg.master ? SunShadowsShare() : 0.0f;
-            const float keep  = 1.0f - (1.0f - g_cfg.sunShadows.baked) * share;
-            sh = TerrainShadeSwap(dev, sh, keep);
-            if (!g_lastPersp)
-                sh = GameGlowSwap(dev, sh, GameGlowScale());
+            SetClientPs(sh);
+            if (sh)
+            {
+                const float share = g_cfg.master ? SunShadowsShare() : 0.0f;
+                const float keep  = 1.0f - (1.0f - g_cfg.sunShadows.baked) * share;
+                sh = TerrainShadeSwap(dev, sh, keep);
+                if (!g_lastPersp)
+                    sh = GameGlowSwap(dev, sh, GameGlowScale());
+            }
         }
         return g_oSetPS(dev, sh);
     }
 
     HRESULT STDMETHODCALLTYPE hkSetVertexShader(IDirect3DDevice9* dev, IDirect3DVertexShader9* sh)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oSetVS(dev, sh);
         g_vshader = sh;
         DumpShader(sh);
         return g_oSetVS(dev, sh);
@@ -1937,7 +2027,7 @@ namespace
         d->GetRenderState(dev, D3DRS_SRCBLEND, &src);
         d->GetRenderState(dev, D3DRS_DESTBLEND, &dst);
         d->GetRenderState(dev, D3DRS_ZWRITEENABLE, &zw);
-        d->GetFVF(dev, &fvf);
+        DrawFvf(dev, &fvf);
         char key[160];
         snprintf(key, sizeof(key), "%-15s tex0=%p ps=%p vs=%p blend=%lu src=%lu dst=%lu zw=%lu fvf=0x%lX", kind, tex, ps,
                  g_vshader, blend, src, dst, zw, fvf);
@@ -1963,7 +2053,7 @@ namespace
     void SkyColours(IDirect3DDevice9* dev, UINT first, UINT nv)
     {
         DWORD fvf = 0;
-        dev->lpVtbl->GetFVF(dev, &fvf);
+        DrawFvf(dev, &fvf);
         if (fvf != (D3DFVF_XYZ | D3DFVF_DIFFUSE) || nv < 8 || nv > 2048)
             return;
         IDirect3DVertexBuffer9* vb = nullptr;
@@ -2046,7 +2136,7 @@ namespace
                         w = td.Width, h = td.Height;
                 }
                 DWORD fvf = 0;
-                dev->lpVtbl->GetFVF(dev, &fvf);
+                DrawFvf(dev, &fvf);
                 Log("  [draw %4u] LATE %-15s prims=%u verts=%u tex0=%p %ux%u ps=%p vs=%p blend=%u cw=0x%X fvf=0x%X rt=%p",
                     g_probe.draws, kind, pc, nv, ltex, w, h, lps, g_vshader, lblend, lcw, fvf, lrt);
             }
@@ -2085,7 +2175,7 @@ namespace
             char stages[512] = "";
             size_t at = 0;
             DWORD fvf = 0;
-            d->GetFVF(dev, &fvf);
+            DrawFvf(dev, &fvf);
             for (DWORD st = 0; st < 4; ++st)
             {
                 IDirect3DBaseTexture9* t = nullptr;
@@ -2198,6 +2288,8 @@ namespace
 
     HRESULT STDMETHODCALLTYPE hkSetRenderTarget(IDirect3DDevice9* dev, DWORD idx, IDirect3DSurface9* s)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oSetRT(dev, idx, s);
         CheckDevice(dev);
         FlushWater(dev);
         // With Full Screen Glow the world is drawn into its own render target, and the first switch away
@@ -2218,6 +2310,8 @@ namespace
     HRESULT STDMETHODCALLTYPE hkStretchRect(IDirect3DDevice9* dev, IDirect3DSurface9* src, const RECT* sr,
                                             IDirect3DSurface9* dst, const RECT* dr, D3DTEXTUREFILTERTYPE f)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oStretchRect(dev, src, sr, dst, dr, f);
         CheckDevice(dev);
         FlushWater(dev);
         if (g_probe.active && !g_inPass)
@@ -2284,7 +2378,7 @@ namespace
             d->GetRenderState(dev, D3DRS_ALPHAREF, &aref);
             d->GetRenderState(dev, D3DRS_CULLMODE, &cull);
             d->GetRenderState(dev, D3DRS_FOGENABLE, &fog);
-            d->GetFVF(dev, &fvf);
+            DrawFvf(dev, &fvf);
             IDirect3DPixelShader9* ps = nullptr;
             d->GetPixelShader(dev, &ps);
             DWORD cop = 0, ca1 = 0, ca2 = 0, aop = 0, tci = 0;
@@ -2385,6 +2479,8 @@ namespace
     // The lamp probe (lamps.cpp): the client's lights and its world draws, while a window is open.
     HRESULT STDMETHODCALLTYPE hkSetLight(IDirect3DDevice9* dev, DWORD index, const D3DLIGHT9* light)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oSetLight(dev, index, light);
         if (!g_inPass)
             LampsSetLight(index, light, !g_worldEnded);
         return g_oSetLight(dev, index, light);
@@ -2392,6 +2488,8 @@ namespace
 
     HRESULT STDMETHODCALLTYPE hkLightEnable(IDirect3DDevice9* dev, DWORD index, BOOL on)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oLightEnable(dev, index, on);
         if (!g_inPass)
             LampsLightEnable(index, on);
         return g_oLightEnable(dev, index, on);
@@ -2463,7 +2561,7 @@ namespace
                                 UINT pc)
     {
         DWORD fvf = 0, lighting = 0;
-        dev->lpVtbl->GetFVF(dev, &fvf);
+        DrawFvf(dev, &fvf);
         if (fvf != 0x12 || !g_oLightEnable)
             return FwdIdx(dev, prim, bvi, mvi, nv, si, pc);
         dev->lpVtbl->GetRenderState(dev, D3DRS_LIGHTING, &lighting);
@@ -2533,7 +2631,7 @@ namespace
         d->GetRenderState(dev, D3DRS_ZWRITEENABLE, &zw);
         if (src != D3DBLEND_DESTCOLOR || dst != D3DBLEND_SRCCOLOR || zw)
             return false;
-        d->GetFVF(dev, &fvf);
+        DrawFvf(dev, &fvf);
         IDirect3DBaseTexture9* tex = nullptr;
         d->GetTexture(dev, 0, &tex);
         if (!tex)
@@ -2701,7 +2799,7 @@ namespace
     {
         auto* d = dev->lpVtbl;
         DWORD fvf = 0, blend = 0, zw = 1;
-        d->GetFVF(dev, &fvf);
+        DrawFvf(dev, &fvf);
         if (fvf != 0x142)
             return false;
         d->GetRenderState(dev, D3DRS_ALPHABLENDENABLE, &blend);
@@ -2720,7 +2818,7 @@ namespace
             return false;
         auto* d = dev->lpVtbl;
         DWORD fvf = 0;
-        d->GetFVF(dev, &fvf);
+        DrawFvf(dev, &fvf);
         if (fvf != 0x142)
             return false;
         IDirect3DBaseTexture9* tex = nullptr;
@@ -2791,7 +2889,7 @@ namespace
         d->GetRenderState(dev, D3DRS_SRCBLEND, &src);
         d->GetRenderState(dev, D3DRS_DESTBLEND, &dst);
         d->GetRenderState(dev, D3DRS_ZWRITEENABLE, &zw);
-        d->GetFVF(dev, &fvf);
+        DrawFvf(dev, &fvf);
         if (src != D3DBLEND_SRCALPHA || dst != D3DBLEND_INVSRCALPHA || zw || fvf != 0x142)
             return false;
         IDirect3DBaseTexture9* tex = nullptr;
@@ -2811,6 +2909,8 @@ namespace
 
     HRESULT STDMETHODCALLTYPE hkDrawPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT sv, UINT pc)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oDrawPrim(dev, prim, sv, pc);
         HookTimer timer;
         FlushWater(dev);
         if (HiddenTexture(dev, pc))
@@ -3119,7 +3219,7 @@ namespace
             return kNotLiquid;
         ps->lpVtbl->Release(ps);
         DWORD fvf = 0;
-        dev->lpVtbl->GetFVF(dev, &fvf);
+        DrawFvf(dev, &fvf);
         if (fvf == 0x212 && nv == 81)
         {
             if (g_waterPs.size() < 16 && g_waterPs.insert(ps).second)
@@ -3243,13 +3343,21 @@ namespace
     HRESULT STDMETHODCALLTYPE hkDrawIndexedPrimitive(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, INT bvi,
                                                      UINT mvi, UINT nv, UINT si, UINT pc)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oDrawIdxPrim(dev, prim, bvi, mvi, nv, si, pc);
         HookTimer timer;
         // The water's held chunks (water.cpp, WaterFlush): drawn before the first draw after them that is not water.
+        bool haveLiquid = false;
+        LiquidKind cachedLiquid = kNotLiquid;
         if (!g_inPass && WaterPending())
         {
-            const LiquidKind lk = WaterKind(dev, nv);
-            if (lk != kWater && lk != kCityWater)
+            cachedLiquid = WaterKind(dev, nv);
+            haveLiquid = true;
+            if (cachedLiquid != kWater && cachedLiquid != kCityWater)
+            {
                 FlushWater(dev);
+                haveLiquid = false;
+            }
         }
         if (HiddenTexture(dev, pc))
             return S_OK;
@@ -3272,7 +3380,7 @@ namespace
         else if (!g_inPass && !g_vshader && g_mistState > 0 && g_cfg.master && g_cfg.sky.hideRainMist)
         {
             DWORD fvf = 0;
-            dev->lpVtbl->GetFVF(dev, &fvf);
+            DrawFvf(dev, &fvf);
             if (fvf == 0x142 && IsRainMistDraw(dev))
             {
                 if (g_probe.active)
@@ -3375,7 +3483,7 @@ namespace
             WaterSplashEnd(dev);
             return hr;
         }
-        const LiquidKind liquid = WaterKind(dev, nv);
+        const LiquidKind liquid = haveLiquid ? cachedLiquid : WaterKind(dev, nv);
         const bool isWater = liquid == kWater || liquid == kCityWater;
         if (!g_inPass && !g_skyPhase && !g_worldEnded && (isWater || WaterProbing()))
             WaterProbeTexture(dev, "Indexed", nv, pc, g_frameDraws, isWater);
@@ -3447,6 +3555,8 @@ namespace
     HRESULT STDMETHODCALLTYPE hkDrawPrimitiveUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT pc,
                                                 const void* data, UINT stride)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oDrawPrimUP(dev, prim, pc, data, stride);
         FlushWater(dev);
         NoteOrder(dev, "UP", pc, VertsForPrims(prim, pc));
         if (WaterProbing() && !g_inPass && !g_worldEnded && !g_skyPhase)
@@ -3464,6 +3574,8 @@ namespace
                                                        UINT nv, UINT pc, const void* idx, D3DFORMAT fmt,
                                                        const void* data, UINT stride)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oDrawIdxPrimUP(dev, prim, mvi, nv, pc, idx, fmt, data, stride);
         FlushWater(dev);
         NoteOrder(dev, "IndexedUP", pc, nv);
         if (WaterProbing() && !g_inPass && !g_worldEnded && !g_skyPhase)
@@ -3571,6 +3683,8 @@ namespace
 
     HRESULT STDMETHODCALLTYPE hkLockVB(IDirect3DVertexBuffer9* self, UINT offset, UINT size, void** data, DWORD flags)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oLockVB(self, offset, size, data, flags);
         FlushWaterBefore(self, flags);
         if (!(flags & D3DLOCK_READONLY))
             ShadowNoteBufferWrite(self, offset, size);
@@ -3583,6 +3697,8 @@ namespace
 
     HRESULT STDMETHODCALLTYPE hkLockIB(IDirect3DIndexBuffer9* self, UINT offset, UINT size, void** data, DWORD flags)
     {
+        if (g_detached.load(std::memory_order_acquire))
+            return g_oLockIB(self, offset, size, data, flags);
         FlushWaterBefore(self, flags);
         if (!(flags & D3DLOCK_READONLY))
             ShadowNoteBufferWrite(self, offset, size);
