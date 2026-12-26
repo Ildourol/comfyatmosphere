@@ -144,6 +144,20 @@ The keys below are for development. They are read past the game's key bindings, 
 
 Alt+F12, or `/atmos bench`, measures what each feature costs on your computer. It takes 40 seconds. Writes results to the chat and to `Logs\comfyatmos.log`
 
+## macOS / Apple Silicon (`tortoise-mac`)
+
+- **Hotkeys**: `hotkeys = 0` is the default to avoid `F11`/`F12` macOS collisions and missing Option-as-Alt handling. Use **Key Bindings > ComfyAtmosphere** (`Bindings.xml`) or `/atmos` commands instead.
+- **Shader cache**: Compiled shaders are stored in `comfyatmos-cache/` in the client root (migrated once from `WDB\comfyatmos\` if present) so `tortoise-mac`'s `clearWDBBeforeLaunch` does not wipe them on launch.
+- **Fanless MacBook Air preset** (recommended `comfyatmos.ini` tweaks):
+  - `shadow.size=1024`
+  - `nearMinSize=1024`
+  - `midRange=0`
+  - `sunshadows.softness=1.0`
+  - `volume.downscale=3`
+  - `rays.downscale=3`
+  - `aa.mode=1`
+  - `clouds.shapesOn=0`
+
 ## Build
 
 Visual Studio 2022 and CMake. **32-bit only**: the 1.12 client is x86.

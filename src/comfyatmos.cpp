@@ -2768,6 +2768,7 @@ namespace
     std::vector<uint8_t> g_splashTop;                         // the file's top level, BGRA
     int                  g_splashState = 0;                   // 0 not read yet, 1 read, -1 could not be read
     std::unordered_map<const void*, bool> g_splashTex;        // textures compared: whether each is the splash
+    int                  g_splashNotLogged = 0;               // cap per-session non-splash log spam
 
     void SplashFileReady()
     {
@@ -2801,8 +2802,11 @@ namespace
             desc.Height == 256 && g_splashTop.size() == 256u * 256u * 4u &&
             SUCCEEDED(t->lpVtbl->LockRect(t, 0, &lr, nullptr, D3DLOCK_READONLY)) && lr.pBits)
         {
-            unsigned match = 0;
-            for (UINT y = 0; y < 256; ++y)
+            constexpr unsigned kTotal = 256u * 256u;
+            constexpr unsigned kNeed  = kTotal * 98u / 100u;
+            constexpr unsigned kMaxMiss = kTotal - kNeed;
+            unsigned match = 0, miss = 0;
+            for (UINT y = 0; y < 256 && miss <= kMaxMiss; ++y)
             {
                 const uint16_t* row = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(lr.pBits) +
                                                                         static_cast<size_t>(y) * lr.Pitch);
@@ -2814,13 +2818,26 @@ namespace
                     bool ok = true;
                     for (int ch = 0; ch < 4 && ok; ++ch)
                         ok = std::abs(got[ch] - f[ch] * 15 / 255) <= 1;
-                    match += ok ? 1u : 0u;
+                    if (ok)
+                        ++match;
+                    else if (++miss > kMaxMiss)
+                        break;
                 }
             }
             t->lpVtbl->UnlockRect(t, 0);
-            same = match >= 256u * 256u * 98u / 100u;
-            Log("water: texture %p, 256x256 A4R4G4B4: %u of 65536 texels as the rain splash's: %s", t, match,
-                same ? "the splash, left out under the water" : "not the splash");
+            same = miss <= kMaxMiss && match >= kNeed;
+            if (same)
+                Log("water: texture %p, 256x256 A4R4G4B4: %u of 65536 texels as the rain splash's: the splash, left out under the water", t, match);
+            else if (g_splashNotLogged < 8)
+            {
+                ++g_splashNotLogged;
+                Log("water: texture %p, 256x256 A4R4G4B4: %u matched / %u missed (early-out > %u): not the splash", t, match, miss, kMaxMiss);
+            }
+            else if (g_splashNotLogged == 8)
+            {
+                ++g_splashNotLogged;
+                Log("water: further non-splash 256x256 A4R4G4B4 texture logs suppressed");
+            }
         }
         // Full: start again rather than stop remembering (2026-12-01). With a cap that refused new entries, every
         // texture past the 256th was locked, compared texel by texel and logged on every draw of every frame: the
@@ -2852,7 +2869,7 @@ namespace
     // A draw of the splashes: fixed function, vertex format 0x142, blended, its texture the splash's.
     bool IsSplashDraw(IDirect3DDevice9* dev)
     {
-        if (g_splashState <= 0 || g_vshader || g_inPass)   // the weather comes after the world's end
+        if (!g_cfg.master || !g_cfg.water.enabled || g_splashState <= 0 || g_vshader || g_inPass)   // the weather comes after the world's end
             return false;
         auto* d = dev->lpVtbl;
         DWORD fvf = 0;
@@ -3934,10 +3951,10 @@ namespace
             return 0;
         // The shaders' worker (2026-10-06): every pass's shader compiled or read from the cache now, while the client
         // is at its login screen, not in the world's first frames (11 s of compiles, two frames of 5 and 7 s).
-        // The cache is in WDB\comfyatmos (2026-10-06, the owner): WDB is the client's cache folder, and deleting it
-        // costs only a background compile. The launcher's Clear the cache deletes *.wdb only, so it keeps these.
-        // The cache was comfyatmos-cache (and comfyfog-cache before the rename) in the client folder: the first is
-        // moved in, then both are deleted. When WDB cannot be made, the cache stays in comfyatmos-cache.
+        // The cache is in comfyatmos-cache\ in the client folder (not WDB\comfyatmos\, because tortoise-mac's
+        // clearWDBBeforeLaunch deletes the entire WDB directory on launch). Any existing WDB\comfyatmos\ is moved
+        // here once if comfyatmos-cache\ does not exist yet (leaving WDB\ itself untouched), and the obsolete
+        // comfyfog-cache\ folder is removed if present.
         wchar_t dir[MAX_PATH], oldDir[MAX_PATH];
         wcscpy_s(dir, g_iniPath);
         wchar_t* sep = wcsrchr(dir, L'\\');
@@ -3945,25 +3962,15 @@ namespace
         const size_t room = MAX_PATH - (slash - dir);
         wcscpy_s(oldDir, dir);
         wchar_t* oldSlash = oldDir + (slash - dir);
-        wcscpy_s(slash, room, L"WDB");
-        bool inWdb = CreateDirectoryW(dir, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS;
-        if (inWdb)
-        {
-            wcscpy_s(slash, room, L"WDB\\comfyatmos");
-            wcscpy_s(oldSlash, room, L"comfyatmos-cache");
-            if (GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES && MoveFileW(oldDir, dir))
-                Log("shaders: comfyatmos-cache moved to WDB\\comfyatmos");
-            inWdb = CreateDirectoryW(dir, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS;
-        }
-        if (inWdb)
-        {
-            wcscpy_s(oldSlash, room, L"comfyatmos-cache");
-            RemoveOldCache(oldDir);
-            wcscpy_s(oldSlash, room, L"comfyfog-cache");
-            RemoveOldCache(oldDir);
-        }
-        else
-            wcscpy_s(slash, room, L"comfyatmos-cache");
+        wcscpy_s(slash, room, L"comfyatmos-cache");
+        wcscpy_s(oldSlash, room, L"WDB\\comfyatmos");
+        if (GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(oldDir) != INVALID_FILE_ATTRIBUTES &&
+            MoveFileW(oldDir, dir))
+            Log("shaders: WDB\\comfyatmos moved to comfyatmos-cache");
+        CreateDirectoryW(dir, nullptr);
+        wcscpy_s(oldSlash, room, L"comfyfog-cache");
+        RemoveOldCache(oldDir);
         Log("shaders: the cache is %ls", slash);
         ShaderCacheStart(dir);
         return 0;
