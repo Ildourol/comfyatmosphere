@@ -31,13 +31,46 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace
 {
     constexpr size_t kSeenMax = 4096;
-    std::unordered_map<IDirect3DPixelShader9*, int> g_seen;  // layers 0 = not a terrain shader
-    IDirect3DPixelShader9* g_copy[5] = {};                   // by the number of ground layers, 1..4
-    bool g_copyFailed[5] = {};
+    // 0 = not a terrain shader, 1..4 = specular (layers), 5..8 = diffuse-only (layers + 4)
+    std::unordered_map<IDirect3DPixelShader9*, int> g_seen;
+    IDirect3DPixelShader9* g_copy[2][5] = {};   // [hasSpec][layers], layers 1..4
+    bool g_copyFailed[2][5] = {};
+
+    struct TerrainInfo
+    {
+        int layers;
+        bool hasSpec;
+    };
+
+    int EncodeKind(int layers, bool hasSpec)
+    {
+        if (layers < 1 || layers > 4)
+            return 0;
+        return hasSpec ? layers : layers + 4;
+    }
+
+    TerrainInfo DecodeKind(int code)
+    {
+        if (code >= 1 && code <= 4)
+            return { code, true };
+        if (code >= 5 && code <= 8)
+            return { code - 4, false };
+        return { 0, false };
+    }
+
+    bool IsCopy(IDirect3DPixelShader9* ps)
+    {
+        for (int s = 0; s < 2; ++s)
+            for (int i = 1; i < 5; ++i)
+                if (g_copy[s][i] == ps)
+                    return true;
+        return false;
+    }
 
     template <typename T> void SafeRelease(T*& p)
     {
@@ -70,7 +103,178 @@ namespace
         return n;
     }
 
-    // The number of ground layers if this is the client's terrain shader, else 0.
+    void SkipWs(const char*& p)
+    {
+        while (*p == ' ' || *p == '\t')
+            ++p;
+    }
+
+    bool EatLit(const char*& p, const char* lit)
+    {
+        const size_t n = std::strlen(lit);
+        if (std::strncmp(p, lit, n) != 0)
+            return false;
+        p += n;
+        return true;
+    }
+
+    bool EatSep(const char*& p)
+    {
+        SkipWs(p);
+        if (*p != ',')
+            return false;
+        ++p;
+        SkipWs(p);
+        return true;
+    }
+
+    bool EatEnd(const char* p)
+    {
+        SkipWs(p);
+        return *p == '\0' || (p[0] == '/' && p[1] == '/');
+    }
+
+    bool ParseReg(const char*& p, char prefix, int& num)
+    {
+        if (*p != prefix)
+            return false;
+        ++p;
+        if (*p < '0' || *p > '9')
+            return false;
+        int n = 0;
+        while (*p >= '0' && *p <= '9')
+        {
+            if (n >= 100)
+                return false;
+            n = n * 10 + (*p - '0');
+            ++p;
+        }
+        num = n;
+        return true;
+    }
+
+    // Matches: mad rW.w, rY.w, c0.x, c0.y
+    bool MatchMadShade(const std::string& line, int& outW)
+    {
+        const char* p = line.c_str();
+        SkipWs(p);
+        int w = -1, y = -1;
+        if (!EatLit(p, "mad ")) return false;
+        SkipWs(p);
+        if (!ParseReg(p, 'r', w) || !EatLit(p, ".w") || !EatSep(p)) return false;
+        if (!ParseReg(p, 'r', y) || !EatLit(p, ".w") || !EatSep(p)) return false;
+        if (!EatLit(p, "c0.x") || !EatSep(p) || !EatLit(p, "c0.y") || !EatEnd(p)) return false;
+        outW = w;
+        return true;
+    }
+
+    // Matches: mul rX.xyz, rZ[.xyz], rW.w
+    bool MatchMulShade(const std::string& line, int w, int& outX)
+    {
+        const char* p = line.c_str();
+        SkipWs(p);
+        int x = -1, z = -1, rw = -1;
+        if (!EatLit(p, "mul ")) return false;
+        SkipWs(p);
+        if (!ParseReg(p, 'r', x) || !EatLit(p, ".xyz") || !EatSep(p)) return false;
+        if (!ParseReg(p, 'r', z)) return false;
+        EatLit(p, ".xyz");
+        if (!EatSep(p)) return false;
+        if (!ParseReg(p, 'r', rw) || rw != w || !EatLit(p, ".w") || !EatEnd(p)) return false;
+        outX = x;
+        return true;
+    }
+
+    // Matches: mul rX.xyz, rX[.xyz], v0[.xyz]
+    bool MatchMulDiffuse(const std::string& line, int x)
+    {
+        const char* p = line.c_str();
+        SkipWs(p);
+        int d = -1, s = -1, v = -1;
+        if (!EatLit(p, "mul ")) return false;
+        SkipWs(p);
+        if (!ParseReg(p, 'r', d) || d != x || !EatLit(p, ".xyz") || !EatSep(p)) return false;
+        if (!ParseReg(p, 'r', s) || s != x) return false;
+        EatLit(p, ".xyz");
+        if (!EatSep(p)) return false;
+        if (!ParseReg(p, 'v', v) || v != 0) return false;
+        EatLit(p, ".xyz");
+        return EatEnd(p);
+    }
+
+    // Matches: mov rX.w, c0.z
+    bool MatchMovAlpha(const std::string& line, int x)
+    {
+        const char* p = line.c_str();
+        SkipWs(p);
+        int d = -1;
+        if (!EatLit(p, "mov ")) return false;
+        SkipWs(p);
+        if (!ParseReg(p, 'r', d) || d != x || !EatLit(p, ".w") || !EatSep(p)) return false;
+        return EatLit(p, "c0.z") && EatEnd(p);
+    }
+
+    // Matches: mov oC0, rX
+    bool MatchMovOut(const std::string& line, int x)
+    {
+        const char* p = line.c_str();
+        SkipWs(p);
+        int s = -1;
+        if (!EatLit(p, "mov ")) return false;
+        SkipWs(p);
+        if (!EatLit(p, "oC0") || !EatSep(p)) return false;
+        if (!ParseReg(p, 'r', s) || s != x) return false;
+        return EatEnd(p);
+    }
+
+    // Register-agnostic match for the diffuse-only terrain shader tail:
+    //   mad rW.w, rY.w, c0.x, c0.y
+    //   mul rX.xyz, rZ, rW.w
+    //   mul rX.xyz, rX, v0
+    //   mov rX.w, c0.z
+    //   mov oC0, rX
+    bool DiffuseOnlyTail(const std::string& t)
+    {
+        std::vector<std::string> lines;
+        for (size_t pos = 0; pos < t.size(); )
+        {
+            const size_t nl = t.find('\n', pos);
+            size_t end = (nl == std::string::npos) ? t.size() : nl;
+            if (end > pos && t[end - 1] == '\r')
+                --end;
+            lines.push_back(t.substr(pos, end - pos));
+            if (nl == std::string::npos)
+                break;
+            pos = nl + 1;
+        }
+        for (size_t i = 0; i < lines.size(); ++i)
+        {
+            int w = -1;
+            if (!MatchMadShade(lines[i], w))
+                continue;
+            for (size_t j = i + 1; j < lines.size(); ++j)
+            {
+                int x = -1;
+                if (!MatchMulShade(lines[j], w, x))
+                    continue;
+                bool gotDiff = false;
+                bool gotAlpha = false;
+                for (size_t k = j + 1; k < lines.size(); ++k)
+                {
+                    if (!gotDiff && MatchMulDiffuse(lines[k], x))
+                        gotDiff = true;
+                    else if (!gotAlpha && MatchMovAlpha(lines[k], x))
+                        gotAlpha = true;
+                    else if (gotDiff && gotAlpha && MatchMovOut(lines[k], x))
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Encoded kind (1..4 specular, 5..8 diffuse-only) if this is the client's terrain shader,
+    // 0 if unrelated, or -1 if it uses the shade's constants in an unknown pattern.
     int TerrainLayers(const std::string& t)
     {
         if (t.find("ps_2_0") == std::string::npos || t.find("def c0, 0.300000012, 0.699999988, 1, 0") == std::string::npos)
@@ -78,24 +282,35 @@ namespace
         const int samplers = Count(t, "dcl_2d s");
         const int lerps    = Count(t, "lrp ");
         const int layers   = samplers - 1;
-        const bool tail = t.find("mad r2.w, r1.w, c0.x, c0.y") != std::string::npos &&
-                          t.find("mul r0.w, r1.w, r0.w") != std::string::npos &&
-                          t.find("mul r0.xyz, r0, r2.w") != std::string::npos &&
-                          t.find("mul r1.xyz, r0.w, v1") != std::string::npos &&
-                          t.find("mad r0.xyz, r0, v0, r1") != std::string::npos &&
-                          Count(t, "texld ") == samplers;
-        if (layers >= 1 && layers <= 4 && lerps == layers - 1 && tail)
-            return layers;
+        const bool specTail = t.find("mad r2.w, r1.w, c0.x, c0.y") != std::string::npos &&
+                              t.find("mul r0.w, r1.w, r0.w") != std::string::npos &&
+                              t.find("mul r0.xyz, r0, r2.w") != std::string::npos &&
+                              t.find("mul r1.xyz, r0.w, v1") != std::string::npos &&
+                              t.find("mad r0.xyz, r0, v0, r1") != std::string::npos &&
+                              Count(t, "texld ") == samplers;
+        if (layers >= 1 && layers <= 4 && lerps == layers - 1 && Count(t, "texld ") == samplers)
+        {
+            if (specTail)
+                return EncodeKind(layers, true);
+            if (t.find("dcl v0.xyz") != std::string::npos &&
+                t.find("dcl v1") == std::string::npos &&
+                DiffuseOnlyTail(t))
+                return EncodeKind(layers, false);
+        }
         return -1;   // uses the shade's numbers, but not in the known pattern
     }
 
-    IDirect3DPixelShader9* Copy(IDirect3DDevice9* dev, int layers)
+    IDirect3DPixelShader9* Copy(IDirect3DDevice9* dev, int layers, bool hasSpec)
     {
-        if (g_copy[layers] || g_copyFailed[layers])
-            return g_copy[layers];
+        if (layers < 1 || layers > 4)
+            return nullptr;
+        const int si = hasSpec ? 1 : 0;
+        if (g_copy[si][layers] || g_copyFailed[si][layers])
+            return g_copy[si][layers];
         static const char* kMix[4] = { "", "c = lerp(c, l1, m.x);", "c = lerp(c, l2, m.y);", "c = lerp(c, l3, m.z);" };
-        std::string src =
-            "struct In { float3 diffuse : COLOR0; float3 specular : COLOR1;";
+        std::string src = "struct In { float3 diffuse : COLOR0;";
+        if (hasSpec)
+            src += " float3 specular : COLOR1;";
         for (int i = 0; i <= layers; ++i)
             src += " float2 t" + std::to_string(i) + " : TEXCOORD" + std::to_string(i) + ";";
         src += " };\n";
@@ -110,34 +325,38 @@ namespace
                "    float4 c = l0;\n";
         for (int i = 1; i < layers; ++i)
             src += std::string("    ") + kMix[i] + "\n";
-        src += "    float lit = lerp(1.0, m.w, gK.x);\n"
-               "    float3 rgb = c.rgb * (lit * 0.3 + 0.7) * i.diffuse + (lit * c.w) * i.specular;\n"
-               "    return float4(rgb, 1.0);\n}\n";
+        src += "    float lit = lerp(1.0, m.w, gK.x);\n";
+        if (hasSpec)
+            src += "    float3 rgb = c.rgb * (lit * 0.3 + 0.7) * i.diffuse + (lit * c.w) * i.specular;\n";
+        else
+            src += "    float3 rgb = c.rgb * (lit * 0.3 + 0.7) * i.diffuse;\n";
+        src += "    return float4(rgb, 1.0);\n}\n";
 
         auto compile = reinterpret_cast<PFN_D3DCompile>(CompilerProc("D3DCompile"));
         OgBlob* code = nullptr;
         OgBlob* errs = nullptr;
+        const char* kind = hasSpec ? "specular" : "diffuse-only";
         if (!compile || FAILED(compile(src.c_str(), src.size(), "terrainshade", nullptr, nullptr, "main", "ps_2_0",
                                        0, 0, &code, &errs)) || !code)
         {
-            Log("terrainshade: the copy for %d layers failed to compile: %s", layers,
+            Log("terrainshade: the %s copy for %d layers failed to compile: %s", kind, layers,
                 errs ? static_cast<const char*>(errs->lpVtbl->GetBufferPointer(errs)) : "(no compiler)");
-            g_copyFailed[layers] = true;
+            g_copyFailed[si][layers] = true;
         }
         else if (FAILED(dev->lpVtbl->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)),
-                                                       &g_copy[layers])))
+                                                       &g_copy[si][layers])))
         {
-            g_copy[layers] = nullptr;
-            g_copyFailed[layers] = true;
-            Log("terrainshade: the copy for %d layers could not be created", layers);
+            g_copy[si][layers] = nullptr;
+            g_copyFailed[si][layers] = true;
+            Log("terrainshade: the %s copy for %d layers could not be created", kind, layers);
         }
         else
         {
-            Log("terrainshade: copy for %d ground layers ready", layers);
+            Log("terrainshade: %s copy for %d ground layers ready", kind, layers);
         }
         if (code) code->lpVtbl->Release(code);
         if (errs) errs->lpVtbl->Release(errs);
-        return g_copy[layers];
+        return g_copy[si][layers];
     }
 
     int Layers(IDirect3DPixelShader9* ps)
@@ -146,15 +365,19 @@ namespace
         if (it != g_seen.end())
             return it->second;
         const std::string t = Disassemble(ps);
-        const int layers = t.empty() ? 0 : TerrainLayers(t);
-        if (layers > 0)
-            Log("terrainshade: pixel shader %p is the terrain's, %d ground layers", ps, layers);
-        else if (layers < 0)
+        const int code = t.empty() ? 0 : TerrainLayers(t);
+        if (code > 0)
+        {
+            const TerrainInfo info = DecodeKind(code);
+            Log("terrainshade: pixel shader %p is the terrain's, %d ground layers (%s)",
+                ps, info.layers, info.hasSpec ? "specular" : "diffuse-only");
+        }
+        else if (code < 0)
             Log("terrainshade: pixel shader %p uses the terrain shade's numbers in an unknown way; left alone:\n%s",
                 ps, t.c_str());
         // Full: start again rather than stop remembering (matching 9904524). With a cap that refused new
         // entries, every shader past the 256th was disassembled and logged on every draw of every frame.
-        const int stored = layers > 0 ? layers : 0;
+        const int stored = code > 0 ? code : 0;
         if (g_seen.size() >= kSeenMax)
             g_seen.clear();
         g_seen[ps] = stored;
@@ -166,10 +389,10 @@ IDirect3DPixelShader9* TerrainShadeSwap(IDirect3DDevice9* dev, IDirect3DPixelSha
 {
     if (!ps || keep >= 0.999f)
         return ps;
-    const int layers = Layers(ps);
-    if (layers <= 0)
+    const TerrainInfo info = DecodeKind(Layers(ps));
+    if (info.layers <= 0)
         return ps;
-    IDirect3DPixelShader9* copy = Copy(dev, layers);
+    IDirect3DPixelShader9* copy = Copy(dev, info.layers, info.hasSpec);
     if (!copy)
         return ps;
     const float k[4] = { keep < 0.0f ? 0.0f : keep, 0.0f, 0.0f, 0.0f };
@@ -181,9 +404,8 @@ bool TerrainShadeIsTerrainPs(IDirect3DPixelShader9* ps)
 {
     if (!ps)
         return false;
-    for (int i = 1; i < 5; ++i)
-        if (g_copy[i] == ps)
-            return true;
+    if (IsCopy(ps))
+        return true;
     return Layers(ps) > 0;
 }
 
@@ -191,19 +413,21 @@ bool TerrainShadeIsTerrain(IDirect3DPixelShader9* ps)
 {
     if (!ps)
         return false;
-    for (int i = 1; i < 5; ++i)
-        if (g_copy[i] == ps)
-            return true;
+    if (IsCopy(ps))
+        return true;
     auto it = g_seen.find(ps);
     return it != g_seen.end() && it->second > 0;
 }
 
 void TerrainShadeReset()
 {
-    for (int i = 0; i < 5; ++i)
+    for (int s = 0; s < 2; ++s)
     {
-        SafeRelease(g_copy[i]);
-        g_copyFailed[i] = false;
+        for (int i = 0; i < 5; ++i)
+        {
+            SafeRelease(g_copy[s][i]);
+            g_copyFailed[s][i] = false;
+        }
     }
     g_seen.clear();
 }
