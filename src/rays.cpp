@@ -662,46 +662,52 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         if (!skyOnly()) return false;
 
         // --- brightest pixel -----------------------------------------------------------------------
-        d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
-        d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+        // With mask = 1 (depth-based mask), the mask shader never samples g_peakSmooth.
+        const bool useDepthMask = r.mask == 1 && g_psMaskDepth && DepthWorldTexture();
+        if (!useDepthMask || g_logPeak)
         {
-            IDirect3DTexture9* src = scene->tex;
-            UINT sw = g_rw, sh = g_rh;
-            for (int i = 0; i < g_peakLevels; ++i)
+            d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+            d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
             {
-                const float tc[4] = { 1.0f / sw, 1.0f / sh, 0.0f, 0.0f };
-                if (!Pass(dev, src, g_peak[i].surf, g_peakW[i], g_peakH[i], i == 0 ? g_psMaxLum : g_psMax, tc, 1)) return false;
-                src = g_peak[i].tex;
-                sw = g_peakW[i]; sh = g_peakH[i];
+                IDirect3DTexture9* src = scene->tex;
+                UINT sw = g_rw, sh = g_rh;
+                for (int i = 0; i < g_peakLevels; ++i)
+                {
+                    const float tc[4] = { 1.0f / sw, 1.0f / sh, 0.0f, 0.0f };
+                    if (!Pass(dev, src, g_peak[i].surf, g_peakW[i], g_peakH[i], i == 0 ? g_psMaxLum : g_psMax, tc, 1)) return false;
+                    src = g_peak[i].tex;
+                    sw = g_peakW[i]; sh = g_peakH[i];
+                }
             }
-        }
-        if (g_logPeak)
-            LogPeak(dev);
+            if (g_logPeak)
+                LogPeak(dev);
 
-        // Ease the reference: 1 - e^(-dt/adaptTime) of the way to this frame's peak, per frame.
-        {
-            const double now = Now();
-            float rate = 1.0f;
-            if (g_peakSmoothInit && r.adaptTime > 0.0f)
+            // Ease the reference: 1 - e^(-dt/adaptTime) of the way to this frame's peak, per frame.
+            if (!useDepthMask)
             {
-                double dt = now - g_peakLastTime;
-                if (dt < 0.0) dt = 0.0;
-                if (dt > 0.5) dt = 0.5;
-                rate = 1.0f - expf(-static_cast<float>(dt) / r.adaptTime);
-            }
-            g_peakSmoothInit = true;
-            g_peakLastTime   = now;
+                const double now = Now();
+                float rate = 1.0f;
+                if (g_peakSmoothInit && r.adaptTime > 0.0f)
+                {
+                    double dt = now - g_peakLastTime;
+                    if (dt < 0.0) dt = 0.0;
+                    if (dt > 0.5) dt = 0.5;
+                    rate = 1.0f - expf(-static_cast<float>(dt) / r.adaptTime);
+                }
+                g_peakSmoothInit = true;
+                g_peakLastTime   = now;
 
-            const float ac[4] = { rate, 0.0f, 0.0f, 0.0f };
-            d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, TRUE);
-            d->SetRenderState(dev, D3DRS_SRCBLEND,         D3DBLEND_SRCALPHA);
-            d->SetRenderState(dev, D3DRS_DESTBLEND,        D3DBLEND_INVSRCALPHA);
-            d->SetRenderState(dev, D3DRS_BLENDOP,          D3DBLENDOP_ADD);
-            if (!Pass(dev, g_peak[g_peakLevels - 1].tex, g_peakSmooth.surf, 1, 1, g_psPeakBlend, ac, 1)) return false;
-            d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, FALSE);
+                const float ac[4] = { rate, 0.0f, 0.0f, 0.0f };
+                d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, TRUE);
+                d->SetRenderState(dev, D3DRS_SRCBLEND,         D3DBLEND_SRCALPHA);
+                d->SetRenderState(dev, D3DRS_DESTBLEND,        D3DBLEND_INVSRCALPHA);
+                d->SetRenderState(dev, D3DRS_BLENDOP,          D3DBLENDOP_ADD);
+                if (!Pass(dev, g_peak[g_peakLevels - 1].tex, g_peakSmooth.surf, 1, 1, g_psPeakBlend, ac, 1)) return false;
+                d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, FALSE);
+            }
+            d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
+            d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
         }
-        d->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-        d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
 
         for (int si = 0; si < nSuns; ++si)
         {
@@ -739,20 +745,23 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         }
 
         // --- mask ---------------------------------------------------------------------------------
-        IDirect3DTexture9* peak = g_peakSmooth.tex;
-        d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(peak));
-        d->SetSamplerState(dev, 1, D3DSAMP_ADDRESSU,  D3DTADDRESS_CLAMP);
-        d->SetSamplerState(dev, 1, D3DSAMP_ADDRESSV,  D3DTADDRESS_CLAMP);
-        d->SetSamplerState(dev, 1, D3DSAMP_MINFILTER, D3DTEXF_POINT);
-        d->SetSamplerState(dev, 1, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
-        d->SetSamplerState(dev, 1, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-        d->SetSamplerState(dev, 1, D3DSAMP_SRGBTEXTURE, 0);
+        IDirect3DTexture9* depth = r.mask == 1 && g_psMaskDepth ? DepthWorldTexture() : nullptr;
+        if (!depth)
+        {
+            IDirect3DTexture9* peak = g_peakSmooth.tex;
+            d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(peak));
+            d->SetSamplerState(dev, 1, D3DSAMP_ADDRESSU,  D3DTADDRESS_CLAMP);
+            d->SetSamplerState(dev, 1, D3DSAMP_ADDRESSV,  D3DTADDRESS_CLAMP);
+            d->SetSamplerState(dev, 1, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+            d->SetSamplerState(dev, 1, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+            d->SetSamplerState(dev, 1, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+            d->SetSamplerState(dev, 1, D3DSAMP_SRGBTEXTURE, 0);
+        }
         const float maskC[12] = {
             sun.ex, sun.ey, 1.0f / (r.radius > 0.05f ? r.radius : 0.05f), r.threshold,
             0.0f, static_cast<float>(bbW) / static_cast<float>(bbH), r.relThreshold, r.falloff,
             0.25f / g_rw, 0.25f / g_rh, 0.0f, 0.0f,
         };
-        IDirect3DTexture9* depth = r.mask == 1 && g_psMaskDepth ? DepthWorldTexture() : nullptr;
         if (depth)
         {
             d->SetTexture(dev, 3, reinterpret_cast<IDirect3DBaseTexture9*>(depth));
@@ -784,8 +793,11 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         }
 
         // --- keep part of the last frame's mask ([rays] smooth) ---------------------------------------
-        // Written into the other kept target, which is then copied over the mask for the blur to read:
-        // the blur writes both of its targets, and must not write the one kept for the next frame.
+        // Written into the other kept target, then read directly by the first blur pass (which writes to
+        // g_pong, then alternates g_pong/g_ping), avoiding a StretchRect copy while leaving the kept target
+        // untouched for the next frame.
+        Target* src = &g_ping;
+        Target* dst = &g_pong;
         {
             const int id = sun.id;
             const double now = Now();
@@ -793,8 +805,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             const bool use = r.smooth > 0.001f && g_keepValid[id] && sun.front && now - g_keepTime[id] < 0.1 &&
                              sx * sx + sy * sy < 0.05f * 0.05f;
             const float kc[4] = { use ? sx : 0.0f, use ? sy : 0.0f, use ? r.smooth : 0.0f, 0.0f };
-            const Target& last = g_keep[id][g_keepCur[id]];
-            const Target& next = g_keep[id][1 - g_keepCur[id]];
+            Target& last = g_keep[id][g_keepCur[id]];
+            Target& next = g_keep[id][1 - g_keepCur[id]];
             d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(last.tex));
             d->SetSamplerState(dev, 1, D3DSAMP_ADDRESSU,  D3DTADDRESS_CLAMP);
             d->SetSamplerState(dev, 1, D3DSAMP_ADDRESSV,  D3DTADDRESS_CLAMP);
@@ -804,21 +816,18 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             d->SetSamplerState(dev, 1, D3DSAMP_SRGBTEXTURE, 0);
             if (!Pass(dev, g_ping.tex, next.surf, g_rw, g_rh, g_psKeep, kc, 1)) return false;
             d->SetTexture(dev, 1, nullptr);
-            if (FAILED(d->SetTexture(dev, 0, nullptr)) ||
-                FAILED(d->StretchRect(dev, next.surf, nullptr, g_ping.surf, nullptr, D3DTEXF_POINT)))
-                return false;
+            d->SetTexture(dev, 0, nullptr);
             g_keepCur[id]    = 1 - g_keepCur[id];
             g_keepValid[id]  = sun.front;
             g_keepRaw[id][0] = sun.rawX;
             g_keepRaw[id][1] = sun.rawY;
             g_keepTime[id]   = now;
+            src = &next;
         }
 
         // --- radial blur --------------------------------------------------------------------------
         // Step per sample for pass p is length / 16^(passes - p): the last pass spans the full length
         // in 16 steps, and each earlier pass fills in the gaps between the next one's samples.
-        Target* src = &g_ping;
-        Target* dst = &g_pong;
         if (r.debugView != 1)
         {
             for (int p = 0; p < r.passes; ++p)
@@ -838,7 +847,16 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
                     -sun.px * stepR + sun.awayX * stepP, -sun.py * stepR + sun.awayY * stepP, 0.0f, 0.0f,
                 };
                 if (!Pass(dev, src->tex, dst->surf, g_rw, g_rh, g_psBlur, blurC, 2)) return false;
-                Target* t = src; src = dst; dst = t;
+                if (p == 0)
+                {
+                    // Switch off the kept target so subsequent passes alternate g_pong <-> g_ping only.
+                    src = &g_pong;
+                    dst = &g_ping;
+                }
+                else
+                {
+                    Target* t = src; src = dst; dst = t;
+                }
             }
         }
 
@@ -1034,6 +1052,10 @@ void RaysBeforeClouds(IDirect3DDevice9* dev)
     const RaysSettings& r = g_cfg.rays;
     if (!(r.skyOnly || r.debugView == 3) || g_skyCaptured || !r.enabled || !g_on || g_failed ||
         (r.strength <= 0.0f && !r.debugView))
+        return;
+    // Skip GetBackBuffer / StretchRect when neither the sun nor the second moon can cast.
+    SunScreen probe = {};
+    if (!SunOnScreen(probe, 1.0f) && (!r.secondMoon || !SunOnScreen(probe, 1.0f, true)))
         return;
     IDirect3DSurface9* bb = nullptr;
     if (FAILED(dev->lpVtbl->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb)
