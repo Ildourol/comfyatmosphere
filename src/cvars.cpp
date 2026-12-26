@@ -1067,10 +1067,10 @@ namespace
         if (c[kLampMaxLights].seen)     s.lamps.maxLights = static_cast<int>(Clamp(c[kLampMaxLights].value, 1.0f, 32.0f) + 0.5f);
         if (c[kLampMaxDist].seen)       s.lamps.maxDistance = Clamp(c[kLampMaxDist].value, 20.0f, 500.0f);
         if (c[kShadowRange].seen)       s.shadow.range = Clamp(c[kShadowRange].value, 50.0f, 1000.0f);
-        if (c[kShadowMidRange].seen)    s.shadow.midRange = Clamp(c[kShadowMidRange].value, 0.0f, 500.0f);
+        if (c[kShadowMidRange].seen)    s.shadow.midRange = Clamp(c[kShadowMidRange].value, 0.0f, 250.0f);
         if (c[kShadowMinTriangles].seen) s.shadow.minTriangles = static_cast<int>(Clamp(c[kShadowMinTriangles].value, 0.0f, 2000.0f) + 0.5f);
         if (c[kShadowFarEvery].seen)    s.shadow.farEvery = static_cast<int>(Clamp(c[kShadowFarEvery].value, 1.0f, 8.0f) + 0.5f);
-        if (c[kRaysPasses].seen)        s.rays.passes = static_cast<int>(Clamp(c[kRaysPasses].value, 1.0f, 4.0f) + 0.5f);
+        if (c[kRaysPasses].seen)        s.rays.passes = static_cast<int>(Clamp(c[kRaysPasses].value, 1.0f, 3.0f) + 0.5f);
 
         // User explicit steps / downscale overrides: apply when Quality is High (3) or when
         // the user explicitly moved the individual slider more recently than the Quality preset.
@@ -1086,7 +1086,7 @@ namespace
         if (c[kVolumeLeafShade].seen)   s.volume.leafShade = Clamp(c[kVolumeLeafShade].value * 0.01f, 0.0f, 1.0f);
         if (c[kShadowMidEvery].seen)      s.shadow.midEvery = static_cast<int>(Clamp(c[kShadowMidEvery].value, 1.0f, 4.0f) + 0.5f);
         if (c[kShadowTerrainLeaves].seen) s.shadow.terrainLeaves = (c[kShadowTerrainLeaves].value != 0.0f);
-        if (c[kShadowHorizonDepth].seen)  s.shadow.horizonDepth = Clamp(c[kShadowHorizonDepth].value, 200.0f, 2500.0f);
+        if (c[kShadowHorizonDepth].seen)  s.shadow.horizonDepth = Clamp(c[kShadowHorizonDepth].value, 0.0f, 5000.0f);
         if (c[kAaMode].seen)              s.aa.mode = static_cast<int>(Clamp(c[kAaMode].value, 0.0f, 2.0f) + 0.5f);
         if (c[kAaQuality].seen)           s.aa.quality = static_cast<int>(Clamp(c[kAaQuality].value, 1.0f, 3.0f) + 0.5f);
         if (c[kAaSharpen].seen)           s.aa.sharpen = Clamp(c[kAaSharpen].value * 0.01f, 0.0f, 1.0f);
@@ -1102,7 +1102,7 @@ namespace
         }
         if (c[kCloudRenderScale].seen)    s.clouds.renderScale = Clamp(c[kCloudRenderScale].value * 0.01f, 0.25f, 1.0f);
         if (c[kCloudZonePresets].seen)    s.clouds.zonePresets = (c[kCloudZonePresets].value != 0.0f);
-        if (c[kCloudDayTrans].seen && c[kCloudDayTrans].changeSeq > 0)
+        if (c[kCloudDayTrans].seen)
         {
             const float amt = Clamp(c[kCloudDayTrans].value * 0.01f, 0.0f, 1.0f);
             s.clouds.dayTransparencyAmount = amt;

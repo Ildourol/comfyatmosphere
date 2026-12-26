@@ -85,7 +85,7 @@ namespace
     float GetF(const wchar_t* sec, const wchar_t* key, float dflt, const wchar_t* ini)
     {
         wchar_t buf[64];
-        const ConfigSource src = ReadRaw(sec, key, ini, buf, 64);
+        ConfigSource src = ReadRaw(sec, key, ini, buf, 64);
         float v = dflt;
         if (src != kFromDefault)
         {
@@ -93,6 +93,8 @@ namespace
             const float parsed = wcstof(buf, &end);
             if (end != buf && std::isfinite(parsed))
                 v = parsed;
+            else
+                src = kFromDefault;
         }
         char text[32];
         snprintf(text, sizeof(text), "%g", v);
@@ -114,8 +116,26 @@ namespace
     bool GetB(const wchar_t* sec, const wchar_t* key, bool dflt, const wchar_t* ini)
     {
         wchar_t buf[64];
-        const ConfigSource src = ReadRaw(sec, key, ini, buf, 64);
-        const bool v = src != kFromDefault ? _wtoi(buf) != 0 : dflt;
+        ConfigSource src = ReadRaw(sec, key, ini, buf, 64);
+        bool v = dflt;
+        if (src != kFromDefault)
+        {
+            std::string s = Narrow(buf);
+            const size_t semi = s.find(';');
+            if (semi != std::string::npos)
+                s.resize(semi);
+            const size_t a = s.find_first_not_of(" \t");
+            const size_t b = s.find_last_not_of(" \t");
+            s = a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+            if (_stricmp(s.c_str(), "true") == 0 || _stricmp(s.c_str(), "on") == 0 || _stricmp(s.c_str(), "yes") == 0)
+                v = true;
+            else if (_stricmp(s.c_str(), "false") == 0 || _stricmp(s.c_str(), "off") == 0 || _stricmp(s.c_str(), "no") == 0)
+                v = false;
+            else if (!s.empty())
+                v = atoi(s.c_str()) != 0;
+            else
+                src = kFromDefault;
+        }
         Note(sec, key, v ? "1" : "0", src);
         return v;
     }
@@ -150,7 +170,12 @@ namespace
         Note(sec, key, out, src);
     }
 
-    float Clamp(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+    float Clamp(float v, float lo, float hi)
+    {
+        if (!std::isfinite(v))
+            return lo;
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
 
     // Reads RGB either as "r,g,b" floats (WoW-Clouds) or "0xRRGGBB" hex (ComfyAtmosphere).
     void GetColorRGB(const wchar_t* sec, const wchar_t* key, float out[3], const wchar_t* ini)
@@ -162,7 +187,8 @@ namespace
             float r = 0.0f, g = 0.0f, b = 0.0f;
             if (wcschr(buf, L','))
             {
-                if (swscanf_s(buf, L"%f , %f , %f", &r, &g, &b) == 3)
+                if (swscanf_s(buf, L"%f , %f , %f", &r, &g, &b) == 3 &&
+                    std::isfinite(r) && std::isfinite(g) && std::isfinite(b))
                 {
                     out[0] = Clamp(r, 0.0f, 4.0f);
                     out[1] = Clamp(g, 0.0f, 4.0f);
@@ -206,7 +232,11 @@ namespace
     {
         wchar_t buf[64] = {};
         GetPrivateProfileStringW(sec, key, L"", buf, 64, ini);
-        return buf[0] ? static_cast<float>(_wtof(buf)) : dflt;
+        if (!buf[0])
+            return dflt;
+        wchar_t* end = nullptr;
+        const float parsed = wcstof(buf, &end);
+        return (end != buf && std::isfinite(parsed)) ? parsed : dflt;
     }
 
     void LoadZonePresets(CloudSettings& cl, const wchar_t* ini)
@@ -512,7 +542,7 @@ void LoadSettings(const wchar_t* ini)
     s.water.swashSpeed  = Clamp(GetF(kWater, L"swashSpeed", s.water.swashSpeed, ini), 0.1f, 4.0f);
     s.water.wake        = Clamp(GetF(kWater, L"wake",      s.water.wake,      ini), 0.0f, 1.0f);
     s.water.cover       = Clamp(GetF(kWater, L"cover",     s.water.cover,     ini), 0.0f, 1.0f);
-    s.water.refraction  = Clamp(GetF(kWater, L"refraction", s.water.refraction, ini), 0.0f, 2.0f);
+    s.water.refraction  = Clamp(GetF(kWater, L"refraction", s.water.refraction, ini), 0.0f, 0.5f);
     s.water.gameWake    = GetB(kWater, L"gameWake", s.water.gameWake, ini);
     s.water.edgeLine    = Clamp(GetF(kWater, L"edgeLine", s.water.edgeLine, ini), 0.0f, 1.0f);
     s.water.edgeWidth   = Clamp(GetF(kWater, L"edgeWidth", s.water.edgeWidth, ini), 0.05f, 3.0f);

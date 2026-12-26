@@ -32,6 +32,7 @@
 #include "volume.h"
 
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -108,8 +109,8 @@ namespace
         { "water.wetSand",       "Wet Sand" },
         { "water.wetSandReach",  "Wet Sand Distance" },
         { "water.zoneSaturation", "Water Saturation" },
-        { "sunShadows.riseFrom", "Low Sun From" },
-        { "sunShadows.highest",  "Highest Sun" },
+        { "sunshadows.riseFrom", "Low Sun From" },
+        { "sunshadows.highest",  "Highest Sun" },
         { "lighthouse.enabled",  "Lighthouses" },
         { "lighthouse.beam",     "Lighthouse Beam" },
         { "lighthouse.beacon",   "Lighthouse Beacon" },
@@ -357,9 +358,15 @@ namespace
         if (Same(in, "off") || Same(in, "false") || Same(in, "no")) { out = "0"; return true; }
         char* end = nullptr;
         if (in.size() > 2 && in[0] == '0' && (in[1] == 'x' || in[1] == 'X'))
+        {
             strtoul(in.c_str(), &end, 16);
+        }
         else
-            strtod(in.c_str(), &end);
+        {
+            const double d = strtod(in.c_str(), &end);
+            if (!std::isfinite(d))
+                return false;
+        }
         if (!end || *end || end == in.c_str())
             return false;
         out = in;
@@ -439,7 +446,9 @@ namespace
                 {
                     if (inSection >= 0)
                         break;                      // the next section: the key is not in this one
-                    if (Same(t, "[" + sec + "]"))
+                    const size_t secSemi = t.find(';');
+                    const std::string secHeader = trim(secSemi == std::string::npos ? t : t.substr(0, secSemi));
+                    if (Same(secHeader, "[" + sec + "]"))
                         inSection = static_cast<int>(i), lastKey = static_cast<int>(i);
                     continue;
                 }
@@ -451,19 +460,20 @@ namespace
                 lastKey = static_cast<int>(i);
                 if (!Same(trim(lines[i].substr(0, eq)), key))
                     continue;
-                // key = <spaces> value <spaces> ; comment
+                // key = <spaces/tabs> value <spaces/tabs> ; comment
                 std::string& line = lines[i];
                 size_t v = eq + 1;
-                while (v < line.size() && line[v] == ' ') ++v;
-                size_t ve = v;
-                while (ve < line.size() && !isspace(static_cast<unsigned char>(line[ve])) && line[ve] != ';') ++ve;
+                while (v < line.size() && (line[v] == ' ' || line[v] == '\t')) ++v;
+                const size_t semi = line.find(';', v);
+                size_t ve = semi == std::string::npos ? line.size() : semi;
+                while (ve > v && (line[ve - 1] == ' ' || line[ve - 1] == '\t')) --ve;
                 std::string rest = line.substr(ve);
                 const int grow = static_cast<int>(kv.second.size()) - static_cast<int>(ve - v);
                 if (!rest.empty() && rest.find(';') != std::string::npos)
                 {
                     // Keep the comment in its column: take spaces away, or add them, leaving one at least.
                     size_t sp = 0;
-                    while (sp < rest.size() && rest[sp] == ' ') ++sp;
+                    while (sp < rest.size() && (rest[sp] == ' ' || rest[sp] == '\t')) ++sp;
                     const int keep = (std::max)(1, static_cast<int>(sp) - grow);
                     rest = std::string(keep, ' ') + rest.substr(sp);
                 }
@@ -485,16 +495,63 @@ namespace
         std::string out;
         for (size_t i = 0; i < lines.size(); ++i)
             out += lines[i] + eol;
-        if (_wfopen_s(&f, ConfigIniPath(), L"wb") || !f)
+        const wchar_t* iniPath = ConfigIniPath();
+        if (!iniPath || !iniPath[0])
+        {
+            error = "could not resolve comfyatmos.ini path";
+            return false;
+        }
+        std::wstring tmpPath;
+        HANDLE hFile = INVALID_HANDLE_VALUE;
+        static unsigned long s_tmpSeq = 0;
+        const DWORD pid = GetCurrentProcessId();
+        for (int attempt = 0; attempt < 32; ++attempt)
+        {
+            wchar_t suffix[64];
+            swprintf_s(suffix, L".%lu.%lu.tmp", static_cast<unsigned long>(pid), ++s_tmpSeq);
+            tmpPath = std::wstring(iniPath) + suffix;
+            hFile = CreateFileW(tmpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hFile != INVALID_HANDLE_VALUE)
+                break;
+            if (GetLastError() != ERROR_FILE_EXISTS)
+                break;
+        }
+        if (hFile == INVALID_HANDLE_VALUE)
         {
             error = "could not write comfyatmos.ini";
             return false;
         }
-        const bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
-        fclose(f);
+        bool ok = true;
+        size_t total = 0;
+        while (total < out.size())
+        {
+            const size_t remaining = out.size() - total;
+            const DWORD chunkBytes = remaining > 0x7FFFFFFFu ? 0x7FFFFFFFu : static_cast<DWORD>(remaining);
+            DWORD written = 0;
+            if (!WriteFile(hFile, out.data() + total, chunkBytes, &written, nullptr) || written == 0)
+            {
+                ok = false;
+                break;
+            }
+            total += written;
+        }
+        if (ok && !FlushFileBuffers(hFile))
+            ok = false;
+        CloseHandle(hFile);
         if (!ok)
+        {
+            DeleteFileW(tmpPath.c_str());
             error = "could not write all of comfyatmos.ini";
-        return ok;
+            return false;
+        }
+        if (!MoveFileExW(tmpPath.c_str(), iniPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        {
+            DeleteFileW(tmpPath.c_str());
+            error = "could not replace comfyatmos.ini";
+            return false;
+        }
+        return true;
     }
 
     void Help(std::vector<std::string>& out)
@@ -590,6 +647,8 @@ std::vector<std::string> TuneRun(const std::string& command, bool& reloaded)
         over.clear();
         LoadSettings(ConfigIniPath());
         reloaded = true;
+        RaysReload();
+        TimeReload();
         char line[96];
         snprintf(line, sizeof(line), "Dropped %u value%s. comfyatmos.ini applies.", static_cast<unsigned>(n),
                  n == 1 ? "" : "s");
@@ -612,6 +671,8 @@ std::vector<std::string> TuneRun(const std::string& command, bool& reloaded)
                 over.clear();
                 LoadSettings(ConfigIniPath());
                 reloaded = true;
+                RaysReload();
+                TimeReload();
                 Wrap(items, "Written to comfyatmos.ini: ", out);
             }
         }
