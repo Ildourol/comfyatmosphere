@@ -356,8 +356,17 @@ namespace
             if (c)
                 c->lpVtbl->Release(c);
         }
-        Log("shaders: %s (%s) %s in %.1f ms, by %s%s", name ? name : "(unnamed)", target ? target : "?",
-            FAILED(hr) ? "FAILED" : from, (Now() - t0) * 1000.0, who, FAILED(hr) ? " (kept for the session)" : "");
+        if (FAILED(hr) && !errors.empty())
+        {
+            std::string msg = errors.substr(0, 320);
+            for (char& ch : msg)
+                if (ch == '\r' || ch == '\n') ch = ' ';
+            Log("shaders: %s (%s) FAILED in %.1f ms, by %s (hr=0x%08X, kept for the session): %s",
+                name ? name : "(unnamed)", target ? target : "?", (Now() - t0) * 1000.0, who, hr, msg.c_str());
+        }
+        else
+            Log("shaders: %s (%s) %s in %.1f ms, by %s%s", name ? name : "(unnamed)", target ? target : "?",
+                FAILED(hr) ? "FAILED" : from, (Now() - t0) * 1000.0, who, FAILED(hr) ? " (kept for the session)" : "");
         {
             std::lock_guard<std::mutex> lock(g_m);
             if (g_detached)
