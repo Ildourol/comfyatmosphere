@@ -154,20 +154,27 @@ namespace
         SafeRelease(g_msSurf);
         SafeRelease(g_texSurf);
         SafeRelease(g_tex);
-        D3DFORMAT fmt = D3DFMT_R5G6B5;
-        HRESULT hr = d->CreateTexture(dev, ds.Width, ds.Height, 1, D3DUSAGE_RENDERTARGET, fmt, D3DPOOL_DEFAULT, &g_tex,
-                                      nullptr);
-        if (FAILED(hr))
+        const D3DFORMAT kFormats[2] = { D3DFMT_R5G6B5, D3DFMT_A8R8G8B8 };
+        D3DFORMAT fmt = D3DFMT_UNKNOWN;
+        HRESULT hr = E_FAIL;
+        for (int i = 0; i < 2; ++i)
         {
-            fmt = D3DFMT_A8R8G8B8;
-            hr = d->CreateTexture(dev, ds.Width, ds.Height, 1, D3DUSAGE_RENDERTARGET, fmt, D3DPOOL_DEFAULT, &g_tex,
-                                  nullptr);
+            SafeRelease(g_msSurf);
+            SafeRelease(g_texSurf);
+            SafeRelease(g_tex);
+            hr = d->CreateTexture(dev, ds.Width, ds.Height, 1, D3DUSAGE_RENDERTARGET, kFormats[i], D3DPOOL_DEFAULT,
+                                  &g_tex, nullptr);
+            if (SUCCEEDED(hr))
+                hr = g_tex->lpVtbl->GetSurfaceLevel(g_tex, 0, &g_texSurf);
+            if (SUCCEEDED(hr) && ds.MultiSampleType != D3DMULTISAMPLE_NONE)
+                hr = d->CreateRenderTarget(dev, ds.Width, ds.Height, kFormats[i], ds.MultiSampleType,
+                                           ds.MultiSampleQuality, FALSE, &g_msSurf, nullptr);
+            if (SUCCEEDED(hr))
+            {
+                fmt = kFormats[i];
+                break;
+            }
         }
-        if (SUCCEEDED(hr))
-            hr = g_tex->lpVtbl->GetSurfaceLevel(g_tex, 0, &g_texSurf);
-        if (SUCCEEDED(hr) && ds.MultiSampleType != D3DMULTISAMPLE_NONE)
-            hr = d->CreateRenderTarget(dev, ds.Width, ds.Height, fmt, ds.MultiSampleType, ds.MultiSampleQuality, FALSE,
-                                       &g_msSurf, nullptr);
         if (FAILED(hr))
         {
             Log("bodymask: could not make a %ux%u mask (multisample %d, hr=0x%08X); no body mask until Reset",

@@ -66,8 +66,10 @@ namespace
 
     // A client surface that could not be swapped, so it is not tried (and logged) again at every
     // BeginScene and every bind.
-    IDirect3DSurface9* g_refused = nullptr;
-    UINT               g_refusedW = 0, g_refusedH = 0;
+    IDirect3DSurface9*  g_refused = nullptr;
+    UINT                g_refusedW = 0, g_refusedH = 0;
+    D3DMULTISAMPLE_TYPE g_refusedMs = D3DMULTISAMPLE_NONE;
+    D3DFORMAT           g_refusedFmt = D3DFMT_UNKNOWN;
 
     template <typename T> void SafeRelease(T*& p)
     {
@@ -163,6 +165,8 @@ namespace
                 return s;
             }
             // Same address, different surface: the old one was freed. Rebuild in place.
+            if (g_worldTex == s->tex)
+                g_worldTex = nullptr;
             SafeRelease(s->scratch);
             SafeRelease(s->scratchTex);
             SafeRelease(s->msaa);
@@ -171,7 +175,8 @@ namespace
             *s = g_swaps[--g_swapCount];
             g_swaps[g_swapCount] = Swap();
         }
-        if (client == g_refused && desc.Width == g_refusedW && desc.Height == g_refusedH)
+        if (client == g_refused && desc.Width == g_refusedW && desc.Height == g_refusedH &&
+            desc.MultiSampleType == g_refusedMs && desc.Format == g_refusedFmt)
             return nullptr;
         if (g_swapCount >= kMaxSwaps || !CheckSupport(dev))
             return nullptr;
@@ -185,17 +190,27 @@ namespace
                                                 D3DPOOL_DEFAULT, &s.tex, nullptr);
         if (SUCCEEDED(hr))
             hr = s.tex->lpVtbl->GetSurfaceLevel(s.tex, 0, &s.surf);
+        bool msaaRefused = false;
         if (SUCCEEDED(hr) && multisampled)
+        {
             hr = dev->lpVtbl->CreateDepthStencilSurface(dev, desc.Width, desc.Height, kINTZ, desc.MultiSampleType,
                                                         desc.MultiSampleQuality, FALSE, &s.msaa, nullptr);
+            msaaRefused = (hr == D3DERR_NOTAVAILABLE);
+        }
         if (FAILED(hr))
         {
-            Log("depth: could not create an INTZ %ux%u stand-in for %p (multisample %d, hr=0x%08X): depth stays unreadable",
-                desc.Width, desc.Height, client, static_cast<int>(desc.MultiSampleType), hr);
+            if (msaaRefused)
+                Log("depth: driver/DXVK refused multisampled INTZ (%ux%u, multisample %d, hr=0x%08X): try disabling "
+                    "in-game anti-aliasing (gxMultisample 1)",
+                    desc.Width, desc.Height, static_cast<int>(desc.MultiSampleType), hr);
+            else
+                Log("depth: could not create an INTZ %ux%u stand-in for %p (multisample %d, hr=0x%08X): depth stays unreadable",
+                    desc.Width, desc.Height, client, static_cast<int>(desc.MultiSampleType), hr);
             SafeRelease(s.msaa);
             SafeRelease(s.surf);
             SafeRelease(s.tex);
             g_refused = client; g_refusedW = desc.Width; g_refusedH = desc.Height;
+            g_refusedMs = desc.MultiSampleType; g_refusedFmt = desc.Format;
             return nullptr;
         }
         g_swaps[g_swapCount] = s;
@@ -398,6 +413,8 @@ void DepthReset(IDirect3DDevice9* dev)
     g_resolveFailed = false;
     g_refused = nullptr;
     g_refusedW = g_refusedH = 0;
+    g_refusedMs = D3DMULTISAMPLE_NONE;
+    g_refusedFmt = D3DFMT_UNKNOWN;
 }
 
 // The hot reload (2026-10-09): the client may never bind its own surface again, so it is bound here before ours go.

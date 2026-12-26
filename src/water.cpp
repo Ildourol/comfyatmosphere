@@ -644,7 +644,8 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
         // path behind a runner, as if the water parted.
         wakeSlope += bestDir * (dArm * life * 0.11 * deep * smoothstep(0.0, armW, bestLat));
         // The churned water close behind the body: foam, narrow, gone in a second and a half.
-        float churn = exp(-pow(bestLat / (0.35 + 0.08 * bestS), 2.0)) * exp(-bestAge * 2.5) * size *
+        float churnArg = bestLat / (0.35 + 0.08 * bestS);
+        float churn = exp(-(churnArg * churnArg)) * exp(-bestAge * 2.5) * size *
                       smoothstep(0.0, 0.4, bestS) * (1.0 - smoothstep(1.0, 2.5, bestS));
         // The amount alone: cut (the drawn foam) or textured (the old style) where the foam is put together.
         // Drawn (2026-10-05, the owner): a splash at the body, and bubbles left along the path that stay where they
@@ -1014,7 +1015,8 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
         const float lace  = Lace(wp, t * 0.8) * 0.6 + Lace(wp * 2.3 + 17.0, t * 1.1) * 0.4;
         const float tex   = soft * 0.7 + lace * 0.3;
         const float swash = -0.7 * (0.5 + 0.5 * sin(t * 0.7 + soft * 4.0));
-        lip = exp(-pow((reach - swash) / 0.18, 2.0)) * smoothstep(0.35, 0.65, tex) * 0.55;
+        float lipArg = (reach - swash) / 0.18;
+        lip = exp(-(lipArg * lipArg)) * smoothstep(0.35, 0.65, tex) * 0.55;
         // Above the water only on flat ground: a character standing in the water is above it too, and the lip
         // whitened its hips (2026-10-02).
         lip *= depth > 0.0 ? 1.0 : flat;
@@ -1298,7 +1300,9 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
     float  cosv = saturate(-dot(N, dir) + (rel.z - relN) / dist);
     // At most 0.6: with the full 0.98 a low camera saw the far sea as the pale horizon alone, the colour of the
     // sand (2026-10-02). The game's own water keeps its colour to the horizon.
-    float  F    = 0.02 + gWave.w * pow(1.0 - cosv, 5.0);
+    float  f1   = 1.0 - cosv;
+    float  f2   = f1 * f1;
+    float  F    = 0.02 + gWave.w * (f2 * f2 * f1);
     // The horizon (2026-10-03). In the last 2 degrees below it the water shows the sky, as real water does at a
     // glancing look, and the waves show in it as streaks. Without it the sea was one dark tone up to a hard
     // line under a lighter sky, and read as flat. Only that band: over the whole far sea the full reflection
@@ -1314,8 +1318,8 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
         sky = lerp(lerp(gFogC.rgb, gGlow.rgb, saturate(R.z / 0.05 + 0.35)), gSky.rgb, saturate((R.z - 0.05) / 0.24));
     // The glint of the sun, or by night of the larger moon, and of the other moon (2026-10-03). Glint Size
     // widens both: the powers fall with its square, so a size of 2 spreads the glint twice as wide.
-    float  sd   = saturate(dot(R, gSun.xyz));
-    float  sd2  = saturate(dot(R, gMoon2.xyz));
+    float  sd   = max(saturate(dot(R, gSun.xyz)), 1e-6);
+    float  sd2  = max(saturate(dot(R, gMoon2.xyz)), 1e-6);
     float  gp1  = 700.0 * gGlint.x, gp2 = 60.0 * gGlint.x;
     float3 glint = gSunC.rgb * (gSun.w * (pow(sd, gp1) * 8.0 + pow(sd, gp2) * 0.25) +
                                 gMoon2.w * (pow(sd2, gp1) * 8.0 + pow(sd2, gp2) * 0.25));
@@ -1325,7 +1329,7 @@ float4 main(float3 rel : TEXCOORD0, float amp : TEXCOORD1, float gd : TEXCOORD2,
     {
         float3 toLh = gLh.xyz - rel;
         float  dl   = length(toLh);
-        float  sl   = saturate(dot(R, toLh / max(dl, 1e-3)));
+        float  sl   = max(saturate(dot(R, toLh / max(dl, 1e-3))), 1e-6);
         // The beam sweeps it (the owner): bright where the beam points across this water, a trace elsewhere.
         float  bl   = length(gRain.zw);                    // the beam's length; 10000 more with two beams; 0 none
         bool   two  = bl > 5000.0;
@@ -1625,7 +1629,8 @@ float4 main(float2 vpos : VPOS) : COLOR
     float  ft    = gFilm2.y > 0.5 ? tex2D(sFoamW, A.xy * gFilm2.x + float2(gZ.w * 0.01, 0.0)).a : 0.6;
     // A solid white line on the moving edge (2026-10-03: broken by the foam texture and at half the Edge Line
     // until then), about 0.12 yards wide along the ground whatever the slope.
-    float  lipE  = exp(-pow((h - up) / (0.12 * slopeW + 0.003), 2.0)) * gFilm2.z * flat;
+    float  lipArg = (h - up) / (0.12 * slopeW + 0.003);
+    float  lipE   = exp(-(lipArg * lipArg)) * gFilm2.z * flat;
     lipE *= lv > -1000.0 ? 1.0 : 0.0;
     // The game's foam on the film: the water pass's shore foam, measured from the moving edge in the same way and
     // with the same texture at the same place and time, so one foam runs from the water up the sand and back.
@@ -1723,9 +1728,14 @@ float4 main(float2 vpos : VPOS) : COLOR
     IDirect3DPixelShader9*  g_psBodyDepth = nullptr;   // the surface's depth over a body (kBodyDepthPsHlsl)
     IDirect3DPixelShader9*  g_psFlat = nullptr;        // one colour, for measuring: [water] debugSkip 16
     IDirect3DPixelShader9*  g_psClassify = nullptr;    // the sand part's classifying draw (WATER_CLASSIFY)
+    IDirect3DPixelShader9*  g_flatDebugPs[2] = {};     // WaterFlatShader (debug view of the game's own liquid)
+    bool                    g_flatDebugTried[2] = {};
     constexpr DWORD         kSandBit = 0x02;           // its stencil mark: a free bit (bodymask.cpp has 0x04 to 0x80)
     bool                    g_tried  = false;
     bool                    g_failed = false;
+    int                     g_shaderRetries = 0;
+    DWORD                   g_shaderRetryAt = 0;
+    bool                    g_shaderFailLogged = false;
 
     IDirect3DTexture9* g_scene     = nullptr;   // the screen before the first water draw, this frame
     IDirect3DSurface9* g_sceneSurf = nullptr;
@@ -1737,6 +1747,8 @@ float4 main(float2 vpos : VPOS) : COLOR
     IDirect3DTexture9* g_under     = nullptr;   // the depth under the water, this frame
     IDirect3DSurface9* g_underSurf = nullptr;
     UINT               g_underW = 0, g_underH = 0;
+    UINT               g_underFailW = 0, g_underFailH = 0;
+    DWORD              g_underRetryAt = 0;
     bool               g_copied = false;        // tried this frame
     bool               g_copyOk = false;
     bool               g_copyFailLogged = false;
@@ -1950,11 +1962,37 @@ float4 main(float2 vpos : VPOS) : COLOR
     // The sand part's classifying draw (2026-10-11): the water's shader up to its keep test (see WaterFlush).
     const char* const kClassifyDefines[] = { "WATER_CLASSIFY", "1", nullptr, nullptr };
 
+    bool CheckFormat(IDirect3DDevice9* dev, DWORD usage, D3DRESOURCETYPE rtype, D3DFORMAT fmt)
+    {
+        IDirect3D9* d3d = nullptr;
+        D3DDEVICE_CREATION_PARAMETERS cp = {};
+        D3DDISPLAYMODE mode = {};
+        if (FAILED(dev->lpVtbl->GetDirect3D(dev, &d3d)) || !d3d)
+            return false;
+        const HRESULT hrCp = dev->lpVtbl->GetCreationParameters(dev, &cp);
+        const HRESULT hrMd = dev->lpVtbl->GetDisplayMode(dev, 0, &mode);
+        bool ok = false;
+        if (SUCCEEDED(hrCp) && SUCCEEDED(hrMd))
+            ok = SUCCEEDED(d3d->lpVtbl->CheckDeviceFormat(d3d, cp.AdapterOrdinal, cp.DeviceType, mode.Format,
+                                                          usage, rtype, fmt));
+        d3d->lpVtbl->Release(d3d);
+        return ok;
+    }
+
     OgBlob* Compile(const char* src, const char* name, const char* profile, const char* const* defines = nullptr)
     {
         auto compile = reinterpret_cast<PFN_D3DCompile>(CompilerProc("D3DCompile"));
         if (!compile)
+        {
+            static bool s_logged = false;
+            if (!s_logged)
+            {
+                s_logged = true;
+                Log("water: d3dcompiler_47.dll missing or D3DCompile unavailable (first requested by %s)",
+                    name ? name : "?");
+            }
             return nullptr;
+        }
         OgBlob* code = nullptr;
         OgBlob* errs = nullptr;
         const HRESULT hr = compile(src, strlen(src), name, defines, nullptr, "main", profile, 0, 0, &code, &errs);
@@ -1970,21 +2008,65 @@ float4 main(float2 vpos : VPOS) : COLOR
 
     bool EnsureShaders(IDirect3DDevice9* dev)
     {
+        if (g_vs && g_ps)
+            return true;
         if (g_tried)
-            return g_vs && g_ps;
-        g_tried = true;
+            return false;
+        const DWORD now = GetTickCount();
+        if (g_shaderRetryAt && static_cast<LONG>(now - g_shaderRetryAt) < 0)
+            return false;
+        D3DCAPS9 caps = {};
+        if (SUCCEEDED(dev->lpVtbl->GetDeviceCaps(dev, &caps)) &&
+            (caps.VertexShaderVersion < D3DVS_VERSION(3, 0) || caps.PixelShaderVersion < D3DPS_VERSION(3, 0)))
+        {
+            g_tried = true;
+            g_failed = true;
+            Log("water: shader model 3.0 required (device vs %u.%u, ps %u.%u): no water shaders",
+                D3DSHADER_VERSION_MAJOR(caps.VertexShaderVersion), D3DSHADER_VERSION_MINOR(caps.VertexShaderVersion),
+                D3DSHADER_VERSION_MAJOR(caps.PixelShaderVersion), D3DSHADER_VERSION_MINOR(caps.PixelShaderVersion));
+            return false;
+        }
+        if (!CheckFormat(dev, D3DUSAGE_QUERY_VERTEXTEXTURE, D3DRTYPE_TEXTURE, D3DFMT_R32F))
+            Log("water: D3DFMT_R32F vertex texture fetch not supported: river depths will fall back to vertices");
+        HRESULT hrVs = S_OK, hrPs = S_OK;
         if (OgBlob* code = Compile(kVsHlsl, "water_vs", "vs_3_0"))
         {
-            if (FAILED(dev->lpVtbl->CreateVertexShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_vs)))
+            hrVs = dev->lpVtbl->CreateVertexShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_vs);
+            if (FAILED(hrVs))
                 g_vs = nullptr;
             code->lpVtbl->Release(code);
         }
         if (OgBlob* code = Compile(kPsHlsl, "water_ps", "ps_3_0"))
         {
-            if (FAILED(dev->lpVtbl->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_ps)))
+            hrPs = dev->lpVtbl->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_ps);
+            if (FAILED(hrPs))
                 g_ps = nullptr;
             code->lpVtbl->Release(code);
         }
+        if (!g_vs || !g_ps)
+        {
+            SafeRelease(g_vs);
+            SafeRelease(g_ps);
+            ++g_shaderRetries;
+            if (!g_shaderFailLogged)
+            {
+                g_shaderFailLogged = true;
+                Log("water: the foam's shaders could not be made (vs hr=0x%08X, ps hr=0x%08X): retrying", hrVs, hrPs);
+            }
+            if (g_shaderRetries >= 3)
+            {
+                g_tried = true;
+                g_failed = true;
+                Log("water: the foam's shaders failed %d times: no foam until Reset", g_shaderRetries);
+            }
+            else
+            {
+                g_shaderRetryAt = now + 5000;
+            }
+            return false;
+        }
+        g_tried = true;
+        g_shaderRetryAt = 0;
         // Without it the sand part runs the whole shader over every chunk's grid, as before.
         if (OgBlob* code = Compile(kPsHlsl, "water_classify", "ps_3_0", kClassifyDefines))
         {
@@ -2004,12 +2086,6 @@ float4 main(float2 vpos : VPOS) : COLOR
             if (FAILED(dev->lpVtbl->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_psFlat)))
                 g_psFlat = nullptr;
             code->lpVtbl->Release(code);
-        }
-        if (!g_vs || !g_ps)
-        {
-            g_failed = true;
-            Log("water: the foam's shaders could not be made: no foam");
-            return false;
         }
         Log("water: the foam's shaders compiled");
         return true;
@@ -2083,6 +2159,13 @@ float4 main(float2 vpos : VPOS) : COLOR
         }
         if (!g_under || g_underW != d.Width || g_underH != d.Height)
         {
+            const DWORD now = GetTickCount();
+            if (d.Width == g_underFailW && d.Height == g_underFailH &&
+                g_underRetryAt && static_cast<LONG>(now - g_underRetryAt) < 0)
+            {
+                cur->lpVtbl->Release(cur);
+                return false;
+            }
             SafeRelease(g_underSurf);
             SafeRelease(g_under);
             HRESULT hr = dev->lpVtbl->CreateTexture(dev, d.Width, d.Height, 1, D3DUSAGE_DEPTHSTENCIL, kINTZ,
@@ -2091,15 +2174,23 @@ float4 main(float2 vpos : VPOS) : COLOR
                 hr = g_under->lpVtbl->GetSurfaceLevel(g_under, 0, &g_underSurf);
             if (FAILED(hr))
             {
-                Log("water: could not create the %ux%u depth copy (hr=0x%08X): no foam", d.Width, d.Height, hr);
+                if (!g_copyFailLogged || d.Width != g_underFailW || d.Height != g_underFailH)
+                    Log("water: could not create the %ux%u depth copy (hr=0x%08X): will retry", d.Width, d.Height, hr);
                 SafeRelease(g_underSurf);
                 SafeRelease(g_under);
-                g_failed = true;
+                g_underW = g_underH = 0;
+                g_underFailW = d.Width;
+                g_underFailH = d.Height;
+                g_underRetryAt = now + 2000;
+                g_copyFailLogged = true;
                 cur->lpVtbl->Release(cur);
                 return false;
             }
             g_underW = d.Width;
             g_underH = d.Height;
+            g_underFailW = g_underFailH = 0;
+            g_underRetryAt = 0;
+            g_copyFailLogged = false;
             Log("water: depth copy %p made, %ux%u, from a %s depth buffer", g_under, d.Width, d.Height,
                 d.MultiSampleType != D3DMULTISAMPLE_NONE ? "multisampled" : "plain");
         }
@@ -3135,6 +3226,12 @@ namespace
                 code->lpVtbl->Release(code);
             }
             // The level in r, and 1 in g where it is the sea (2026-10-05).
+            if (!CheckFormat(dev, 0, D3DRTYPE_TEXTURE, D3DFMT_G32R32F))
+            {
+                Log("water: D3DFMT_G32R32F texture format not supported: wet sand pass disabled");
+                g_wetFailed = true;
+                return false;
+            }
             if (FAILED(dev->lpVtbl->CreateTexture(dev, kLevelCells, kLevelCells, 1, 0, D3DFMT_G32R32F, D3DPOOL_MANAGED,
                                                   &g_level, nullptr)))
                 g_level = nullptr;
@@ -3274,17 +3371,17 @@ namespace
         SafeRelease(sys);
     }
 
-    void DrawWetSand(IDirect3DDevice9* dev, const WaterChunk& c)
+    bool DrawWetSand(IDirect3DDevice9* dev, const WaterChunk& c)
     {
         const WaterSettings& w = g_cfg.water;
         float pl[3];
         if ((w.wetSand <= 0.0f && w.swash <= 0.0f && w.debug != 3) || !ClientPlayer(pl) || !EnsureWet(dev))
-            return;
+            return false;
         UpdateLevels(pl);
         D3DMATRIX vp, inv;
         Mul(*c.view, *c.proj, vp);
         if (!Invert(vp, inv))
-            return;
+            return false;
         float k[13 * 4] = {};
         memcpy(k, &inv, 64);
         k[16] = g_psc[2]; k[17] = g_psc[3]; k[18] = w.wetSand; k[19] = g_psc[10];
@@ -3380,6 +3477,7 @@ namespace
         // (2026-10-02, found with Debug View 21). Set again through the hook, so the mirror follows.
         d->SetVertexShader(dev, oldVs);
         if (oldVs) oldVs->lpVtbl->Release(oldVs);
+        return true;
     }
 }
 
@@ -3418,11 +3516,22 @@ namespace
         if (g_noise || g_noiseFailed)
             return;
         constexpr UINT kSize = 256;
-        if (FAILED(dev->lpVtbl->CreateTexture(dev, kSize, kSize, 1, 0, D3DFMT_L8, D3DPOOL_MANAGED, &g_noise, nullptr)))
+        D3DFORMAT fmt = CheckFormat(dev, 0, D3DRTYPE_TEXTURE, D3DFMT_L8) ? D3DFMT_L8 : D3DFMT_A8R8G8B8;
+        if (FAILED(dev->lpVtbl->CreateTexture(dev, kSize, kSize, 1, 0, fmt, D3DPOOL_MANAGED, &g_noise, nullptr)))
+        {
+            if (fmt == D3DFMT_L8)
+            {
+                fmt = D3DFMT_A8R8G8B8;
+                if (FAILED(dev->lpVtbl->CreateTexture(dev, kSize, kSize, 1, 0, fmt, D3DPOOL_MANAGED, &g_noise, nullptr)))
+                    g_noise = nullptr;
+            }
+            else
+                g_noise = nullptr;
+        }
+        if (!g_noise)
         {
             g_noiseFailed = true;
-            g_noise = nullptr;
-            Log("water: the noise texture could not be made: no water surface");
+            Log("water: the noise texture could not be made (L8/A8R8G8B8): no water surface");
             return;
         }
         D3DLOCKED_RECT lr;
@@ -3441,7 +3550,13 @@ namespace
                 const float k = p0 * (p1 + 33.33f) + p1 * (p2 + 33.33f) + p2 * (p0 + 33.33f);
                 p0 += k; p1 += k; p2 += k;
                 const float h = frac((p0 + p1) * p2);
-                static_cast<uint8_t*>(lr.pBits)[y * lr.Pitch + x] = static_cast<uint8_t>(h * 255.0f + 0.5f);
+                const uint8_t b = static_cast<uint8_t>(h * 255.0f + 0.5f);
+                uint8_t* row = static_cast<uint8_t*>(lr.pBits) + y * lr.Pitch;
+                if (fmt == D3DFMT_L8)
+                    row[x] = b;
+                else
+                    reinterpret_cast<uint32_t*>(row)[x] = 0xFF000000u | (static_cast<uint32_t>(b) << 16) |
+                                                          (static_cast<uint32_t>(b) << 8) | b;
             }
         g_noise->lpVtbl->UnlockRect(g_noise, 0);
     }
@@ -3451,12 +3566,24 @@ namespace
         if (g_foamBody || g_foamBodyFailed)
             return;
         constexpr UINT kSize = 256, kLevels = 9;
-        if (FAILED(dev->lpVtbl->CreateTexture(dev, kSize, kSize, kLevels, 0, D3DFMT_L8, D3DPOOL_MANAGED, &g_foamBody,
+        D3DFORMAT fmt = CheckFormat(dev, 0, D3DRTYPE_TEXTURE, D3DFMT_L8) ? D3DFMT_L8 : D3DFMT_A8R8G8B8;
+        if (FAILED(dev->lpVtbl->CreateTexture(dev, kSize, kSize, kLevels, 0, fmt, D3DPOOL_MANAGED, &g_foamBody,
                                               nullptr)))
         {
+            if (fmt == D3DFMT_L8)
+            {
+                fmt = D3DFMT_A8R8G8B8;
+                if (FAILED(dev->lpVtbl->CreateTexture(dev, kSize, kSize, kLevels, 0, fmt, D3DPOOL_MANAGED, &g_foamBody,
+                                                      nullptr)))
+                    g_foamBody = nullptr;
+            }
+            else
+                g_foamBody = nullptr;
+        }
+        if (!g_foamBody)
+        {
             g_foamBodyFailed = true;
-            g_foamBody = nullptr;
-            Log("water: the drawn foam's texture could not be made: no drawn foam");
+            Log("water: the drawn foam's texture could not be made (L8/A8R8G8B8): no drawn foam");
             return;
         }
         std::vector<uint8_t> img(kSize * kSize);
@@ -3476,7 +3603,20 @@ namespace
             if (FAILED(g_foamBody->lpVtbl->LockRect(g_foamBody, level, &lr, nullptr, 0)))
                 break;
             for (UINT row = 0; row < w; ++row)
-                memcpy(static_cast<uint8_t*>(lr.pBits) + row * lr.Pitch, &img[row * w], w);
+            {
+                uint8_t* dst = static_cast<uint8_t*>(lr.pBits) + row * lr.Pitch;
+                if (fmt == D3DFMT_L8)
+                    memcpy(dst, &img[row * w], w);
+                else
+                {
+                    uint32_t* dst32 = reinterpret_cast<uint32_t*>(dst);
+                    for (UINT col = 0; col < w; ++col)
+                    {
+                        const uint32_t b = img[row * w + col];
+                        dst32[col] = 0xFF000000u | (b << 16) | (b << 8) | b;
+                    }
+                }
+            }
             g_foamBody->lpVtbl->UnlockRect(g_foamBody, level);
             if (w == 1)
                 break;
@@ -3490,7 +3630,8 @@ namespace
             img.swap(next);
             w = h;
         }
-        Log("water: the drawn foam's texture is made, %ux%u, %u levels", kSize, kSize, kLevels);
+        Log("water: the drawn foam's texture is made, %ux%u, %u levels (%s)", kSize, kSize, kLevels,
+            fmt == D3DFMT_L8 ? "L8" : "A8R8G8B8");
     }
 
     void EnsureFoamTexture(IDirect3DDevice9* dev)
@@ -3556,10 +3697,12 @@ void WaterBeforeDraw(IDirect3DDevice9* dev, const WaterChunk& c)
         return;
     g_copied = true;
     if (!c.city)
-    // The water's GPU time (2026-10-06): its copies and the wet sand here, and the span from here to the world's
-    // end, with our draws over each chunk in it (and the game's own, which cannot be taken apart from them).
-    BenchSectionBegin(dev, kBenchWaterSpan);
-    g_spanOpen = true;
+    {
+        // The water's GPU time (2026-10-06): its copies and the wet sand here, and the span from here to the world's
+        // end, with our draws over each chunk in it (and the game's own, which cannot be taken apart from them).
+        BenchSectionBegin(dev, kBenchWaterSpan);
+        g_spanOpen = true;
+    }
     BenchSectionBegin(dev, kBenchWaterPrep);
     struct PrepEnd
     {
@@ -3579,6 +3722,11 @@ void WaterBeforeDraw(IDirect3DDevice9* dev, const WaterChunk& c)
     EnsureFoamTexture(dev);
     MakeFoamBody(dev);
     MakeNoise(dev);
+    if (!g_noise)
+    {
+        g_copyOk = false;
+        return;
+    }
     // The foliage drawn so far, for the foam round objects (2026-10-05): built now, at the first water draw.
     // Whenever the foam is drawn: the shore's foam reads the ground in it too.
     g_leaves = g_cfg.water.foamDrawn ? BodyMaskLeavesNow(dev) : nullptr;
@@ -3609,10 +3757,14 @@ void WaterBeforeDraw(IDirect3DDevice9* dev, const WaterChunk& c)
     // before, it showed dry and bright under the water, a light line along the shore (2026-10-02).
     // The swash film takes the sand's own brightness in the water's hue, as thin water does in the water pass, so
     // the wet sand pass reads the screen too: one copy before it, and one after for the water pass.
-    const bool before = g_cfg.water.swash > 0.0f && CopyScene(dev);
+    const bool swashOn = g_cfg.water.swash > 0.0f;
+    const bool before = swashOn && CopyScene(dev);
     g_psc[190] = before ? 1.0f : 0.0f;
-    DrawWetSand(dev, c);
-    g_sceneOk = CopyScene(dev);
+    const bool wetDrew = DrawWetSand(dev, c);
+    if (wetDrew || !swashOn)
+        g_sceneOk = CopyScene(dev);
+    else
+        g_sceneOk = before;
     // [water] trace (2026-10-16, the owner: the water lighter or darker as the camera turns a little): set to a number
     // of seconds with /atmos, each frame's camera, whether the copies worked, and the frame's constants that changed
     // are logged for that long. Set it again (another number, or 0 and back) for another.
@@ -3924,12 +4076,13 @@ static float ChunkDepthRow(IDirect3DDevice9* dev, float cornerX, float cornerY, 
     constexpr float kChunkSize = 100.0f / 3.0f;
     if (!g_depthTex && !g_depthFailed)
     {
-        if (FAILED(dev->lpVtbl->CreateTexture(dev, 81, kDepthRows, 1, 0, D3DFMT_R32F, D3DPOOL_MANAGED, &g_depthTex,
+        if (!CheckFormat(dev, D3DUSAGE_QUERY_VERTEXTEXTURE, D3DRTYPE_TEXTURE, D3DFMT_R32F) ||
+            FAILED(dev->lpVtbl->CreateTexture(dev, 81, kDepthRows, 1, 0, D3DFMT_R32F, D3DPOOL_MANAGED, &g_depthTex,
                                               nullptr)))
         {
             g_depthTex = nullptr;
             g_depthFailed = true;
-            Log("water: the map's depth texture could not be made: a river's depth from its vertices");
+            Log("water: the map's depth texture could not be made (D3DFMT_R32F VTF): a river's depth from its vertices");
         }
         g_depthVersion = ~0u;
     }
@@ -4422,7 +4575,7 @@ void WaterProbeDraw(IDirect3DDevice9* dev, const WaterChunk& c, unsigned index, 
         IDirect3DPixelShader9* ps = nullptr;
         dev->lpVtbl->GetPixelShader(dev, &ps);
         DWORD fvf = 0;
-        dev->lpVtbl->GetFVF(dev, &fvf);
+        DrawFvf(dev, &fvf);
         if (++g_pOther <= 12)
         {
             char t[160];
@@ -5297,9 +5450,19 @@ void WaterReset()
     SafeRelease(g_psBodyDepth);
     SafeRelease(g_psFlat);
     SafeRelease(g_psClassify);
+    for (int i = 0; i < 2; ++i)
+    {
+        SafeRelease(g_flatDebugPs[i]);
+        g_flatDebugTried[i] = false;
+    }
     g_underW = g_underH = 0;
+    g_underFailW = g_underFailH = 0;
+    g_underRetryAt = 0;
     g_tried = false;
     g_failed = false;
+    g_shaderRetries = 0;
+    g_shaderRetryAt = 0;
+    g_shaderFailLogged = false;
     g_copied = false;
     g_copyOk = false;
     g_copyFailLogged = false;
@@ -5346,7 +5509,7 @@ void WaterProbeTexture(IDirect3DDevice9* dev, const char* call, UINT nv, UINT pc
             d->GetRenderState(dev, D3DRS_ALPHABLENDENABLE, &bl);
             d->GetRenderState(dev, D3DRS_SRCBLEND, &src);
             d->GetRenderState(dev, D3DRS_DESTBLEND, &dst);
-            d->GetFVF(dev, &fvf);
+            DrawFvf(dev, &fvf);
             IDirect3DVertexShader9* vs = nullptr;
             IDirect3DPixelShader9* ps = nullptr;
             d->GetVertexShader(dev, &vs);
@@ -5370,21 +5533,19 @@ void WaterProbeTexture(IDirect3DDevice9* dev, const char* call, UINT nv, UINT pc
 // where our pass draws nothing and the game's surface seen from below is all there is.
 IDirect3DPixelShader9* WaterFlatShader(IDirect3DDevice9* dev, bool water)
 {
-    static IDirect3DPixelShader9* shaders[2] = {};
-    static bool tried[2] = {};
     const int i = water ? 0 : 1;
-    if (!tried[i])
+    if (!g_flatDebugTried[i])
     {
-        tried[i] = true;
+        g_flatDebugTried[i] = true;
         const char* src = water ? "float4 main() : COLOR { return float4(1, 0, 0, 1); }"
                                 : "float4 main() : COLOR { return float4(1, 0, 1, 1); }";
         if (OgBlob* code = Compile(src, "water_flat", "ps_2_0"))
         {
-            dev->lpVtbl->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &shaders[i]);
+            dev->lpVtbl->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_flatDebugPs[i]);
             code->lpVtbl->Release(code);
         }
     }
-    return shaders[i];
+    return g_flatDebugPs[i];
 }
 
 bool WaterHidesGame()
