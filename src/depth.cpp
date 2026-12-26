@@ -51,7 +51,9 @@ namespace
         IDirect3DSurface9* scratch    = nullptr;
         bool               scratchFailed = false;
         DWORD              used   = 0;         // GetTickCount when the client last bound it
-        IDirect3DSurface9* Bound() const { return msaa ? msaa : surf; }
+        bool               direct = false;     // MSAA INTZ stand-in refused: resolve directly from client depth
+        bool               directLogged = false;
+        IDirect3DSurface9* Bound() const { return direct ? client : (msaa ? msaa : surf); }
     };
 
     constexpr int kMaxSwaps = 8;
@@ -193,22 +195,34 @@ namespace
                                                 D3DPOOL_DEFAULT, &s.tex, nullptr);
         if (SUCCEEDED(hr))
             hr = s.tex->lpVtbl->GetSurfaceLevel(s.tex, 0, &s.surf);
-        bool msaaRefused = false;
         if (SUCCEEDED(hr) && multisampled)
         {
             hr = dev->lpVtbl->CreateDepthStencilSurface(dev, desc.Width, desc.Height, kINTZ, desc.MultiSampleType,
                                                         desc.MultiSampleQuality, FALSE, &s.msaa, nullptr);
-            msaaRefused = (hr == D3DERR_NOTAVAILABLE);
+            if (FAILED(hr))
+            {
+                const HRESULT hrFalse = hr;
+                hr = dev->lpVtbl->CreateDepthStencilSurface(dev, desc.Width, desc.Height, kINTZ, desc.MultiSampleType,
+                                                            desc.MultiSampleQuality, TRUE, &s.msaa, nullptr);
+                if (SUCCEEDED(hr))
+                    Log("depth: multisampled INTZ created with Discard=TRUE after Discard=FALSE failed (hr=0x%08X)", hrFalse);
+            }
+            if (FAILED(hr))
+            {
+                // Backend refused a multisampled INTZ stand-in (e.g. MTLd3D / DXVK 3 returning D3DERR_INVALIDCALL).
+                // Keep the 1x INTZ texture and try resolving directly from the client's own MSAA depth surface.
+                s.msaa = nullptr;
+                s.direct = true;
+                Log("depth: multisampled INTZ stand-in refused (%ux%u, multisample %d, hr=0x%08X); will try direct "
+                    "StretchRect resolve from client depth %p",
+                    desc.Width, desc.Height, static_cast<int>(desc.MultiSampleType), hr, client);
+                hr = S_OK;
+            }
         }
         if (FAILED(hr))
         {
-            if (msaaRefused)
-                Log("depth: driver/DXVK refused multisampled INTZ (%ux%u, multisample %d, hr=0x%08X): try disabling "
-                    "in-game anti-aliasing (gxMultisample 1)",
-                    desc.Width, desc.Height, static_cast<int>(desc.MultiSampleType), hr);
-            else
-                Log("depth: could not create an INTZ %ux%u stand-in for %p (multisample %d, hr=0x%08X): depth stays unreadable",
-                    desc.Width, desc.Height, client, static_cast<int>(desc.MultiSampleType), hr);
+            Log("depth: could not create an INTZ %ux%u stand-in for %p (multisample %d, hr=0x%08X): depth stays unreadable",
+                desc.Width, desc.Height, client, static_cast<int>(desc.MultiSampleType), hr);
             SafeRelease(s.msaa);
             SafeRelease(s.surf);
             SafeRelease(s.tex);
@@ -218,7 +232,11 @@ namespace
             return nullptr;
         }
         g_swaps[g_swapCount] = s;
-        if (multisampled)
+        if (s.direct)
+            Log("depth: client depth %p (%ux%u, format %d, multisample %d) kept bound for direct resolve into INTZ texture %p",
+                client, desc.Width, desc.Height, static_cast<int>(desc.Format),
+                static_cast<int>(desc.MultiSampleType), s.tex);
+        else if (multisampled)
             Log("depth: client depth %p (%ux%u, format %d, multisample %d) now drawn into multisampled INTZ %p, "
                 "resolved into INTZ texture %p", client, desc.Width, desc.Height, static_cast<int>(desc.Format),
                 static_cast<int>(desc.MultiSampleType), s.msaa, s.tex);
@@ -276,19 +294,20 @@ void DepthWorldEnded(IDirect3DDevice9* dev, bool resolve)
         if (g_logNext) { g_logNext = false; Log("depth: no depth surface bound when the world ended"); }
         return;
     }
-    const Swap* s = nullptr;
+    Swap* s = nullptr;
     for (int i = 0; i < g_swapCount; ++i)
         if (g_swaps[i].Bound() == cur)
             s = &g_swaps[i];
-    if (s && !s->msaa)
+    if (s && !s->msaa && !s->direct)
     {
         g_worldTex = s->tex;
     }
     else if (s && resolve && !g_resolveFailed)
     {
         auto* d = dev->lpVtbl;
+        IDirect3DSurface9* src = s->direct ? s->client : s->msaa;
         const bool inScene = SUCCEEDED(d->EndScene(dev));
-        const HRESULT hr = d->StretchRect(dev, s->msaa, nullptr, s->surf, nullptr, D3DTEXF_NONE);
+        const HRESULT hr = d->StretchRect(dev, src, nullptr, s->surf, nullptr, D3DTEXF_NONE);
         bool beginOk = true;
         if (inScene)
         {
@@ -302,11 +321,21 @@ void DepthWorldEnded(IDirect3DDevice9* dev, bool resolve)
         if (SUCCEEDED(hr) && beginOk)
         {
             g_worldTex = s->tex;
+            if (s->direct && !s->directLogged)
+            {
+                s->directLogged = true;
+                Log("depth: direct MSAA depth resolve SUCCEEDED (%ux%u, multisample %d) — depth effects active under MSAA",
+                    s->w, s->h, static_cast<int>(s->ms));
+            }
         }
         else if (FAILED(hr))
         {
             g_resolveFailed = true;
-            Log("depth: resolving the multisampled depth failed (hr=0x%08X): depth stays unreadable", hr);
+            if (s->direct)
+                Log("depth: direct StretchRect resolve from MSAA client depth failed (hr=0x%08X): backend does not "
+                    "support readable MSAA depth; set gxMultisample 1 and use FXAA/SMAA", hr);
+            else
+                Log("depth: resolving the multisampled depth failed (hr=0x%08X): depth stays unreadable", hr);
         }
     }
     if (g_logNext)
