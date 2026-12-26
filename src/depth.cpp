@@ -69,6 +69,7 @@ namespace
     IDirect3DSurface9*  g_refused = nullptr;
     UINT                g_refusedW = 0, g_refusedH = 0;
     D3DMULTISAMPLE_TYPE g_refusedMs = D3DMULTISAMPLE_NONE;
+    DWORD               g_refusedQuality = 0;
     D3DFORMAT           g_refusedFmt = D3DFMT_UNKNOWN;
 
     template <typename T> void SafeRelease(T*& p)
@@ -159,7 +160,8 @@ namespace
             return nullptr;
         if (Swap* s = Find(client))
         {
-            if (s->w == desc.Width && s->h == desc.Height && s->ms == desc.MultiSampleType)
+            if (s->w == desc.Width && s->h == desc.Height && s->ms == desc.MultiSampleType &&
+                s->quality == desc.MultiSampleQuality)
             {
                 s->used = GetTickCount();
                 return s;
@@ -176,7 +178,8 @@ namespace
             g_swaps[g_swapCount] = Swap();
         }
         if (client == g_refused && desc.Width == g_refusedW && desc.Height == g_refusedH &&
-            desc.MultiSampleType == g_refusedMs && desc.Format == g_refusedFmt)
+            desc.MultiSampleType == g_refusedMs && desc.MultiSampleQuality == g_refusedQuality &&
+            desc.Format == g_refusedFmt)
             return nullptr;
         if (g_swapCount >= kMaxSwaps || !CheckSupport(dev))
             return nullptr;
@@ -210,7 +213,8 @@ namespace
             SafeRelease(s.surf);
             SafeRelease(s.tex);
             g_refused = client; g_refusedW = desc.Width; g_refusedH = desc.Height;
-            g_refusedMs = desc.MultiSampleType; g_refusedFmt = desc.Format;
+            g_refusedMs = desc.MultiSampleType; g_refusedQuality = desc.MultiSampleQuality;
+            g_refusedFmt = desc.Format;
             return nullptr;
         }
         g_swaps[g_swapCount] = s;
@@ -285,13 +289,21 @@ void DepthWorldEnded(IDirect3DDevice9* dev, bool resolve)
         auto* d = dev->lpVtbl;
         const bool inScene = SUCCEEDED(d->EndScene(dev));
         const HRESULT hr = d->StretchRect(dev, s->msaa, nullptr, s->surf, nullptr, D3DTEXF_NONE);
+        bool beginOk = true;
         if (inScene)
-            d->BeginScene(dev);
-        if (SUCCEEDED(hr))
+        {
+            const HRESULT bhr = d->BeginScene(dev);
+            if (FAILED(bhr))
+            {
+                beginOk = false;
+                Log("depth: BeginScene after multisampled depth resolve failed (hr=0x%08X)", bhr);
+            }
+        }
+        if (SUCCEEDED(hr) && beginOk)
         {
             g_worldTex = s->tex;
         }
-        else
+        else if (FAILED(hr))
         {
             g_resolveFailed = true;
             Log("depth: resolving the multisampled depth failed (hr=0x%08X): depth stays unreadable", hr);
@@ -359,8 +371,16 @@ bool DepthScratchBegin(IDirect3DDevice9* dev, bool copy)
     {
         const bool inScene = SUCCEEDED(d->EndScene(dev));
         const HRESULT hr = d->StretchRect(dev, s->Bound(), nullptr, s->scratch, nullptr, D3DTEXF_NONE);
+        bool beginOk = true;
         if (inScene)
-            d->BeginScene(dev);
+        {
+            const HRESULT bhr = d->BeginScene(dev);
+            if (FAILED(bhr))
+            {
+                beginOk = false;
+                Log("depth: BeginScene after scratch depth copy failed (hr=0x%08X)", bhr);
+            }
+        }
         if (FAILED(hr))
         {
             s->scratchFailed = true;
@@ -368,6 +388,8 @@ bool DepthScratchBegin(IDirect3DDevice9* dev, bool copy)
                 "skipped instead", hr);
             return false;
         }
+        if (!beginOk)
+            return false;
     }
     d->SetDepthStencilSurface(dev, s->scratch);
     g_scratchFrom = s;

@@ -130,17 +130,27 @@ void DrawFvf(IDirect3DDevice9* dev, unsigned long* out)
         {
         case D3DDECLUSAGE_POSITION:  f |= e.Type == D3DDECLTYPE_FLOAT4 ? D3DFVF_XYZW : D3DFVF_XYZ; break;
         case D3DDECLUSAGE_POSITIONT: f |= D3DFVF_XYZRHW; break;
-        case D3DDECLUSAGE_NORMAL:    f |= D3DFVF_NORMAL; break;
+        case D3DDECLUSAGE_NORMAL:
+            if (e.Type != D3DDECLTYPE_FLOAT3)
+                return;
+            f |= D3DFVF_NORMAL;
+            break;
         case D3DDECLUSAGE_PSIZE:     f |= D3DFVF_PSIZE; break;
-        case D3DDECLUSAGE_COLOR:     f |= e.UsageIndex == 0 ? D3DFVF_DIFFUSE : D3DFVF_SPECULAR; break;
+        case D3DDECLUSAGE_COLOR:
+            if (e.UsageIndex > 1 || e.Type != D3DDECLTYPE_D3DCOLOR)
+                return;
+            f |= e.UsageIndex == 0 ? D3DFVF_DIFFUSE : D3DFVF_SPECULAR;
+            break;
         case D3DDECLUSAGE_TEXCOORD:
             if (e.UsageIndex >= 8)
                 return;
             if (e.UsageIndex + 1u > texCount)
                 texCount = e.UsageIndex + 1u;
             if (e.Type == D3DDECLTYPE_FLOAT1) f |= D3DFVF_TEXCOORDSIZE1(e.UsageIndex);
+            else if (e.Type == D3DDECLTYPE_FLOAT2) { /* D3DFVF_TEXCOORDSIZE2 is 0 */ }
             else if (e.Type == D3DDECLTYPE_FLOAT3) f |= D3DFVF_TEXCOORDSIZE3(e.UsageIndex);
             else if (e.Type == D3DDECLTYPE_FLOAT4) f |= D3DFVF_TEXCOORDSIZE4(e.UsageIndex);
+            else return;
             break;
         default:
             return;   // blend weights and the rest: not one of the FVFs looked for
@@ -3267,7 +3277,7 @@ namespace
     // client draws later behind the surface is then hidden by it, as under murky water.
     bool WaterWritesDepth()
     {
-        return g_cfg.depth.waterDepth && VolumeActive();
+        return g_cfg.depth.waterDepth && (VolumeActive() || NightOrAoWanted());
     }
 
     // Whether the see-through rules below may take this draw: a stealthed unit's model, never the player's own
@@ -3792,29 +3802,76 @@ namespace
         wc.lpfnWndProc   = DefWindowProcA;
         wc.hInstance     = GetModuleHandleA(nullptr);
         wc.lpszClassName = "comfyatmos_probe";
-        RegisterClassExA(&wc);
+        const bool classRegistered = RegisterClassExA(&wc) != 0;
         HWND wnd = CreateWindowExA(0, wc.lpszClassName, "", WS_OVERLAPPED, 0, 0, 1, 1,
                                    nullptr, nullptr, wc.hInstance, nullptr);
+        if (!wnd)
+        {
+            Log("FATAL: CreateWindowExA failed (%lu)", GetLastError());
+            d3d->lpVtbl->Release(d3d);
+            if (classRegistered)
+                UnregisterClassA(wc.lpszClassName, wc.hInstance);
+            return false;
+        }
+
+        struct BehaviorTry { DWORD flags; const char* name; };
+        const BehaviorTry behaviors[] = {
+            { D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_NOWINDOWCHANGES, "HARDWARE" },
+            { D3DCREATE_MIXED_VERTEXPROCESSING    | D3DCREATE_NOWINDOWCHANGES, "MIXED" },
+            { D3DCREATE_SOFTWARE_VERTEXPROCESSING | D3DCREATE_NOWINDOWCHANGES, "SOFTWARE" },
+        };
+        D3DFORMAT fallbackFmt = D3DFMT_X8R8G8B8;
+        D3DDISPLAYMODE mode = {};
+        if (SUCCEEDED(d3d->lpVtbl->GetAdapterDisplayMode(d3d, D3DADAPTER_DEFAULT, &mode)) &&
+            mode.Format != D3DFMT_UNKNOWN)
+            fallbackFmt = mode.Format;
+        const D3DFORMAT formats[2] = { D3DFMT_UNKNOWN, fallbackFmt };
 
         D3DPRESENT_PARAMETERS pp = {};
         pp.Windowed         = TRUE;
         pp.SwapEffect       = D3DSWAPEFFECT_DISCARD;
-        pp.BackBufferFormat = D3DFMT_UNKNOWN;
         pp.BackBufferWidth  = 1;
         pp.BackBufferHeight = 1;
         pp.hDeviceWindow    = wnd;
 
         IDirect3DDevice9* probe = nullptr;
-        HRESULT hr = d3d->lpVtbl->CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, wnd,
-                                               D3DCREATE_SOFTWARE_VERTEXPROCESSING |
-                                               D3DCREATE_NOWINDOWCHANGES, &pp, &probe);
-        if (FAILED(hr) || !probe)
+        HRESULT hr = E_FAIL;
+        const char* okBehavior = nullptr;
+        D3DFORMAT okFormat = D3DFMT_UNKNOWN;
+        for (D3DFORMAT fmt : formats)
+        {
+            pp.BackBufferFormat = fmt;
+            for (const BehaviorTry& b : behaviors)
+            {
+                probe = nullptr;
+                hr = d3d->lpVtbl->CreateDevice(d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, wnd,
+                                               b.flags, &pp, &probe);
+                if (SUCCEEDED(hr) && probe)
+                {
+                    okBehavior = b.name;
+                    okFormat = fmt;
+                    break;
+                }
+                if (probe)
+                {
+                    probe->lpVtbl->Release(probe);
+                    probe = nullptr;
+                }
+            }
+            if (probe)
+                break;
+        }
+        if (!probe)
         {
             Log("FATAL: probe CreateDevice failed hr=0x%08X", hr);
             d3d->lpVtbl->Release(d3d);
-            if (wnd) DestroyWindow(wnd);
+            DestroyWindow(wnd);
+            if (classRegistered)
+                UnregisterClassA(wc.lpszClassName, wc.hInstance);
             return false;
         }
+        Log("attach: probe device created (%s, BackBufferFormat=0x%08X)",
+            okBehavior, static_cast<unsigned>(okFormat));
 
         // The old name of this DLL (comfyfog.dll until v0.10.0-alpha, 2026-10-06) still in dlls.txt: two copies would
         // hook every call twice and draw each effect twice, so this one stays off. Checked here, after the device,
@@ -3825,8 +3882,9 @@ namespace
                 "the line comfyfog.dll out of dlls.txt, delete comfyfog.dll and dlls.txt.cache.");
             probe->lpVtbl->Release(probe);
             d3d->lpVtbl->Release(d3d);
-            if (wnd) DestroyWindow(wnd);
-            UnregisterClassA(wc.lpszClassName, wc.hInstance);
+            DestroyWindow(wnd);
+            if (classRegistered)
+                UnregisterClassA(wc.lpszClassName, wc.hInstance);
             return false;
         }
 
@@ -3836,9 +3894,9 @@ namespace
 
         probe->lpVtbl->Release(probe);
         d3d->lpVtbl->Release(d3d);
-        if (wnd)
-            DestroyWindow(wnd);
-        UnregisterClassA(wc.lpszClassName, wc.hInstance);
+        DestroyWindow(wnd);
+        if (classRegistered)
+            UnregisterClassA(wc.lpszClassName, wc.hInstance);
 
         WaitForComfygrass(v);
         PatchVtable(v);
@@ -3882,7 +3940,8 @@ namespace
         // moved in, then both are deleted. When WDB cannot be made, the cache stays in comfyatmos-cache.
         wchar_t dir[MAX_PATH], oldDir[MAX_PATH];
         wcscpy_s(dir, g_iniPath);
-        wchar_t* slash = wcsrchr(dir, L'\\') + 1;
+        wchar_t* sep = wcsrchr(dir, L'\\');
+        wchar_t* slash = sep ? sep + 1 : dir;
         const size_t room = MAX_PATH - (slash - dir);
         wcscpy_s(oldDir, dir);
         wchar_t* oldSlash = oldDir + (slash - dir);
@@ -4018,7 +4077,8 @@ BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID)
         // owner); the client folder holds it only when Logs cannot be made. One left in the client folder by an
         // older version is deleted, so nothing reads it as this run's.
         wcscpy_s(g_logPath, g_iniPath);
-        wchar_t* logName = wcsrchr(g_logPath, L'\\') + 1;
+        wchar_t* logSep = wcsrchr(g_logPath, L'\\');
+        wchar_t* logName = logSep ? logSep + 1 : g_logPath;
         wcscpy_s(logName, MAX_PATH - (logName - g_logPath), L"comfyatmos.log");
         DeleteFileW(g_logPath);
         wcscpy_s(logName, MAX_PATH - (logName - g_logPath), L"Logs");
