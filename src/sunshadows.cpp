@@ -1385,7 +1385,7 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
     };
     d->SetFVF(dev, D3DFVF_XYZ | D3DFVF_TEX1);
 
-    float farTex = 0.0f, nearTex_ = 0.0f, biasTex = 0.0f, offYards = 0.0f;
+    float farTex = 0.0f, nearTex_ = 0.0f, midTex_ = 0.0f, biasTex = 0.0f, offYards = 0.0f;
     if (doSun)
     {
         const float span = 2.0f * ShadowMapDepth() - 1.0f;       // the shadow map's z range, yards
@@ -1468,7 +1468,7 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
         pc[142] = ss.foliageUnits;                                 // and this much of the creatures' shadows
         pc[138] = ss.grazeShade; pc[143] = ss.grazeBand;          // a model's face the sun grazes
         // The middle map: its texel, and the same bias and normal offset in texels of it.
-        const float midTex_ = midRange * 2.0f / size;
+        midTex_ = midRange * 2.0f / size;
         for (int r = 0; r < 4; ++r)
             for (int c = 0; c < 4; ++c)
                 pc[112 + r * 4 + c] = midVP.m[r][c];
