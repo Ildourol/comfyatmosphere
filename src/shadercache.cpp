@@ -152,7 +152,7 @@ namespace
                 Mix(h, &fad.ftLastWriteTime, sizeof(fad.ftLastWriteTime));
             }
         }
-        if (HRSRC res = FindResourceW(m, MAKEINTRESOURCEW(1), RT_VERSION))
+        if (HRSRC res = FindResourceW(m, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(16))) // RT_VERSION
         {
             const DWORD resSize = SizeofResource(m, res);
             if (HGLOBAL hres = LoadResource(m, res))
