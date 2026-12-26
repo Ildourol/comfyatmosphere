@@ -235,18 +235,25 @@ namespace
         {
             const UINT first = d.indexed ? static_cast<UINT>(d.bvi) + d.mvi : d.sv;
             void* p = nullptr;
-            if (SUCCEEDED(vb->lpVtbl->Lock(vb, vbOffset + first * stride, n * stride, &p,
-                                           D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) && p)
+            if (FAILED(vb->lpVtbl->Lock(vb, vbOffset + first * stride, n * stride, &p,
+                                        D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK)) || !p)
             {
-                std::vector<uint8_t> buf(static_cast<size_t>(n) * stride);
-                memcpy(buf.data(), p, buf.size());
-                vb->lpVtbl->Unlock(vb);
-                for (UINT k = 0; k < n; ++k)
+                static bool lockLogged = false;
+                if (!lockLogged)
                 {
-                    const float v = reinterpret_cast<const float*>(buf.data() + k * stride + L.texOffset)[1];
-                    lo = v < lo ? v : lo;
-                    hi = v > hi ? v : hi;
+                    lockLogged = true;
+                    Log("grass: could not lock vertex buffer for texture v span (%p); using fallback range", tex);
                 }
+                return { 0.0f, 1.0f };
+            }
+            std::vector<uint8_t> buf(static_cast<size_t>(n) * stride);
+            memcpy(buf.data(), p, buf.size());
+            vb->lpVtbl->Unlock(vb);
+            for (UINT k = 0; k < n; ++k)
+            {
+                const float v = reinterpret_cast<const float*>(buf.data() + k * stride + L.texOffset)[1];
+                lo = v < lo ? v : lo;
+                hi = v > hi ? v : hi;
             }
         }
         VSpan sp{ 0.0f, 1.0f };
@@ -509,11 +516,18 @@ namespace
         return true;
     }
 
-    bool WriteJump(uintptr_t at, const void* to, DWORD len)
+    void BuildJump(uintptr_t at, const void* to, uint8_t code[8])
     {
-        uint8_t code[8] = { 0xE9, 0, 0, 0, 0, 0x90, 0x90, 0x90 };
+        code[0] = 0xE9;
+        code[5] = code[6] = code[7] = 0x90;
         const int32_t rel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(to) - (at + 5));
         memcpy(code + 1, &rel, sizeof(rel));
+    }
+
+    bool WriteJump(uintptr_t at, const void* to, DWORD len)
+    {
+        uint8_t code[8];
+        BuildJump(at, to, code);
         return WriteCode(at, code, len);
     }
 
@@ -537,9 +551,17 @@ namespace
         g_vertexResume   = static_cast<DWORD>(site + kVertexAt + kVertexLen);
 
         // Patch 2 first: until patch 1 is in, g_encode stays 0 and patch 2 writes the colour unchanged.
-        if (!WriteJump(site + kVertexAt, &VertexStub, kVertexLen) || !WriteJump(site, &InstanceStub, kInstanceLen))
+        if (!WriteJump(site + kVertexAt, &VertexStub, kVertexLen))
         {
             Log("grass: VirtualProtect failed (%lu), the fill loop is not patched", GetLastError());
+            return;
+        }
+        if (!WriteJump(site, &InstanceStub, kInstanceLen))
+        {
+            const DWORD err = GetLastError();
+            if (!WriteCode(site + kVertexAt, kFillBlock + kFillBlockBack + kVertexAt, kVertexLen))
+                Log("grass: failed to roll back patch 2 at 0x%08X (%lu)", static_cast<DWORD>(site + kVertexAt), GetLastError());
+            Log("grass: VirtualProtect failed (%lu), the fill loop is not patched", err);
             return;
         }
         g_fillPatched = true;
@@ -630,7 +652,7 @@ VsOut main(VsIn i)
 
     // The fixed-function lighting, with the material sources the client set:
     //     emissive + ambientMat * globalAmbient + diffuseMat * lightDiffuse * N.L
-    float3 N    = normalize(i.nrm);
+    float3 N    = i.nrm / max(length(i.nrm), 1e-6);
     float  ndl  = saturate(dot(N, -gLD.xyz)) * gLD.w;
     float4 ambM = lerp(gMA, col, gMS.x);
     float4 difM = lerp(gMD, col, gMS.y);
@@ -956,6 +978,24 @@ void GrassDetach()
     if (!g_fillPatched)
         return;
     const uintptr_t site = g_instanceResume - kInstanceResume;
+    uint8_t want1[8], want2[8], have1[8] = {}, have2[8] = {};
+    BuildJump(site, &InstanceStub, want1);
+    BuildJump(site + kVertexAt, &VertexStub, want2);
+    const bool match1 = SafeCopy(site, have1, kInstanceLen) && memcmp(have1, want1, kInstanceLen) == 0;
+    const bool match2 = SafeCopy(site + kVertexAt, have2, kVertexLen) && memcmp(have2, want2, kVertexLen) == 0;
+    if (!match1 || !match2)
+    {
+        Log("grass: fill loop bytes changed outside comfyatmos (patch1=%s patch2=%s); leaving unrecognized code alone",
+            match1 ? "ours" : "changed", match2 ? "ours" : "changed");
+        bool ok = true;
+        if (match1 && !WriteCode(site, kFillBlock + kFillBlockBack, kInstanceLen))
+            ok = false;
+        if (match2 && !WriteCode(site + kVertexAt, kFillBlock + kFillBlockBack + kVertexAt, kVertexLen))
+            ok = false;
+        if (ok)
+            g_fillPatched = false;
+        return;
+    }
     if (WriteCode(site, kFillBlock + kFillBlockBack, kInstanceLen) &&
         WriteCode(site + kVertexAt, kFillBlock + kFillBlockBack + kVertexAt, kVertexLen))
     {

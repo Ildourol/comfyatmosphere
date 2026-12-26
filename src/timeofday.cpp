@@ -411,13 +411,29 @@ namespace
             return;
         const uintptr_t slide = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) - 0x00400000;
         int restored = 0;
+        int skipped = 0;
         for (const SkySite& s : kSkySites)
-            if (SetCall(s.site, slide, s.target + static_cast<DWORD>(slide)))
+        {
+            const DWORD mine = s.target == kFnMinute ? reinterpret_cast<DWORD>(&SkyMinute)
+                                                     : reinterpret_cast<DWORD>(&SkyFraction);
+            const DWORD cur = CallTarget(s.site, slide);
+            if (cur == s.target + slide)
                 ++restored;
+            else if (cur != mine)
+                ++skipped;
+            else if (SetCall(s.site, slide, s.target + static_cast<DWORD>(slide)))
+                ++restored;
+        }
         if (restored == 5)
         {
             g_sky = kSkyUntried;
             Log("time: the sky's five time calls are the client's own again");
+        }
+        else if (skipped > 0)
+        {
+            if (restored + skipped == 5)
+                g_sky = kSkyUntried;
+            Log("time: restored %d of 5 sky time calls (%d changed externally and left alone)", restored, skipped);
         }
         else
         {
@@ -567,9 +583,15 @@ void TimeStep(float hours)
 {
     if (!g_cfg.time.enabled || g_cfg.time.localTime || g_otherDll)
         return;
+    if (!Finite(hours))
+        return;
     if (g_hour < 0.0f)
         g_hour = g_cfg.time.hour;
-    g_hour = fmodf(g_hour + hours + 24.0f, 24.0f);
+    double wrapped = fmod(static_cast<double>(g_hour) + static_cast<double>(hours), 24.0);
+    if (wrapped < 0.0)
+        wrapped += 24.0;
+    const float h = static_cast<float>(wrapped);
+    g_hour = (h >= 0.0f && h < 24.0f) ? h : 0.0f;
     Moved();
     Log("--- time: %02d:%02d ---", static_cast<int>(g_hour), static_cast<int>(fmodf(g_hour * 60.0f, 60.0f)));
 }
@@ -746,9 +768,13 @@ void TimeApply(const char* where)
         }
     }
 
-    const float    minutes = g_hour * 60.0f;
+    double normHour = fmod(static_cast<double>(g_hour), 24.0);
+    if (normHour < 0.0)
+        normHour += 24.0;
+    const double   minutes = normHour * 60.0;
     const uint32_t m       = static_cast<uint32_t>(minutes) % 1440;
-    const float    frac    = minutes / 1440.0f;
+    const float    rawFrac = static_cast<float>(minutes / 1440.0);
+    const float    frac    = rawFrac < 1.0f ? (rawFrac >= 0.0f ? rawFrac : 0.0f) : std::nextafter(1.0f, 0.0f);
     *pMin  = m;
     *pFrac = frac;
     if (pMinF)
@@ -776,6 +802,8 @@ void TimeTakeOver(const std::string& text)
     int ok = 0;
     unsigned long a[3] = {};
     if (sscanf_s(text.c_str(), "%f %d %lu %lu %lu", &hour, &ok, &a[0], &a[1], &a[2]) != 5)
+        return;
+    if (!std::isfinite(hour))
         return;
     g_hour = fmodf(fmodf(hour, 24.0f) + 24.0f, 24.0f);
     const TimeSettings& t = g_cfg.time;

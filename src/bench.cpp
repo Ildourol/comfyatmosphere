@@ -379,7 +379,7 @@ namespace
         const Result& none = g_results[kStepCount - 1];
         char line[256];
         _snprintf_s(line, sizeof(line), _TRUNCATE,
-                    "Benchmark done. %.0f fps with every effect, %.0f fps with none: the effects take %.1f ms a "
+                    "Benchmark done. %.0f fps with rays/volume/depth/shadow/fog on, %.0f fps with them off: they take %.1f ms a "
                     "frame. Slowest 1%%: %.1f ms.", all.fps, none.fps, all.msAvg - none.msAvg, all.msSlow);
         CVarsNotice(line);
         if (!g_queriesFailed)
@@ -415,6 +415,12 @@ void BenchStart(IDirect3DDevice9* dev)
     if (g_running)
     {
         BenchCancel("Alt+F12 again", true);
+        return;
+    }
+    if (g_flOn)
+    {
+        Log("bench: not started: the frame log is running");
+        CVarsNotice("Benchmark not started: the frame log is still running.");
         return;
     }
     if (!g_queriesFailed && !MakeQueries(dev))
@@ -797,5 +803,13 @@ bool FrameLogRunning()
 void BenchReset()
 {
     BenchCancel("device reset", true);
+    if (g_flOn)
+    {
+        g_flOn = false;
+        CalibrateEnd();
+        ShadowTiming(false);
+        Log("framelog: stopped (device reset)");
+        CVarsNotice("Frame log stopped: device reset.");
+    }
     ReleaseQueries();
 }
