@@ -17,6 +17,7 @@ add_library(comfyatmos SHARED
     src/config.cpp
     src/cvars.cpp
     src/depth.cpp
+    src/vkresolve.cpp
     src/shadow.cpp
     src/client.cpp
     src/volume.cpp
@@ -69,6 +70,20 @@ set_target_properties(comfyatmos PROPERTIES
     OUTPUT_NAME "comfyatmos"
     PREFIX ""
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}$<0:>")
+
+# Vulkan is dynamically loaded from DXVK's process. Only the headers are needed.
+find_path(COMFY_VK_HEADERS vulkan/vulkan_core.h HINTS "$ENV{VULKAN_SDK}/Include" "C:/msys64/mingw64/include")
+if(COMFY_VK_HEADERS)
+    # Isolate the Vulkan headers so a MinGW include tree cannot shadow the MSVC CRT.
+    file(COPY "${COMFY_VK_HEADERS}/vulkan" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/vk-headers")
+    if(EXISTS "${COMFY_VK_HEADERS}/vk_video")
+        file(COPY "${COMFY_VK_HEADERS}/vk_video" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/vk-headers")
+    endif()
+    target_include_directories(comfyatmos PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/vk-headers")
+    target_compile_definitions(comfyatmos PRIVATE COMFY_VK_RESOLVE=1)
+else()
+    message(WARNING "Vulkan headers missing. Building without DXVK MSAA interop.")
+endif()
 
 if(MSVC)
     target_compile_options(comfyatmos PRIVATE /W3 /permissive-)

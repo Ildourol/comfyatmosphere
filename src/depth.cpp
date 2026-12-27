@@ -30,6 +30,7 @@
 #include "common.h"
 #include "config.h"
 #include "depth.h"
+#include "vkresolve.h"
 
 namespace
 {
@@ -45,11 +46,14 @@ namespace
         IDirect3DSurface9* surf   = nullptr;   // tex's level 0
         IDirect3DSurface9* msaa   = nullptr;   // for a multisampled client surface: what the client draws into,
                                                // resolved into surf when the world ends. Null otherwise
+        D3DFORMAT          drawFormat = kINTZ;
         DWORD              quality = 0;        // the client surface's multisample quality
         // A stealthed unit's scratch (DepthScratchBegin): the same size, format and samples as Bound().
         IDirect3DTexture9* scratchTex = nullptr;
         IDirect3DSurface9* scratch    = nullptr;
         bool               scratchFailed = false;
+        unsigned           resolveFailures = 0;
+        DWORD              lastFailure = 0;
         DWORD              used   = 0;         // GetTickCount when the client last bound it
         bool               direct = false;     // MSAA INTZ stand-in refused: resolve directly from client depth
         bool               directLogged = false;
@@ -61,9 +65,9 @@ namespace
     int   g_swapCount = 0;
     bool  g_checked   = false;
     bool  g_supported = false;
+    bool  g_preferVk  = false;
     bool  g_logNext   = false;
     IDirect3DTexture9* g_worldTex = nullptr;   // not referenced separately: owned by g_swaps
-    bool  g_resolveFailed = false;              // StretchRect refused once: not tried again until Reset
     Swap* g_scratchFrom = nullptr;              // the swap whose scratch is bound (DepthScratchBegin)
 
     // A client surface that could not be swapped, so it is not tried (and logged) again at every
@@ -98,6 +102,11 @@ namespace
             if (now - s.used > 3000)
             {
                 Log("depth: freed the stand-in for client depth %p (%ux%u), not bound for 3 seconds", s.client, s.w, s.h);
+                if (g_preferVk && (s.msaa || s.direct))
+                {
+                    VkResolveReset();
+                    g_preferVk = false;
+                }
                 if (g_worldTex == s.tex)
                     g_worldTex = nullptr;
                 SafeRelease(s.scratch);
@@ -119,15 +128,18 @@ namespace
     {
         if (g_checked)
             return g_supported;
-        g_checked = true;
 
         IDirect3D9* d3d = nullptr;
         D3DDISPLAYMODE mode = {};
         D3DDEVICE_CREATION_PARAMETERS cp = {};
         if (FAILED(dev->lpVtbl->GetDirect3D(dev, &d3d)) || !d3d)
             return false;
-        dev->lpVtbl->GetCreationParameters(dev, &cp);
-        dev->lpVtbl->GetDisplayMode(dev, 0, &mode);
+        if (FAILED(dev->lpVtbl->GetCreationParameters(dev, &cp)) || FAILED(dev->lpVtbl->GetDisplayMode(dev, 0, &mode)))
+        {
+            SafeRelease(d3d);
+            return false;
+        }
+        g_checked = true;
         const HRESULT hr = d3d->lpVtbl->CheckDeviceFormat(d3d, cp.AdapterOrdinal, cp.DeviceType, mode.Format,
                                                           D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_TEXTURE, kINTZ);
         d3d->lpVtbl->Release(d3d);
@@ -155,6 +167,9 @@ namespace
     // The INTZ stand-in for a client surface, made on first sight. Null when it cannot or should not be.
     Swap* ForClient(IDirect3DDevice9* dev, IDirect3DSurface9* client)
     {
+        for (int i = 0; i < g_swapCount; ++i)
+            if (client && g_swaps[i].scratch == client)
+                return nullptr;
         if (!client || IsOurs(client))
             return nullptr;
         D3DSURFACE_DESC desc = {};
@@ -169,6 +184,11 @@ namespace
                 return s;
             }
             // Same address, different surface: the old one was freed. Rebuild in place.
+            if (g_preferVk && (s->msaa || s->direct))
+            {
+                VkResolveReset();
+                g_preferVk = false;
+            }
             if (g_worldTex == s->tex)
                 g_worldTex = nullptr;
             SafeRelease(s->scratch);
@@ -207,6 +227,18 @@ namespace
                 if (SUCCEEDED(hr))
                     Log("depth: multisampled INTZ created with Discard=TRUE after Discard=FALSE failed (hr=0x%08X)", hrFalse);
             }
+#ifdef COMFY_VK_RESOLVE
+            if (FAILED(hr))
+            {
+                // DXVK can expose INTZ textures but reject multisampled INTZ surfaces.
+                // D24S8 shares the Vulkan depth/stencil format of the INTZ destination.
+                s.drawFormat = D3DFMT_D24S8;
+                hr = dev->lpVtbl->CreateDepthStencilSurface(dev, s.w, s.h, s.drawFormat, s.ms,
+                                                            s.quality, FALSE, &s.msaa, nullptr);
+                if (FAILED(hr))
+                    s.drawFormat = kINTZ;
+            }
+#endif
             if (FAILED(hr))
             {
                 // Backend refused a multisampled INTZ stand-in (e.g. MTLd3D / DXVK 3 returning D3DERR_INVALIDCALL).
@@ -237,9 +269,9 @@ namespace
                 client, desc.Width, desc.Height, static_cast<int>(desc.Format),
                 static_cast<int>(desc.MultiSampleType), s.tex);
         else if (multisampled)
-            Log("depth: client depth %p (%ux%u, format %d, multisample %d) now drawn into multisampled INTZ %p, "
+            Log("depth: client depth %p (%ux%u, format %d, multisample %d) now drawn into multisampled %s %p, "
                 "resolved into INTZ texture %p", client, desc.Width, desc.Height, static_cast<int>(desc.Format),
-                static_cast<int>(desc.MultiSampleType), s.msaa, s.tex);
+                static_cast<int>(desc.MultiSampleType), s.drawFormat == kINTZ ? "INTZ" : "D24S8", s.msaa, s.tex);
         else
             Log("depth: client depth %p (%ux%u, format %d) now drawn into INTZ texture %p",
                 client, desc.Width, desc.Height, static_cast<int>(desc.Format), s.tex);
@@ -285,6 +317,89 @@ void DepthBeginScene(IDirect3DDevice9* dev)
     PruneSwaps();
 }
 
+bool DepthOwnsMSAA(IDirect3DSurface9* surface)
+{
+    for (int i = 0; surface && i < g_swapCount; ++i)
+        if (g_swaps[i].msaa == surface)
+            return true;
+    return false;
+}
+
+HRESULT DepthResolveMSAA(IDirect3DDevice9* dev, IDirect3DSurface9* source,
+                         IDirect3DTexture9* texture, IDirect3DSurface9* target)
+{
+    (void)texture;
+    if (!dev || !source || !target)
+        return D3DERR_INVALIDCALL;
+    for (int i = 0; i < g_swapCount; ++i)
+    {
+        if (g_swaps[i].msaa == source && g_swaps[i].drawFormat == D3DFMT_D24S8)
+        {
+            if (!VkResolveDepth(dev, source, target))
+                return D3DERR_INVALIDCALL;
+            if (!g_preferVk)
+                Log("depth: DXVK Vulkan MSAA resolve active (D24S8 to INTZ)");
+            g_preferVk = true;
+            return S_OK;
+        }
+    }
+    if (g_preferVk)
+    {
+        if (VkResolveDepth(dev, source, target))
+            return S_OK;
+        g_preferVk = false;
+    }
+    auto* d = dev->lpVtbl;
+    const bool inScene = SUCCEEDED(d->EndScene(dev));
+    const HRESULT hr = d->StretchRect(dev, source, nullptr, target, nullptr, D3DTEXF_NONE);
+    bool beginOk = true;
+    if (inScene)
+    {
+        const HRESULT bhr = d->BeginScene(dev);
+        if (FAILED(bhr))
+        {
+            beginOk = false;
+            Log("depth: BeginScene after multisampled depth resolve failed (hr=0x%08X)", bhr);
+        }
+    }
+    if (SUCCEEDED(hr))
+        return beginOk ? S_OK : D3DERR_INVALIDCALL;
+    if (beginOk && hr == D3DERR_INVALIDCALL && VkResolveDepth(dev, source, target))
+    {
+        g_preferVk = true;
+        Log("depth: DXVK Vulkan MSAA resolve active for world and water");
+        return S_OK;
+    }
+    return hr;
+}
+
+IDirect3DSurface9* DepthSingleSample(IDirect3DDevice9* dev)
+{
+    if (!dev)
+        return nullptr;
+    IDirect3DSurface9* cur = nullptr;
+    if (FAILED(dev->lpVtbl->GetDepthStencilSurface(dev, &cur)) || !cur)
+        return nullptr;
+    IDirect3DSurface9* out = nullptr;
+    for (int i = 0; i < g_swapCount && !out; ++i)
+    {
+        Swap& s = g_swaps[i];
+        if (s.Bound() != cur)
+            continue;
+        if (!s.msaa && !s.direct)
+            out = s.surf;
+        else if (s.resolveFailures < 2)
+        {
+            IDirect3DSurface9* src = s.direct ? s.client : s.msaa;
+            if (SUCCEEDED(DepthResolveMSAA(dev, src, s.tex, s.surf)))
+                out = s.surf;
+        }
+        break;
+    }
+    cur->lpVtbl->Release(cur);
+    return out;
+}
+
 void DepthWorldEnded(IDirect3DDevice9* dev, bool resolve)
 {
     g_worldTex = nullptr;
@@ -302,24 +417,17 @@ void DepthWorldEnded(IDirect3DDevice9* dev, bool resolve)
     {
         g_worldTex = s->tex;
     }
-    else if (s && resolve && !g_resolveFailed)
+    // Retry an isolated failure next frame. Rate-limit persistent failures on
+    // this surface only, including across GetTickCount wraparound.
+    else if (s && resolve && (s->resolveFailures < 2 || GetTickCount() - s->lastFailure >= 1000))
     {
-        auto* d = dev->lpVtbl;
         IDirect3DSurface9* src = s->direct ? s->client : s->msaa;
-        const bool inScene = SUCCEEDED(d->EndScene(dev));
-        const HRESULT hr = d->StretchRect(dev, src, nullptr, s->surf, nullptr, D3DTEXF_NONE);
-        bool beginOk = true;
-        if (inScene)
+        const HRESULT hr = DepthResolveMSAA(dev, src, s->tex, s->surf);
+        if (SUCCEEDED(hr))
         {
-            const HRESULT bhr = d->BeginScene(dev);
-            if (FAILED(bhr))
-            {
-                beginOk = false;
-                Log("depth: BeginScene after multisampled depth resolve failed (hr=0x%08X)", bhr);
-            }
-        }
-        if (SUCCEEDED(hr) && beginOk)
-        {
+            if (s->resolveFailures)
+                Log("depth: MSAA resolve recovered for %ux%u", s->w, s->h);
+            s->resolveFailures = 0;
             g_worldTex = s->tex;
             if (s->direct && !s->directLogged)
             {
@@ -328,14 +436,20 @@ void DepthWorldEnded(IDirect3DDevice9* dev, bool resolve)
                     s->w, s->h, static_cast<int>(s->ms));
             }
         }
-        else if (FAILED(hr))
+        else
         {
-            g_resolveFailed = true;
-            if (s->direct)
-                Log("depth: direct StretchRect resolve from MSAA client depth failed (hr=0x%08X): backend does not "
-                    "support readable MSAA depth; set gxMultisample 1 and use FXAA/SMAA", hr);
-            else
-                Log("depth: resolving the multisampled depth failed (hr=0x%08X): depth stays unreadable", hr);
+            s->lastFailure = GetTickCount();
+            if (++s->resolveFailures == 1)
+            {
+                if (s->direct)
+                    Log("depth: direct StretchRect/Vulkan resolve from MSAA client depth failed (samples=%d quality=%lu hr=0x%08X): "
+                        "backend may not support readable MSAA depth; set gxMultisample 1 and use FXAA/SMAA",
+                        static_cast<int>(s->ms), s->quality, hr);
+                else
+                    Log("depth: MSAA resolve failed for %ux%u (samples=%d quality=%lu hr=0x%08X), retrying. "
+                        "If persistent, test with client multisampling off.", s->w, s->h,
+                        static_cast<int>(s->ms), s->quality, hr);
+            }
         }
     }
     if (g_logNext)
@@ -345,7 +459,7 @@ void DepthWorldEnded(IDirect3DDevice9* dev, bool resolve)
         cur->lpVtbl->GetDesc(cur, &d);
         Log("depth: world ended with depth %p (%ux%u, format 0x%08X, multisample %d): %s", cur, d.Width, d.Height,
             static_cast<unsigned>(d.Format), static_cast<int>(d.MultiSampleType),
-            !s ? "NOT ours, unreadable" : g_worldTex ? (s->msaa ? "ours, resolved, readable" : "our INTZ, readable") :
+            !s ? "NOT ours, unreadable" : g_worldTex ? ((s->msaa || s->direct) ? "ours, resolved, readable" : "our INTZ, readable") :
             "ours, not resolved this frame");
     }
     cur->lpVtbl->Release(cur);
@@ -384,7 +498,7 @@ bool DepthScratchBegin(IDirect3DDevice9* dev, bool copy)
     {
         HRESULT hr;
         if (s->msaa)
-            hr = d->CreateDepthStencilSurface(dev, s->w, s->h, kINTZ, s->ms, s->quality, FALSE, &s->scratch, nullptr);
+            hr = d->CreateDepthStencilSurface(dev, s->w, s->h, s->drawFormat, s->ms, s->quality, FALSE, &s->scratch, nullptr);
         else
         {
             hr = d->CreateTexture(dev, s->w, s->h, 1, D3DUSAGE_DEPTHSTENCIL, kINTZ, D3DPOOL_DEFAULT, &s->scratchTex,
@@ -440,6 +554,14 @@ void DepthScratchEnd(IDirect3DDevice9* dev)
     g_scratchFrom = nullptr;
 }
 
+IDirect3DTexture9* DepthSurfaceTexture(IDirect3DSurface9* surface)
+{
+    for (int i = 0; i < g_swapCount; ++i)
+        if (!g_swaps[i].msaa && !g_swaps[i].direct && g_swaps[i].surf == surface)
+            return g_swaps[i].tex;
+    return nullptr;
+}
+
 IDirect3DTexture9* DepthWorldTexture()
 {
     return g_cfg.depth.enabled ? g_worldTex : nullptr;
@@ -447,6 +569,8 @@ IDirect3DTexture9* DepthWorldTexture()
 
 void DepthReset(IDirect3DDevice9* dev)
 {
+    VkResolveReset();
+    g_preferVk = false;
     // Unbind first, so the device does not keep ours alive through the Reset. Null for a device the client
     // has let go of (CheckDevice in comfyatmos.cpp): nothing is called on it, ours are only released.
     IDirect3DSurface9* cur = nullptr;
@@ -466,9 +590,9 @@ void DepthReset(IDirect3DDevice9* dev)
         SafeRelease(g_swaps[i].tex);
         g_swaps[i].client = nullptr;
     }
+    g_checked = g_supported = false;
     g_swapCount = 0;
     g_worldTex  = nullptr;
-    g_resolveFailed = false;
     g_refused = nullptr;
     g_refusedW = g_refusedH = 0;
     g_refusedMs = D3DMULTISAMPLE_NONE;
@@ -480,7 +604,7 @@ void DepthReset(IDirect3DDevice9* dev)
 void DepthDetach(IDirect3DDevice9* dev)
 {
     IDirect3DSurface9* cur = nullptr;
-    if (SUCCEEDED(dev->lpVtbl->GetDepthStencilSurface(dev, &cur)) && cur)
+    if (dev && SUCCEEDED(dev->lpVtbl->GetDepthStencilSurface(dev, &cur)) && cur)
     {
         for (int i = 0; i < g_swapCount; ++i)
             if (g_swaps[i].client && (g_swaps[i].Bound() == cur || g_swaps[i].scratch == cur))
