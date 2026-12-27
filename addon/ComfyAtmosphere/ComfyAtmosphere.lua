@@ -1042,7 +1042,8 @@ local ENTRIES = {
 		cvar = "comfyWaterObjectsReach",
 		dependency = { "comfyWater", "1" },
 		isEnabled = function()
-			return HasCVar("comfyWaterObjects") and (tonumber(GetCVar("comfyWaterObjects")) or 0) > 0;
+			local ok, v = pcall(GetCVar, "comfyWaterObjects");
+			return ok and (tonumber(v) or 0) > 0;
 		end,
 		disabledText = "Disabled: raise Water Reflections above 0.",
 		minval = 50,
