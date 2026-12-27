@@ -28,6 +28,8 @@
 #include "terrainshade.h"
 
 #include <cstdio>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -273,11 +275,98 @@ namespace
         return false;
     }
 
+    // Normalize vkd3d-shader (Wine/Mac) disassembly to Microsoft D3DDisassemble style:
+    // strip identity ".xyzw" swizzles and collapse repeated single-channel swizzles (".xxxx" -> ".x").
+    std::string NormalizeAsm(const std::string& s)
+    {
+        std::string out;
+        out.reserve(s.size());
+        for (size_t i = 0; i < s.size(); ++i)
+        {
+            if (s[i] == '.' && i + 5 <= s.size())
+            {
+                const char next = (i + 5 < s.size()) ? s[i + 5] : '\0';
+                const bool boundary = (next == '\0' || next == ',' || next == ' ' || next == '\t' ||
+                                       next == '\r' || next == '\n');
+                if (boundary)
+                {
+                    if (s.compare(i, 5, ".xyzw") == 0)
+                    {
+                        i += 4;
+                        continue;
+                    }
+                    const char c = s[i + 1];
+                    if ((c == 'x' || c == 'y' || c == 'z' || c == 'w') &&
+                        s[i + 2] == c && s[i + 3] == c && s[i + 4] == c)
+                    {
+                        out += '.';
+                        out += c;
+                        i += 4;
+                        continue;
+                    }
+                }
+            }
+            out += s[i];
+        }
+        return out;
+    }
+
+    // Matches either "def c0, 0.300000012, 0.699999988, 1, 0" (d3dcompiler_47) or
+    // "def c0 = 3.00000012e-01, 6.99999988e-01, 1.00000000e+00, 0.00000000e+00" (vkd3d-shader).
+    bool HasTerrainShadeDef(const std::string& t)
+    {
+        size_t pos = 0;
+        while ((pos = t.find("def c0", pos)) != std::string::npos)
+        {
+            const char* p = t.c_str() + pos + 6;
+            SkipWs(p);
+            if (*p != ',' && *p != '=')
+            {
+                pos += 6;
+                continue;
+            }
+            ++p;
+            float vals[4] = {};
+            bool ok = true;
+            for (int i = 0; i < 4; ++i)
+            {
+                SkipWs(p);
+                char* end = nullptr;
+                vals[i] = std::strtof(p, &end);
+                if (end == p)
+                {
+                    ok = false;
+                    break;
+                }
+                p = end;
+                if (i < 3)
+                {
+                    SkipWs(p);
+                    if (*p != ',')
+                    {
+                        ok = false;
+                        break;
+                    }
+                    ++p;
+                }
+            }
+            if (ok &&
+                std::fabs(vals[0] - 0.3f) < 1e-5f &&
+                std::fabs(vals[1] - 0.7f) < 1e-5f &&
+                std::fabs(vals[2] - 1.0f) < 1e-5f &&
+                std::fabs(vals[3]) < 1e-5f)
+                return true;
+            pos += 6;
+        }
+        return false;
+    }
+
     // Encoded kind (1..4 specular, 5..8 diffuse-only) if this is the client's terrain shader,
     // 0 if unrelated, or -1 if it uses the shade's constants in an unknown pattern.
-    int TerrainLayers(const std::string& t)
+    int TerrainLayers(const std::string& raw)
     {
-        if (t.find("ps_2_0") == std::string::npos || t.find("def c0, 0.300000012, 0.699999988, 1, 0") == std::string::npos)
+        const std::string t = NormalizeAsm(raw);
+        if (t.find("ps_2_0") == std::string::npos || !HasTerrainShadeDef(t))
             return 0;
         const int samplers = Count(t, "dcl_2d s");
         const int lerps    = Count(t, "lrp ");
