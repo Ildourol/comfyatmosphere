@@ -85,6 +85,7 @@
 #include "shadercache.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <vector>
 #include <cstdio>
@@ -255,35 +256,47 @@ float4 main(float2 uv : TEXCOORD0, float2 vpos : VPOS) : COLOR
     {
         float  f   = (i + jit) * gL.y;
         float3 s   = lerp(s0, s1, f);
-        float2 suv = float2(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
-        float  hit = (s.z <= tex2Dlod(sShadow, float4(suv, 0, 0)).r + bias) ? 1.0 : 0.0;
-        // Leaves stop [volume] leafShade of the sun: all of it by default (2026-09-30), so the shafts under a
-        // canopy come through its gaps. At the ground's 0.6, 40% came through every leaf and the air under the
-        // canopy was lit almost evenly.
-        // Not where the solid map shades the step already (2026-10-07, perf-1): the leaves and hills only scale hit.
-        [branch] if (gL.w > 0.0 && hit > 0.0)
-            hit *= 1.0 - gL.w * ((s.z <= tex2Dlod(sLeaf, float4(suv, 0, 0)).r + bias) ? 0.0 : 1.0);
-        // Hills and mountains, in a map of their own since 2026-10-02; until then in the leaves' map. The same
-        // share, so the light is as it was.
-        [branch] if (gG.w > 0.5 && hit > 0.0)
-            hit *= 1.0 - gL.w * ((s.z <= tex2Dlod(sTerr, float4(suv, 0, 0)).r + bias) ? 0.0 : 1.0);
-        // The map ends at a hard line, and a caster crossing it used to gain or lose its shade in one
-        // frame: flashes in the distance as you walked. Shadowing fades out over the last tenth of the
-        // map instead, so a caster dissolves in and out.
         float2 d   = abs(s.xy);
-        float  inMap = saturate((1.0 - max(d.x, d.y)) * 10.0);
-        float  lit = lerp(1.0, hit, inMap);
+        float  md  = max(d.x, d.y);
+        float  lit = 1.0;
+        [branch] if (md < 1.0)
+        {
+            float2 suv = float2(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
+            float  hit = (s.z <= tex2Dlod(sShadow, float4(suv, 0, 0)).r + bias) ? 1.0 : 0.0;
+            // Leaves stop [volume] leafShade of the sun: all of it by default (2026-09-30), so the shafts under a
+            // canopy come through its gaps. At the ground's 0.6, 40% came through every leaf and the air under the
+            // canopy was lit almost evenly.
+            // Not where the solid map shades the step already (2026-10-07, perf-1): the leaves and hills only scale hit.
+            [branch] if (gL.w > 0.0 && hit > 0.0)
+                hit *= 1.0 - gL.w * ((s.z <= tex2Dlod(sLeaf, float4(suv, 0, 0)).r + bias) ? 0.0 : 1.0);
+            // Hills and mountains, in a map of their own since 2026-10-02; until then in the leaves' map. The same
+            // share, so the light is as it was.
+            [branch] if (gG.w > 0.5 && hit > 0.0)
+                hit *= 1.0 - gL.w * ((s.z <= tex2Dlod(sTerr, float4(suv, 0, 0)).r + bias) ? 0.0 : 1.0);
+            // The map ends at a hard line, and a caster crossing it used to gain or lose its shade in one
+            // frame: flashes in the distance as you walked. Shadowing fades out over the last tenth of the
+            // map instead, so a caster dissolves in and out.
+            float  inMap = saturate((1.0 - md) * 10.0);
+            lit = lerp(1.0, hit, inMap);
+        }
         acc += lit;
         // The fog in this step: w is the step's length as the fog within it lets through, so a thick step
         // does not add more light than it can.
-        float  sf  = FogAt(dir * (f * len)) * saturate((reachEnd - f * len) * fadeK);
-        [branch] if (sf > 0.0 && gM.x > 0.0)
-            sf *= Patches(dir * (f * len));
-        float  tr  = exp(-sf * stepLen);
-        float  w   = sf > 1e-6 ? (1.0 - tr) / sf : stepLen;
-        sun  += lit * gP.z * stepLen * T;
-        sunF += lit * sf * gG.x * w * T;
-        amb += sf * w * T;
+        float  tAt  = f * len;
+        float  fade = saturate((reachEnd - tAt) * fadeK);
+        float  tr   = 1.0;
+        [branch] if (gF.x > 0.0 && fade > 0.0)
+        {
+            float3 Pstep = dir * tAt;
+            float  sf    = FogAt(Pstep) * fade;
+            [branch] if (sf > 0.0 && gM.x > 0.0)
+                sf *= Patches(Pstep);
+            tr = exp(-sf * stepLen);
+            float  w = sf > 1e-6 ? (1.0 - tr) / sf : stepLen;
+            sunF += lit * sf * gG.x * w * T;
+            amb  += sf * w * T;
+        }
+        sun += lit * gP.z * stepLen * T;
         T   *= tr;
     }
 
@@ -520,6 +533,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     const float2 ndc0 = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     const float rawIn = raw;
     float2 fillAt = uv;   // where a crack takes its colour
+    [branch] if (gW.y > 0.5)
     {
         float up = 1.0, dn = 1.0, lf = 1.0, rt = 1.0;
         for (int i = 1; i <= 2; ++i)
@@ -631,6 +645,9 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     // The fog's patches: a tiling 3D noise, made once (the CPU copy is kept, so a new device gets the same).
     constexpr int kNoise = 64;
     std::vector<uint32_t>     g_noiseData;      // kept through a Reset; freed at the hot reload's detach
+    std::atomic<int>          g_noiseState{ 0 }; // 0 = idle, 1 = building, 2 = ready
+    std::atomic<bool>         g_noiseCancel{ false };
+    HANDLE                    g_noiseThread = nullptr;
     IDirect3DVolumeTexture9*  g_noise = nullptr;
     bool                      g_noiseFailed = false;
     // The ground under the fog: 128 x 128 cells of 8 yards around you (see the top of the file).
@@ -718,11 +735,14 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     }
 
     // Octaves of the noise at base frequency f (cells across the tile), stretched to 0..1 over the tile.
-    void Octaves(std::vector<float>& out, int f, int count, uint32_t seed)
+    bool Octaves(std::vector<float>& out, int f, int count, uint32_t seed)
     {
         out.assign(kNoise * kNoise * kNoise, 0.0f);
         float lo = 1e9f, hi = -1e9f;
         for (int z = 0; z < kNoise; ++z)
+        {
+            if (g_noiseCancel.load(std::memory_order_relaxed))
+                return false;
             for (int y = 0; y < kNoise; ++y)
                 for (int x = 0; x < kNoise; ++x)
                 {
@@ -737,8 +757,34 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
                     lo = (std::min)(lo, v);
                     hi = (std::max)(hi, v);
                 }
+        }
         for (float& v : out)
             v = hi > lo ? (v - lo) / (hi - lo) : 0.5f;
+        return true;
+    }
+
+    DWORD WINAPI BuildNoise(void*)
+    {
+        const double t0 = Now();
+        std::vector<float> large, wisps;
+        if (!Octaves(large, 4, 3, 0x1234567u) || !Octaves(wisps, 16, 2, 0x89ABCDEu))
+        {
+            g_noiseState.store(0, std::memory_order_release);
+            return 0;
+        }
+        std::vector<uint32_t> data(large.size());
+        for (size_t i = 0; i < large.size(); ++i)
+            data[i] = 0xFF000000u | (static_cast<uint32_t>(large[i] * 255.0f + 0.5f) << 16) |
+                      (static_cast<uint32_t>(wisps[i] * 255.0f + 0.5f) << 8);
+        if (g_noiseCancel.load(std::memory_order_relaxed))
+        {
+            g_noiseState.store(0, std::memory_order_release);
+            return 0;
+        }
+        g_noiseData.swap(data);
+        Log("fog: patch noise made, %d texels a side, in %.0f ms", kNoise, 1000.0 * (Now() - t0));
+        g_noiseState.store(2, std::memory_order_release);
+        return 0;
     }
 
     bool EnsureNoise(IDirect3DDevice9* dev)
@@ -747,18 +793,41 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             return true;
         if (g_noiseFailed)
             return false;
-        if (g_noiseData.empty())
+        const int st = g_noiseState.load(std::memory_order_acquire);
+        if (st == 0)
         {
-            const double t0 = Now();
-            std::vector<float> large, wisps;
-            Octaves(large, 4, 3, 0x1234567u);    // the patches
-            Octaves(wisps, 16, 2, 0x89ABCDEu);   // the wisps in them
-            g_noiseData.resize(large.size());
-            for (size_t i = 0; i < large.size(); ++i)
-                g_noiseData[i] = 0xFF000000u | (static_cast<uint32_t>(large[i] * 255.0f + 0.5f) << 16) |
-                                 (static_cast<uint32_t>(wisps[i] * 255.0f + 0.5f) << 8);
-            Log("fog: patch noise made, %d texels a side, in %.0f ms", kNoise, 1000.0 * (Now() - t0));
+            int expected = 0;
+            if (g_noiseState.compare_exchange_strong(expected, 1, std::memory_order_acq_rel))
+            {
+                g_noiseCancel.store(false, std::memory_order_relaxed);
+                if (g_noiseThread)
+                {
+                    WaitForSingleObject(g_noiseThread, INFINITE);
+                    CloseHandle(g_noiseThread);
+                    g_noiseThread = nullptr;
+                }
+                g_noiseThread = CreateThread(nullptr, 0, BuildNoise, nullptr, 0, nullptr);
+                if (!g_noiseThread)
+                {
+                    Log("fog: could not start patch noise thread: making it inline");
+                    BuildNoise(nullptr);
+                }
+            }
+            if (g_noiseState.load(std::memory_order_acquire) != 2)
+                return false;
         }
+        else if (st != 2)
+        {
+            return false;
+        }
+        if (g_noiseThread)
+        {
+            WaitForSingleObject(g_noiseThread, INFINITE);
+            CloseHandle(g_noiseThread);
+            g_noiseThread = nullptr;
+        }
+        if (g_noiseData.empty())
+            return false;
         if (FAILED(dev->lpVtbl->CreateVolumeTexture(dev, kNoise, kNoise, kNoise, 1, 0, D3DFMT_A8R8G8B8,
                                                      D3DPOOL_MANAGED, &g_noise, nullptr)) || !g_noise)
         {
@@ -2065,7 +2134,7 @@ bool VolumeDraw(IDirect3DDevice9* dev)
         }
         // c11: the water's height from the camera, for the cracks in it (2026-10-08), and whether the screen's copy is
         // bound: a crack takes the colour beside it from there.
-        kc[44] = g_fogSeaRel; kc[45] = g_fogSeaRel > -9999.0f ? 1.0f : 0.0f;
+        kc[44] = g_fogSeaRel; kc[45] = (g_fogSeaRel > -9999.0f && WaterDrewThisFrame()) ? 1.0f : 0.0f;
         const bool scene = (!fogDebug || fogDebug == 3) && kc[45] > 0.5f && EnsureScene(dev, wd) &&
                            SUCCEEDED(d->StretchRect(dev, world, nullptr, g_scene.surf, nullptr, D3DTEXF_NONE));
         kc[46] = scene ? 1.0f : 0.0f;
@@ -2197,8 +2266,17 @@ bool VolumeActive()
 
 void VolumeDetach()
 {
+    g_noiseCancel.store(true, std::memory_order_release);
+    if (g_noiseThread)
+    {
+        WaitForSingleObject(g_noiseThread, INFINITE);
+        CloseHandle(g_noiseThread);
+        g_noiseThread = nullptr;
+    }
     VolumeReset();
     std::vector<uint32_t>().swap(g_noiseData);
+    g_noiseState.store(0, std::memory_order_release);
+    g_noiseCancel.store(false, std::memory_order_release);
 }
 
 void VolumeReset()

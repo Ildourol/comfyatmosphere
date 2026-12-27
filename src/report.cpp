@@ -590,21 +590,34 @@ void ReportStart(const char* why)
 {
     Job* j = new Job();
     j->why = why;
-    // The settings, by section, one line each.
-    std::string section;
+    // The settings, grouped by section in first-seen order, one line each.
+    // Some sections (e.g. [colour]) are read across separate blocks in config.cpp.
+    struct SectionLine { std::string name, line; };
+    std::vector<SectionLine> sections;
     for (const ConfigKey& k : ConfigKeys())
     {
-        if (k.section != section)
+        SectionLine* sec = nullptr;
+        for (SectionLine& s : sections)
         {
-            section = k.section;
-            j->settings += (j->settings.empty() ? "" : "\n") + ("[" + section + "]");
+            if (s.name == k.section)
+            {
+                sec = &s;
+                break;
+            }
         }
-        j->settings += " " + k.key + "=" + k.value;
+        if (!sec)
+        {
+            sections.push_back({ k.section, "[" + k.section + "]" });
+            sec = &sections.back();
+        }
+        sec->line += " " + k.key + "=" + k.value;
         if (k.source == kFromDefault)
             j->defaults += (j->defaults.empty() ? "" : ", ") + k.section + "." + k.key;
         else if (k.source == kFromTune)
             j->tuned += (j->tuned.empty() ? "" : ", ") + k.section + "." + k.key + "=" + k.value;
     }
+    for (const SectionLine& s : sections)
+        j->settings += (j->settings.empty() ? "" : "\n") + s.line;
     Fnv s;
     s.Add(j->settings);
     j->settingsCode = s.Short();

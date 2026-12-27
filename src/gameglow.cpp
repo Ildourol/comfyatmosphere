@@ -30,7 +30,10 @@
 namespace
 {
     constexpr size_t kSeenMax = 4096;
+    constexpr int    kRejectLogMax = 4;
     std::unordered_map<IDirect3DPixelShader9*, bool> g_seen;
+    IDirect3DPixelShader9* g_rejectLogged[kRejectLogMax] = {};
+    int g_rejectCount = 0;
     IDirect3DPixelShader9* g_copy = nullptr;
     bool g_copyFailed = false;
 
@@ -72,14 +75,57 @@ namespace
                t.find("dcl_2d s1") != std::string::npos && t.find("dcl_2d s2") == std::string::npos;
     }
 
+    bool IsGlowCandidateHint(const std::string& t)
+    {
+        return t.find("ps_2_0") != std::string::npos &&
+               t.find("dcl_2d s0") != std::string::npos &&
+               t.find("dcl_2d s1") != std::string::npos &&
+               t.find("dcl_2d s2") == std::string::npos &&
+               t.find("lrp") != std::string::npos &&
+               (t.find("v0.z") != std::string::npos || t.find("v0.w") != std::string::npos);
+    }
+
+    void LogGlowCandidateMismatch(IDirect3DPixelShader9* ps, const std::string& t)
+    {
+        if (g_rejectCount >= kRejectLogMax || !IsGlowCandidateHint(t))
+            return;
+        for (int i = 0; i < g_rejectCount; ++i)
+            if (g_rejectLogged[i] == ps)
+                return;
+        g_rejectLogged[g_rejectCount++] = ps;
+        const bool hasLrp = t.find("lrp r2.xyz, v0.z, r0, r1") != std::string::npos;
+        const bool hasMul = t.find("mul r0.xyz, r0, r0") != std::string::npos;
+        const bool hasMad = t.find("mad r0.xyz, r0, v0.w, r2") != std::string::npos;
+        size_t pos = t.find("ps_2_0");
+        if (pos == std::string::npos)
+            pos = 0;
+        std::string flat;
+        flat.reserve(248);
+        for (size_t i = pos; i < t.size() && flat.size() < 240; ++i)
+        {
+            const char c = t[i];
+            if (c == '\0' || c == '\r')
+                continue;
+            if (c == '\n')
+                flat += " | ";
+            else
+                flat += c;
+        }
+        Log("gameglow: unrecognized ps_2_0 glow candidate %p (lrp=%d mul=%d mad=%d): %s",
+            ps, hasLrp ? 1 : 0, hasMul ? 1 : 0, hasMad ? 1 : 0, flat.c_str());
+    }
+
     bool IsGlow(IDirect3DPixelShader9* ps)
     {
         auto it = g_seen.find(ps);
         if (it != g_seen.end())
             return it->second;
-        const bool glow = IsGlowComposite(Disassemble(ps));
+        const std::string asmText = Disassemble(ps);
+        const bool glow = IsGlowComposite(asmText);
         if (glow)
             Log("gameglow: pixel shader %p is the Full Screen Glow's composite", ps);
+        else
+            LogGlowCandidateMismatch(ps, asmText);
         // Full: start again rather than stop remembering (matching 9904524). With a cap that refused new
         // entries, every shader past the 256th was disassembled on every draw of every frame.
         if (g_seen.size() >= kSeenMax)
@@ -143,4 +189,7 @@ void GameGlowReset()
     }
     g_copyFailed = false;
     g_seen.clear();
+    for (int i = 0; i < kRejectLogMax; ++i)
+        g_rejectLogged[i] = nullptr;
+    g_rejectCount = 0;
 }
