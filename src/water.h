@@ -23,9 +23,12 @@ bool WaterDrewThisFrame();  // the foam pass ran and queued at least one chunk t
 void WaterBeforeDraw(IDirect3DDevice9* dev, const WaterChunk& c);
 // Whether the client's own draw of the chunk is left out this frame: our pass covers it entirely (see water.cpp).
 bool WaterHidesGame();
+// Alias matching upstream 0.22+ naming: our surface supplies depth, client's flat water can stay underneath as fallback.
+bool WaterReplacesSurface();
 // Whether the liquid texture bound at stage 0 is water's: blue or grey, not lava's red or slime's green.
-// Read once a texture, from its smallest level.
-bool WaterTextureIsWater(IDirect3DDevice9* dev);
+// Read once a texture, from its smallest level, tagged via SetPrivateData (kLiquidTag).
+// When patchOnly is true, only matches known patch-W DXT5 water textures.
+bool WaterTextureIsWater(IDirect3DDevice9* dev, bool patchOnly = false);
 // A pixel shader of one flat colour, for the debug view of the game's own liquid: red for water, magenta else.
 IDirect3DPixelShader9* WaterFlatShader(IDirect3DDevice9* dev, bool water);
 // After it: the chunk is held for the foam over it, drawn with the rest of the run by WaterFlush (2026-10-11).
@@ -77,3 +80,17 @@ void WaterProbe();      // log the next frame's water draws
 bool WaterProbing();    // a probe frame is being logged
 // The probe: any draw (water or not) using one of the water's textures, logged with its states.
 void WaterProbeTexture(IDirect3DDevice9* dev, const char* call, UINT nv, UINT pc, unsigned index, bool water);
+// Miss reasons for WaterKind diagnostics (b53d5a7), rate-limited and reported at Present.
+enum WaterMissReason
+{
+    kWaterMissShader,      // stale vertex shader mirror
+    kWaterMissEnded,       // world ended prematurely before water finished
+    kWaterMissDepthWrite,  // zwrite was on for a known water pixel shader
+    kWaterMissNoShader,    // fixed-function water grid with non-patch-W texture
+    kWaterMissSky,         // sky phase still on
+    kWaterMissOther,       // unrecognised liquid grid texture
+    kWaterMissCount
+};
+void WaterNoteMiss(WaterMissReason reason);
+void WaterReportMisses(unsigned long long frame, unsigned frameDraws, bool worldEnded,
+                       const char* worldEndWhy, unsigned worldEndDraw);

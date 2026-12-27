@@ -469,7 +469,7 @@ void BodyMarkFrameEnd(IDirect3DDevice9* dev)
 IDirect3DTexture9* BodyMaskLeavesNow(IDirect3DDevice9* dev)
 {
     auto* d = dev->lpVtbl;
-    if (!g_started || g_skipFrame || !g_anyModel)
+    if (!g_started || g_skipFrame)   // with no model on the screen too: the ground is in it (2026-12-26)
         return nullptr;
     IDirect3DSurface9* ds = nullptr;
     IDirect3DSurface9* rt = nullptr;
