@@ -5297,7 +5297,7 @@ void WaterFrameEnd(IDirect3DDevice9* dev)
         Log("water: %u draws, from frame draw %u to %u (%u other draws between them); the foam drew %u chunks, "
             "the depth copy %s", g_pCount, g_pFirst, g_pLast,
             g_pCount ? g_pLast - g_pFirst + 1 - g_pCount : 0, g_foamDraws,
-            !WaterWanted() ? "not wanted (the foam is off)" : g_copyOk ? "worked" : "failed");
+            !WaterWanted() ? "not wanted (the foam is off)" : !g_pCount ? "not run (0 water draws matched)" : g_copyOk ? "worked" : "failed");
         std::string verts;
         for (const auto& v : g_pByVerts)
             verts += " " + std::to_string(v.second) + " x " + std::to_string(v.first);

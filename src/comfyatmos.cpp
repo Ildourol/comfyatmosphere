@@ -675,6 +675,7 @@ namespace
 
     bool               g_worldEnded = false;    // the world finished drawing this frame
     std::unordered_set<void*> g_waterPs;        // the client's water pixel shaders (IsWaterDraw)
+    bool g_ffWaterLogged = false;               // fixed-function (specular=0) 0x212/81 water logged once
     unsigned g_seeThroughDraws = 0, g_seeThroughLast = 0;   // IsSeeThroughModel's draws this frame, and last frame
     unsigned g_depthOnlySkipped = 0, g_depthOnlyLast = 0;   // IsDepthOnlyModel's, the same way
     // A stealthed unit's draws this frame (DepthScratchBegin): 0 none yet, 1 its depth passes, 2 its colour passes
@@ -1292,6 +1293,7 @@ namespace
             SetClientPs(nullptr);
             MapTerrainRelease();
             g_waterPs.clear();
+            g_ffWaterLogged = false;
             g_fog       = ClientFog();
             g_haveWorldFog = false;
             g_haveWorldFogColor = false;
@@ -3263,16 +3265,67 @@ namespace
             return kNotLiquid;
         DWORD blend = 0, zwrite = 1;
         dev->lpVtbl->GetRenderState(dev, D3DRS_ZWRITEENABLE, &zwrite);
-        if (zwrite)
-            return kNotLiquid;
         dev->lpVtbl->GetRenderState(dev, D3DRS_ALPHABLENDENABLE, &blend);
-        if (!blend)
+        if (nv != 81 && !g_probe.active && (zwrite || !blend))
             return kNotLiquid;
         IDirect3DPixelShader9* ps = nullptr;
         dev->lpVtbl->GetPixelShader(dev, &ps);
+        if (ps)
+            ps->lpVtbl->Release(ps);
         if (!ps)
+        {
+            // Fixed-function ocean water (e.g. WoW 1.12.1 with specular = 0): opaque depth-writing
+            // 9x9 (81-vertex) FVF 0x212 liquid chunks with tex0 bound, or blended no-zwrite variant.
+            if (!((!blend && zwrite) || (blend && !zwrite)))
+                return kNotLiquid;
+            if (nv != 81 && !g_probe.active)
+                return kNotLiquid;
+            DWORD fvf = 0;
+            DrawFvf(dev, &fvf);
+            if (fvf == 0x212 && nv == 81)
+            {
+                IDirect3DBaseTexture9* tex0 = nullptr;
+                if (SUCCEEDED(dev->lpVtbl->GetTexture(dev, 0, &tex0)) && tex0)
+                {
+                    tex0->lpVtbl->Release(tex0);
+                    if (!g_ffWaterLogged)
+                    {
+                        g_ffWaterLogged = true;
+                        Log("water: fixed-function water detected (fvf=0x212, nv=81, ps=0, blend=%lu, zw=%lu, tex=%p): taking over",
+                            blend, zwrite, tex0);
+                    }
+                    return kWater;
+                }
+            }
+            if (g_probe.active && (fvf == 0x212 || fvf == 0x152))
+            {
+                static unsigned long long s_probeFrame = ~0ull;
+                static int s_probeRej = 0;
+                if (s_probeFrame != g_frame)
+                {
+                    s_probeFrame = g_frame;
+                    s_probeRej = 0;
+                }
+                if (s_probeRej < 4)
+                {
+                    ++s_probeRej;
+                    Log("water: probe skipped fixed-function liquid candidate (fvf=0x%lX, nv=%u, blend=%lu, zw=%lu)",
+                        fvf, nv, blend, zwrite);
+                }
+            }
             return kNotLiquid;
-        ps->lpVtbl->Release(ps);
+        }
+        if (zwrite || !blend)
+        {
+            if (g_probe.active)
+            {
+                DWORD fvf = 0;
+                DrawFvf(dev, &fvf);
+                if (fvf == 0x212 && nv == 81)
+                    Log("water: probe skipped ps %p candidate (fvf=0x212, nv=81, blend=%lu, zw=%lu)", ps, blend, zwrite);
+            }
+            return kNotLiquid;
+        }
         DWORD fvf = 0;
         DrawFvf(dev, &fvf);
         if (fvf == 0x212 && nv == 81)
@@ -3582,10 +3635,15 @@ namespace
                 g_inPass = false;
                 const unsigned long long w1 = g_hookTiming ? __rdtsc() : 0;
                 const bool depth = WaterWritesDepth();
+                DWORD oldZWrite = 0;
                 if (depth)
-                    dev->lpVtbl->SetRenderState(dev, D3DRS_ZWRITEENABLE, TRUE);
+                {
+                    dev->lpVtbl->GetRenderState(dev, D3DRS_ZWRITEENABLE, &oldZWrite);
+                    if (!oldZWrite)
+                        dev->lpVtbl->SetRenderState(dev, D3DRS_ZWRITEENABLE, TRUE);
+                }
                 const HRESULT hr = WaterHidesGame() ? S_OK : FwdIdx(dev, prim, bvi, mvi, nv, si, pc);
-                if (depth)
+                if (depth && !oldZWrite)
                     dev->lpVtbl->SetRenderState(dev, D3DRS_ZWRITEENABLE, FALSE);
                 const unsigned long long w2 = g_hookTiming ? __rdtsc() : 0;
                 g_inPass = true;
