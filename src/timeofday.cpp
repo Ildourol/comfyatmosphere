@@ -760,13 +760,17 @@ void TimeApply(const char* where)
         const bool fought = *pMin != g_lastMin || fabsf(*pFrac - g_lastFrac) > 1e-6f;
         (fought ? g_fights : g_holds)++;
         const double now = Now();
-        if (g_reports < 12 && now - g_reportT > 5.0)
+        if (g_reports < 10 && now - g_reportT > 5.0)
         {
             g_reportT = now;
+            if (g_reports == 0 || g_reports == 3 || g_reports == 9)
+            {
+                Log("time: at %s the client had %s our time (%d overwritten, %d intact so far)%s", where,
+                    fought ? "OVERWRITTEN" : "kept", g_fights, g_holds,
+                    fought ? (g_reports == 9 ? " (further overwrite notices suppressed)" :
+                              ". It rebuilds the time itself; writing immediately before the sky is what can still work") : "");
+            }
             ++g_reports;
-            Log("time: at %s the client had %s our time (%d overwritten, %d intact so far)%s", where,
-                fought ? "OVERWRITTEN" : "kept", g_fights, g_holds,
-                fought ? ". It rebuilds the time itself; writing immediately before the sky is what can still work" : "");
         }
     }
 
