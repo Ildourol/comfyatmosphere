@@ -570,7 +570,9 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     }
 
     std::vector<std::vector<unsigned char>> g_noiseLevels;
-    std::atomic<int> g_noiseState{ 0 };
+    std::atomic<int>  g_noiseState{ 0 };
+    std::atomic<bool> g_noiseCancel{ false };
+    HANDLE            g_noiseThread = nullptr;
 
     DWORD WINAPI BuildNoise(void*)
     {
@@ -581,18 +583,41 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         const Spec spec[4] = { { 4, 5, 11, false }, { 4, 5, 23, true }, { 8, 4, 37, true }, { 2, 4, 53, false } };
         for (int c = 0; c < 4; ++c)
         {
+            if (g_noiseCancel.load(std::memory_order_relaxed))
+            {
+                g_noiseState.store(0, std::memory_order_release);
+                return 0;
+            }
             cur[c].resize(static_cast<size_t>(n) * n);
             for (int y = 0; y < n; ++y)
+            {
+                if (g_noiseCancel.load(std::memory_order_relaxed))
+                {
+                    g_noiseState.store(0, std::memory_order_release);
+                    return 0;
+                }
                 for (int x = 0; x < n; ++x)
                 {
                     const float u = (x + 0.5f) / n, v = (y + 0.5f) / n;
                     cur[c][y * n + x] = c == 2 ? Puffs(u, v, 8, 37u) * 0.65f + Puffs(u, v, 16, 41u) * 0.35f
                                                : Fbm(u, v, spec[c].freq, spec[c].octaves, spec[c].seed, spec[c].billow);
                 }
+            }
+            if (g_noiseCancel.load(std::memory_order_relaxed))
+            {
+                g_noiseState.store(0, std::memory_order_release);
+                return 0;
+            }
             Equalise(cur[c]);
         }
+        std::vector<std::vector<unsigned char>> levels;
         for (int size = n; size >= 1; size /= 2)
         {
+            if (g_noiseCancel.load(std::memory_order_relaxed))
+            {
+                g_noiseState.store(0, std::memory_order_release);
+                return 0;
+            }
             std::vector<unsigned char> level(static_cast<size_t>(size) * size * 4);
             for (int i = 0; i < size * size; ++i)
             {
@@ -601,10 +626,15 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
                 level[i * 4 + 0] = static_cast<unsigned char>(cur[2][i] * 255.0f + 0.5f);
                 level[i * 4 + 3] = static_cast<unsigned char>(cur[3][i] * 255.0f + 0.5f);
             }
-            g_noiseLevels.push_back(std::move(level));
+            levels.push_back(std::move(level));
             const int half = size / 2;
             for (int c = 0; c < 4 && half > 0; ++c)
             {
+                if (g_noiseCancel.load(std::memory_order_relaxed))
+                {
+                    g_noiseState.store(0, std::memory_order_release);
+                    return 0;
+                }
                 std::vector<float> next(static_cast<size_t>(half) * half);
                 for (int y = 0; y < half; ++y)
                     for (int x = 0; x < half; ++x)
@@ -613,9 +643,10 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
                 cur[c].swap(next);
             }
         }
+        g_noiseLevels.swap(levels);
         Log("clouds: noise made, %dx%d, %d levels, %.0f ms", n, n, static_cast<int>(g_noiseLevels.size()),
             (Now() - t0) * 1000.0);
-        g_noiseState = 2;
+        g_noiseState.store(2, std::memory_order_release);
         return 0;
     }
 
@@ -624,13 +655,25 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         int expected = 0;
         if (g_noiseState.compare_exchange_strong(expected, 1))
         {
+            if (g_noiseThread)
+            {
+                WaitForSingleObject(g_noiseThread, INFINITE);
+                CloseHandle(g_noiseThread);
+                g_noiseThread = nullptr;
+            }
+            g_noiseCancel.store(false, std::memory_order_release);
             if (HANDLE t = CreateThread(nullptr, 0, BuildNoise, nullptr, 0, nullptr))
-                CloseHandle(t);
+                g_noiseThread = t;
             else
                 BuildNoise(nullptr);
         }
-        if (g_noiseState != 2)
+        if (g_noiseState.load(std::memory_order_acquire) != 2)
             return false;
+        if (g_noiseThread && WaitForSingleObject(g_noiseThread, 0) == WAIT_OBJECT_0)
+        {
+            CloseHandle(g_noiseThread);
+            g_noiseThread = nullptr;
+        }
         const int levels = static_cast<int>(g_noiseLevels.size());
         if (FAILED(dev->lpVtbl->CreateTexture(dev, kNoise, kNoise, levels, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &g_noise, nullptr)))
             return false;
@@ -1722,6 +1765,19 @@ void CloudsReset()
     g_failed       = false;
     g_sampleFailed = false;
     g_skyValid     = false;
+}
+
+void CloudsDetach()
+{
+    g_noiseCancel.store(true, std::memory_order_release);
+    if (HANDLE t = g_noiseThread)
+    {
+        g_noiseThread = nullptr;
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+    }
+    g_noiseCancel.store(false, std::memory_order_release);
+    CloudsReset();
 }
 
 void CloudsStatusText(char* out, size_t capacity)

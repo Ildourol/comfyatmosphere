@@ -7,7 +7,8 @@
 bool CloudsDraw(IDirect3DDevice9* dev, bool atSky = true);  // in the sky (atSky=true), or end-of-world depth-tested fallback (atSky=false)
 void CloudsLeaveWorld();
 void CloudsFrameEnd();                                      // once per frame at Present: weather, zone presets, and animation time
-void CloudsReset();                                         // before Reset / device change / detach: drop D3DPOOL_DEFAULT and device objects
+void CloudsReset();                                         // before Reset / device change: drop D3DPOOL_DEFAULT and device objects
+void CloudsDetach();                                        // hot reload / unload: cancel and join the noise worker, then CloudsReset()
 void CloudsStatusText(char* out, std::size_t capacity);
 void CloudsProbe();                                         // log the next draw
 

@@ -372,6 +372,13 @@ bool DepthScratchBegin(IDirect3DDevice9* dev, bool copy)
     cur->lpVtbl->Release(cur);
     if (!s || s->scratchFailed)
         return false;
+    if (s->direct || (s->ms != D3DMULTISAMPLE_NONE && !s->msaa))
+    {
+        s->scratchFailed = true;
+        Log("depth: no scratch depth for direct MSAA depth %p (%ux%u, multisample %d): their depth pass is skipped instead",
+            s->client, s->w, s->h, static_cast<int>(s->ms));
+        return false;
+    }
     auto* d = dev->lpVtbl;
     if (!s->scratch)
     {
@@ -465,6 +472,7 @@ void DepthReset(IDirect3DDevice9* dev)
     g_refused = nullptr;
     g_refusedW = g_refusedH = 0;
     g_refusedMs = D3DMULTISAMPLE_NONE;
+    g_refusedQuality = 0;
     g_refusedFmt = D3DFMT_UNKNOWN;
 }
 
