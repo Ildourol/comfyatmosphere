@@ -75,6 +75,7 @@ namespace
     const wchar_t* kColour  = L"colour";
     const wchar_t* kAa      = L"aa";
     const wchar_t* kLighthouse = L"lighthouse";
+    const wchar_t* kHeadlight = L"headlight";
     const wchar_t* kGrass   = L"grass";
     const wchar_t* kTime    = L"time";
     const wchar_t* kBench   = L"bench";
@@ -162,8 +163,8 @@ namespace
     // A word list ("Roc,Bon"): the text up to a comment, without the spaces at its ends.
     void GetS(const wchar_t* sec, const wchar_t* key, char* out, size_t cap, const wchar_t* ini)
     {
-        wchar_t buf[128];
-        const ConfigSource src = ReadRaw(sec, key, ini, buf, 128);
+        wchar_t buf[256];
+        const ConfigSource src = ReadRaw(sec, key, ini, buf, 256);
         if (src != kFromDefault)
         {
             std::string s = Narrow(buf);
@@ -530,7 +531,10 @@ void LoadSettings(const wchar_t* ini)
     s.water.surface     = Clamp(GetF(kWater, L"surface",   s.water.surface,   ini), 0.0f, 1.0f);
     s.water.clarity     = Clamp(GetF(kWater, L"clarity",   s.water.clarity,   ini), 0.1f, 10.0f);
     s.water.colour      = Clamp(GetF(kWater, L"colour",    s.water.colour,    ini), 0.0f, 100.0f);
-    s.water.reflection  = Clamp(GetF(kWater, L"reflection", s.water.reflection, ini), 0.0f, 1.0f);
+    s.water.reflection   = Clamp(GetF(kWater, L"reflection",   s.water.reflection,   ini), 0.0f, 1.0f);
+    s.water.objects      = Clamp(GetF(kWater, L"objects",      s.water.objects,      ini), 0.0f, 1.0f);
+    s.water.objectsReach = Clamp(GetF(kWater, L"objectsReach", s.water.objectsReach, ini), 50.0f, 2000.0f);
+    s.water.objectsDebug = GetB(kWater, L"objectsDebug", s.water.objectsDebug, ini);
     s.water.zoneSaturation = Clamp(GetF(kWater, L"zoneSaturation", s.water.zoneSaturation, ini), 0.0f, 3.0f);
     s.water.sunset      = Clamp(GetF(kWater, L"sunset",    s.water.sunset,    ini), 0.0f, 3.0f);
     s.water.skyColor    = GetX(kWater, L"skyColor",  s.water.skyColor,  ini) & 0xFFFFFF;
@@ -807,6 +811,22 @@ void LoadSettings(const wchar_t* ini)
     s.lighthouse.day     = Clamp(GetF(kLighthouse, L"day", s.lighthouse.day, ini), 0.0f, 1.0f);
     s.lighthouse.lampDrop = Clamp(GetF(kLighthouse, L"lampDrop", s.lighthouse.lampDrop, ini), 0.0f, 40.0f);
     s.lighthouse.color   = GetX(kLighthouse, L"color", s.lighthouse.color, ini) & 0xFFFFFF;
+    {
+        HeadlightSettings& h = s.headlight;
+        h.enabled  = GetB(kHeadlight, L"enabled",  h.enabled,  ini);
+        h.strength = Clamp(GetF(kHeadlight, L"strength", h.strength, ini), 0.0f, 3.0f);
+        h.air      = Clamp(GetF(kHeadlight, L"air",      h.air,      ini), 0.0f, 3.0f);
+        h.surface  = Clamp(GetF(kHeadlight, L"surface",  h.surface,  ini), 0.0f, 3.0f);
+        h.length   = Clamp(GetF(kHeadlight, L"length",   h.length,   ini), 5.0f, 200.0f);
+        h.angle    = Clamp(GetF(kHeadlight, L"angle",    h.angle,    ini), 3.0f, 45.0f);
+        h.forward  = Clamp(GetF(kHeadlight, L"forward",  h.forward,  ini), -3.0f, 5.0f);
+        h.height   = Clamp(GetF(kHeadlight, L"height",   h.height,   ini), 0.0f, 6.0f);
+        h.tilt     = Clamp(GetF(kHeadlight, L"tilt",     h.tilt,     ini), -0.6f, 0.6f);
+        h.reach    = Clamp(GetF(kHeadlight, L"reach",    h.reach,    ini), 20.0f, 500.0f);
+        h.day      = Clamp(GetF(kHeadlight, L"day",      h.day,      ini), 0.0f, 1.0f);
+        h.color    = GetX(kHeadlight, L"color", h.color, ini) & 0xFFFFFF;
+        GetS(kHeadlight, L"models", h.models, sizeof(h.models), ini);
+    }
     s.colour.day   = Clamp(GetF(kColour, L"day",   s.colour.day,   ini), 0.0f, 200.0f);
     s.colour.night = Clamp(GetF(kColour, L"night", s.colour.night, ini), 0.0f, 200.0f);
     s.colour.gameGlow = Clamp(GetF(kColour, L"gameGlow", s.colour.gameGlow, ini), 0.0f, 200.0f);

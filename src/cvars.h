@@ -15,3 +15,6 @@ void CVarsStats(const std::string& text);
 void CVarsTime();
 // The controls' values as the client last gave them, as name=value, for the client report (report.cpp).
 void CVarsControlsText(std::string& out);
+// Coordinated graphics restart handshake (comfyGxPrepare / comfyGxReady<n>) between addon and PresentFrame.
+unsigned CVarsGraphicsRequest();
+void CVarsGraphicsReady(unsigned request);

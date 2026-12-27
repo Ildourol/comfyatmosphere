@@ -178,6 +178,8 @@ namespace
                 kSpells, kSpellQuality, kSpellIntensity, kSpellRadius, kSpellMaxLights,
                 kSpellCasting, kSpellProjectiles, kSpellAuras, kSpellTotems, kSpellAirGlow, kSpellSurface,
                 kSpellIncludeBuffs, kSpellWeaponEnchants, kSpellGroundAoe,
+                kWaterObjects, kWaterObjectsReach,
+                kHeadlights, kHeadlightStrength, kHeadlightAir, kHeadlightLength, kHeadlightAngle,
 #define CLOUD_ENUM(key, field, ini, lo, hi) kCloudExtra##key,
                 CLOUD_FLOAT_CONTROLS(CLOUD_ENUM)
 #undef CLOUD_ENUM
@@ -419,6 +421,8 @@ namespace
         "comfySpells", "comfySpellQuality", "comfySpellIntensity", "comfySpellRadius", "comfySpellMaxLights",
         "comfySpellCasting", "comfySpellProjectiles", "comfySpellAuras", "comfySpellTotems", "comfySpellAirGlow", "comfySpellSurface",
         "comfySpellIncludeBuffs", "comfySpellWeaponEnchants", "comfySpellGroundAoe",
+        "comfyWaterObjects", "comfyWaterObjectsReach",
+        "comfyHeadlights", "comfyHeadlightStrength", "comfyHeadlightAir", "comfyHeadlightLength", "comfyHeadlightAngle",
 #define CLOUD_NAME(key, field, ini, lo, hi) "comfyCloud" #key,
         CLOUD_FLOAT_CONTROLS(CLOUD_NAME)
 #undef CLOUD_NAME
@@ -493,6 +497,8 @@ namespace
     bool     g_checked  = false;    // the function heads matched this WoW.exe
     double   g_luaSince = 0.0;      // when the Lua state was first seen, 0 while it is not there
     double   g_nextPoll = 0.0;
+    void*    g_graphicsRequest = nullptr;
+    unsigned g_initialGraphicsRequest = 0;
     void*    g_tune     = nullptr;  // comfyTune, the /atmos command
     char     g_tuneLast[256] = {};
     std::deque<std::string> g_tuneText;   // names and values given to Register, kept for good
@@ -711,6 +717,13 @@ namespace
         case kSpellIncludeBuffs:   snprintf(out, cap, "%d", s.spells.includeBuffs ? 1 : 0); break;
         case kSpellWeaponEnchants: snprintf(out, cap, "%d", s.spells.weaponEnchants ? 1 : 0); break;
         case kSpellGroundAoe:      snprintf(out, cap, "%d", s.spells.groundAoe ? 1 : 0); break;
+        case kWaterObjects:        snprintf(out, cap, "%.0f", s.water.objects * 100.0f); break;
+        case kWaterObjectsReach:   snprintf(out, cap, "%.0f", s.water.objectsReach); break;
+        case kHeadlights:          snprintf(out, cap, "%d", s.headlight.enabled ? 1 : 0); break;
+        case kHeadlightStrength:   snprintf(out, cap, "%.0f", s.headlight.strength * 100.0f); break;
+        case kHeadlightAir:        snprintf(out, cap, "%.0f", s.headlight.air * 100.0f); break;
+        case kHeadlightLength:     snprintf(out, cap, "%.0f", s.headlight.length); break;
+        case kHeadlightAngle:      snprintf(out, cap, "%.0f", s.headlight.angle); break;
         case kShadowsUnits:   snprintf(out, cap, "%d", s.sunShadows.units ? 1 : 0); break;
         case kShadowsLock:    snprintf(out, cap, "%d", s.sunShadows.lock ? 1 : 0); break;
         case kShadowsTilt:    snprintf(out, cap, "%.0f", s.sunShadows.lockTilt); break;
@@ -980,6 +993,13 @@ namespace
         if (c[kSpellIncludeBuffs].seen)   s.spells.includeBuffs   = c[kSpellIncludeBuffs].value != 0.0f;
         if (c[kSpellWeaponEnchants].seen) s.spells.weaponEnchants = c[kSpellWeaponEnchants].value != 0.0f;
         if (c[kSpellGroundAoe].seen)      s.spells.groundAoe      = c[kSpellGroundAoe].value != 0.0f;
+        if (c[kWaterObjects].seen)        s.water.objects         = Clamp(c[kWaterObjects].value * 0.01f, 0.0f, 1.0f);
+        if (c[kWaterObjectsReach].seen)   s.water.objectsReach    = Clamp(c[kWaterObjectsReach].value, 50.0f, 2000.0f);
+        if (c[kHeadlights].seen)          s.headlight.enabled     = c[kHeadlights].value != 0.0f;
+        if (c[kHeadlightStrength].seen)   s.headlight.strength    = Clamp(c[kHeadlightStrength].value * 0.01f, 0.0f, 3.0f);
+        if (c[kHeadlightAir].seen)        s.headlight.air         = Clamp(c[kHeadlightAir].value * 0.01f, 0.0f, 3.0f);
+        if (c[kHeadlightLength].seen)     s.headlight.length      = Clamp(c[kHeadlightLength].value, 5.0f, 200.0f);
+        if (c[kHeadlightAngle].seen)      s.headlight.angle       = Clamp(c[kHeadlightAngle].value, 3.0f, 45.0f);
         if (c[kShadowsUnits].seen)   s.sunShadows.units = c[kShadowsUnits].value != 0.0f;
         if (c[kShadowsLock].seen)    s.sunShadows.lock  = c[kShadowsLock].value != 0.0f;
         if (c[kShadowsTilt].seen)    s.sunShadows.lockTilt = Clamp(c[kShadowsTilt].value, 0.0f, 80.0f);
@@ -1146,6 +1166,7 @@ namespace
             s.rays.enabled = s.sunShadows.enabled = s.lamps.enabled = s.colour.enabled = false;
             s.night.enabled = false;
             s.water.enabled = s.grass.enabled = s.sky.clouds = s.lighthouse.enabled = false;
+            s.headlight.enabled = false;
             s.spells.enabled = false;
             s.aa.mode = 0; s.aa.sharpen = 0.0f;
         }
@@ -1363,6 +1384,24 @@ namespace
             g_timeShown = registerFn("comfyTimeShown", nullptr, 0, g_tuneText.back().c_str(), nullptr, kCategory, 0,
                                      nullptr);
         }
+        g_graphicsRequest = lookup("comfyGxPrepare");
+        if (!g_graphicsRequest)
+            g_graphicsRequest = registerFn("comfyGxPrepare", nullptr, 0, "0", nullptr, kCategory, 0, nullptr);
+        // Ignore an archived request on initial registration. Lua will issue
+        // a new, distinct request only when the user explicitly applies video.
+        if (g_graphicsRequest)
+        {
+            DWORD str = 0;
+            char value[16] = {};
+            if (SafeCopy(reinterpret_cast<uintptr_t>(g_graphicsRequest) + 0x20, &str, 4)
+                && str && SafeString(str, value, sizeof(value)) && value[0] != '0')
+            {
+                char* end = nullptr;
+                const unsigned id = strtoul(value, &end, 10);
+                if (end != value && !*end && id > 0 && id <= 1000000)
+                    g_initialGraphicsRequest = id;
+            }
+        }
         g_tune = lookup("comfyTune");
         if (!g_tune)
             g_tune = registerFn("comfyTune", nullptr, 0, "", nullptr, kCategory, 0, nullptr);
@@ -1371,6 +1410,38 @@ namespace
         Log("in-game controls: %d CVars registered, %.1f s after the client's Lua came up", kKnobs,
             Now() - g_luaSince);
     }
+}
+
+unsigned CVarsGraphicsRequest()
+{
+    DWORD str = 0;
+    char value[16] = {};
+    if (!g_graphicsRequest || !SafeCopy(reinterpret_cast<uintptr_t>(g_graphicsRequest) + 0x20, &str, 4)
+        || !str || !SafeString(str, value, sizeof(value)))
+        return 0;
+    if (value[0] == '0')
+    {
+        g_initialGraphicsRequest = 0;
+        return 0;
+    }
+    char* end = nullptr;
+    const unsigned id = strtoul(value, &end, 10);
+    return end != value && !*end && id > 0 && id != g_initialGraphicsRequest && id <= 1000000 ? id : 0;
+}
+
+// A fresh reply per restart, as for comfyTune. Lua checks it on the next update.
+void CVarsGraphicsReady(unsigned request)
+{
+    if (!request || request > 1000000)
+        return;
+    char name[48];
+    snprintf(name, sizeof(name), "comfyGxReady%u", request);
+    const auto lookup = reinterpret_cast<LookupFn>(kLookup + Slide());
+    if (lookup(name))
+        return;
+    g_tuneText.push_back(name);
+    const auto registerFn = reinterpret_cast<RegisterFn>(kRegister + Slide());
+    registerFn(g_tuneText.back().c_str(), nullptr, 0, "1", nullptr, kCategory, 0, nullptr);
 }
 
 void CVarsAfterLoad(bool externalEdit)

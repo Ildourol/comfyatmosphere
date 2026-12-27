@@ -97,6 +97,8 @@ COMFYATMOSPHERE_WATER_ZONE_SATURATION = "Water Saturation";
 COMFYATMOSPHERE_WATER_CLARITY  = "Water Clarity";
 COMFYATMOSPHERE_WATER_BRIGHT   = "Water Brightness";
 COMFYATMOSPHERE_WATER_REFLECT  = "Sky Reflection";
+COMFYATMOSPHERE_WATER_OBJECTS  = "Water Reflections";
+COMFYATMOSPHERE_WATER_OBJECTS_REACH = "Reflection Distance";
 COMFYATMOSPHERE_WATER_BEND     = "Underwater Distortion";
 COMFYATMOSPHERE_WATER_COVER    = "Underwater Cover";
 COMFYATMOSPHERE_WATER_WAKE     = "Wake";
@@ -134,6 +136,11 @@ COMFYATMOSPHERE_LH_FACE = "Wave Face Strength";
 COMFYATMOSPHERE_LH_TILT = "Wave Face Tilt";
 COMFYATMOSPHERE_LH_SOFT = "Wave Face Softness";
 COMFYATMOSPHERE_LH_WEDGE = "Beam Width on Water";
+COMFYATMOSPHERE_HEADLIGHTS = "Headlights";
+COMFYATMOSPHERE_HEADLIGHT_STRENGTH = "Headlight Strength";
+COMFYATMOSPHERE_HEADLIGHT_AIR = "Headlight Beam";
+COMFYATMOSPHERE_HEADLIGHT_LENGTH = "Headlight Length";
+COMFYATMOSPHERE_HEADLIGHT_ANGLE = "Headlight Angle";
 COMFYATMOSPHERE_WATER_OBJECT_FOAM_WIDTH = "Object Foam Width";
 COMFYATMOSPHERE_WATER_OPEN_FOAM = "Open Water Foam";
 COMFYATMOSPHERE_WATER_OPEN_FOAM_AMOUNT = "Open Water Foam Amount";
@@ -1016,6 +1023,30 @@ local ENTRIES = {
 		numberLabels = 1,
 	},
 	{
+		-- A percentage: comfyatmos.dll divides it by 100 for [water] objects.
+		name = "COMFYATMOSPHERE_WATER_OBJECTS",
+		desc = "Screen-space water reflections of trees, buildings and players. 0 is off (opt-in).",
+		type = "slider",
+		cvar = "comfyWaterObjects",
+		dependency = { "comfyWater", "1" },
+		minval = 0,
+		maxval = 100,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		-- Yards: [water] objectsReach.
+		name = "COMFYATMOSPHERE_WATER_OBJECTS_REACH",
+		desc = "How far the mirrored reflection ray is followed, in yards.",
+		type = "slider",
+		cvar = "comfyWaterObjectsReach",
+		dependency = { "comfyWater", "1" },
+		minval = 50,
+		maxval = 1000,
+		step = 25,
+		numberLabels = 1,
+	},
+	{
 		-- comfyatmos.dll takes it as [water] refraction: 100 is half a yard.
 		name = "COMFYATMOSPHERE_WATER_BEND",
 		desc = "How much the waves bend what you see under the water. 0 is off.",
@@ -1328,6 +1359,61 @@ local ENTRIES = {
 		minval = 25,
 		maxval = 400,
 		step = 5,
+		numberLabels = 1,
+	},
+	{
+		-- [headlight] enabled: opt-in mount headlights at night.
+		name = "COMFYATMOSPHERE_HEADLIGHTS",
+		desc = "A cone of light from matching mounts' lamps at night (opt-in, default off).",
+		type = "checkbutton",
+		cvar = "comfyHeadlights",
+	},
+	{
+		-- A percentage: comfyatmos.dll divides by 100 for [headlight] strength.
+		name = "COMFYATMOSPHERE_HEADLIGHT_STRENGTH",
+		desc = "How bright the mount headlight is.",
+		type = "slider",
+		cvar = "comfyHeadlightStrength",
+		dependency = { "comfyHeadlights", "1" },
+		minval = 0,
+		maxval = 300,
+		step = 10,
+		numberLabels = 1,
+	},
+	{
+		-- A percentage: comfyatmos.dll divides by 100 for [headlight] air.
+		name = "COMFYATMOSPHERE_HEADLIGHT_AIR",
+		desc = "How visible the headlight cone is in the air.",
+		type = "slider",
+		cvar = "comfyHeadlightAir",
+		dependency = { "comfyHeadlights", "1" },
+		minval = 0,
+		maxval = 300,
+		step = 10,
+		numberLabels = 1,
+	},
+	{
+		-- Yards: [headlight] length.
+		name = "COMFYATMOSPHERE_HEADLIGHT_LENGTH",
+		desc = "How far the headlight cone reaches, in yards.",
+		type = "slider",
+		cvar = "comfyHeadlightLength",
+		dependency = { "comfyHeadlights", "1" },
+		minval = 5,
+		maxval = 200,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		-- Degrees: [headlight] angle.
+		name = "COMFYATMOSPHERE_HEADLIGHT_ANGLE",
+		desc = "Half-angle width of the headlight cone, in degrees.",
+		type = "slider",
+		cvar = "comfyHeadlightAngle",
+		dependency = { "comfyHeadlights", "1" },
+		minval = 3,
+		maxval = 45,
+		step = 1,
 		numberLabels = 1,
 	},
 	{
@@ -3217,7 +3303,7 @@ local WINDOW_SECTIONS = {
 	           "comfyMistReach", "comfyMistSky", "comfyMistPatches", "comfyMistLow", "comfyMistWater",
 	           "comfyMistMorning", "comfyMistLamps", "comfyMistWind", "comfyMistWindDir" } },
 	{ "Lamps", { "comfyLamps", "comfyLampGlow", "comfyLampDistance", "comfyLampMaxLights", "comfyLampMaxDistance", "comfyLanternLight", "comfyTorchLight", "comfyBrazierLight", "comfyCampfireLight", "comfyCarriedLight", "comfyTerrainLights",
-	             "comfyIndoorLamps", "comfyLampsDay", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
+	             "comfyIndoorLamps", "comfyLampsDay", "comfyHeadlights", "comfyHeadlightStrength", "comfyHeadlightAir", "comfyHeadlightLength", "comfyHeadlightAngle", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
 	{ "Spells", { "comfySpells", "comfySpellQuality", "comfySpellIntensity", "comfySpellRadius", "comfySpellMaxLights", "comfySpellCasting", "comfySpellProjectiles", "comfySpellTotems", "comfySpellAuras", "comfySpellIncludeBuffs", "comfySpellAirGlow", "comfySpellSurface", "comfySpellWeaponEnchants", "comfySpellGroundAoe" } },
 	{ "Shadows", { "comfySunShadows", "comfySunShadowsWorld", "comfySunShadowsTerrain", "comfySunShadowsBuildings", "comfySunShadowsTrees", "comfySunShadowsDoodads", "comfySunShadowsUnits", "comfyShadowLock",
 	               "comfyShadowTilt", "comfyShadowRiseFrom", "comfyShadowHighest", "comfySunShadowStrength", "comfySunShadowsNight",
@@ -3234,7 +3320,7 @@ local WINDOW_SECTIONS = {
 	{ "Color", { "comfyColor", "comfyDaySaturation", "comfyNightSaturation", "comfyGameGlow" } },
 	{ "Grass", { "comfyGrass", "comfyGrassWind", "comfyGrassSpeed", "comfyGrassWaveLength", "comfyGrassWindDir",
 	             "comfyGrassLean", "comfyGrassParting", "comfyGrassPartingRadius", "frillDensity" } },
-	{ "Water", { "comfyWater", "comfyWaterZoneSaturation", "comfyWaterSunset", "comfyWaterBright", "comfyWaterClarity", "comfyWaterReflect", "comfyWaterBend", "comfyWaterCover", "comfyWaterFoam", "comfyWaterFoamDrawn", "comfyWaterFoamSize", "comfyWaterFoamReach", "comfyWaterFoamEdge", "comfyWaterWakeFoam", "comfyWaterShipWake", "comfyWaterShipForward", "comfyWaterShipDepth", "comfyWaterLakeSwash", "comfyWaterLakeFoam", "comfyWaterLakeWaves", "comfyWaterRain", "comfyWaterObjectFoam", "comfyWaterObjectFoamWidth", "comfyWaterOpenFoam", "comfyWaterOpenFoamAmount", "comfyWaterSwash", "comfyWaterSwashHeight", "comfyWaterSwashLength", "comfyWaterSwashSpeed", "comfyWaterWetSand", "comfyWaterWetSandDistance", "comfyWaterWake", "comfyWaterRippleDepth", "comfyWaterRippleMoving", "comfyWaterRippleSpread", "comfyWaterRippleSpreadMoving", "comfyWaterJumpRipple",
+	{ "Water", { "comfyWater", "comfyWaterZoneSaturation", "comfyWaterSunset", "comfyWaterBright", "comfyWaterClarity", "comfyWaterReflect", "comfyWaterObjects", "comfyWaterObjectsReach", "comfyWaterBend", "comfyWaterCover", "comfyWaterFoam", "comfyWaterFoamDrawn", "comfyWaterFoamSize", "comfyWaterFoamReach", "comfyWaterFoamEdge", "comfyWaterWakeFoam", "comfyWaterShipWake", "comfyWaterShipForward", "comfyWaterShipDepth", "comfyWaterLakeSwash", "comfyWaterLakeFoam", "comfyWaterLakeWaves", "comfyWaterRain", "comfyWaterObjectFoam", "comfyWaterObjectFoamWidth", "comfyWaterOpenFoam", "comfyWaterOpenFoamAmount", "comfyWaterSwash", "comfyWaterSwashHeight", "comfyWaterSwashLength", "comfyWaterSwashSpeed", "comfyWaterWetSand", "comfyWaterWetSandDistance", "comfyWaterWake", "comfyWaterRippleDepth", "comfyWaterRippleMoving", "comfyWaterRippleSpread", "comfyWaterRippleSpreadMoving", "comfyWaterJumpRipple",
 	             "comfyWaterEdge", "comfyWaterEdgeWidth",
 	             "comfyWaterGlint", "comfyWaterMoonGlint", "comfyWaterGlintSize",
 	             "comfyWaveHeight",
@@ -3244,9 +3330,13 @@ local WINDOW_SECTIONS = {
 local WINDOW_MASTER = "comfyAtmosphere";
 -- Left out of this window: Debug View has the debug window (/atmos debug, the Debug button below).
 local WINDOW_LEFT_OUT = { comfyDebugView = true };
-local WINDOW_WIDTH = 246;
-local WINDOW_HEIGHT = 528;    -- 480 until Off as ghost / Off in instances and search box
-local CONTENT_WIDTH = 198;
+-- Resizable settings window (no0bi1 eadaf36): size persisted in ComfyAtmosphereDB.
+local WINDOW_WIDTH = 290;
+local WINDOW_HEIGHT = 560;
+local WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT = 246, 360;
+local WINDOW_MAX_WIDTH, WINDOW_MAX_HEIGHT = 560, 1000;
+local CONTENT_MARGIN = 48;
+local CONTENT_WIDTH = WINDOW_WIDTH - CONTENT_MARGIN;
 local CHIP_HEIGHT = 20;     -- a section's word, as the ComfyUI bank's filters
 local CHIP_GAP = 0;
 
@@ -3328,32 +3418,119 @@ function ComfyAtmosphere_MsaaSupported()
 	return GetMultisampleFormats ~= nil and table.getn(GetSupportedMsaaList()) > 1;
 end
 
-function ComfyAtmosphere_ApplyVideo()
-	local list = GetSupportedMsaaList();
-	if SetMultisampleFormat and pendingMsaaFormatIndex then
-		SetMultisampleFormat(pendingMsaaFormatIndex);
+-- Coordinate RestartGx with comfyatmos.dll via comfyGxPrepare / comfyGxReady<serial> handshake
+-- (paokkerkir 80f28ce) while preserving deferred MSAA apply.
+do
+	local restart = RestartGx;
+	local gxFrame = CreateFrame("Frame");
+	gxFrame:Hide();
+	local serial = 0;
+	local waiting = nil;
+	local waited = 0;
+	local applying = false;
+
+	local function schedule(action)
+		if applying or waiting then
+			return;
+		end
+		if not HasCVar("comfyGxPrepare") then
+			applying = true;
+			local ok, err = pcall(action);
+			applying = false;
+			if not ok then
+				error(err);
+			end
+			return;
+		end
+		repeat
+			serial = serial + 1;
+			if serial > 1000000 then
+				serial = 1;
+			end
+		until not HasCVar("comfyGxReady" .. serial);
+		SetCVar("comfyGxPrepare", tostring(serial));
+		waiting = { serial = serial, action = action };
+		waited = 0;
+		gxFrame:Show();
 	end
-	local msaaText = GetCVar("gxMultisample") or "1";
-	if GetCurrentMultisampleFormat and table.getn(list) > 0 then
-		local curFmt = pendingMsaaFormatIndex or GetCurrentMultisampleFormat();
-		for _, entry in ipairs(list) do
-			if entry.formatIndex == curFmt then
-				msaaText = tostring(entry.samples);
-				break;
+
+	gxFrame:SetScript("OnUpdate", function()
+		if not waiting then
+			gxFrame:Hide();
+			return;
+		end
+		waited = waited + (arg1 or 0);
+		local ready = HasCVar("comfyGxReady" .. waiting.serial);
+		if not ready and waited < 2.0 then
+			return;
+		end
+		local job = waiting;
+		waiting = nil;
+		gxFrame:Hide();
+		if not ready then
+			SetCVar("comfyGxPrepare", "0");
+			if DEFAULT_CHAT_FRAME then
+				DEFAULT_CHAT_FRAME:AddMessage("|cff88cc88comfyatmosphere|r: Could not prepare the renderer. Graphics restart cancelled.");
+			end
+			return;
+		end
+		applying = true;
+		local ok, err = pcall(job.action);
+		applying = false;
+		SetCVar("comfyGxPrepare", "0");
+		if not ok then
+			error(err);
+		end
+	end);
+
+	if restart then
+		RestartGx = function()
+			if applying then
+				return;
+			end
+			schedule(restart);
+		end;
+	end
+
+	local function applyVideo()
+		local list = GetSupportedMsaaList();
+		if pendingMsaaFormatIndex then
+			for _, entry in ipairs(list) do
+				if entry.formatIndex == pendingMsaaFormatIndex then
+					if SetMultisampleFormat then
+						SetMultisampleFormat(entry.formatIndex);
+					end
+					SetCVar("gxMultisample", tostring(entry.samples));
+					break;
+				end
 			end
 		end
+		local msaaText = GetCVar("gxMultisample") or "1";
+		if GetCurrentMultisampleFormat and table.getn(list) > 0 then
+			local curFmt = pendingMsaaFormatIndex or GetCurrentMultisampleFormat();
+			for _, entry in ipairs(list) do
+				if entry.formatIndex == curFmt then
+					msaaText = tostring(entry.samples);
+					break;
+				end
+			end
+		end
+		pendingMsaaFormatIndex = nil;
+		msaaFormatSeeded = false;
+		if restart then
+			restart();
+		end
+		if window then
+			WindowRefresh();
+		end
+		local anisoText = GetCVar("anisotropic") or "1";
+		if DEFAULT_CHAT_FRAME then
+			DEFAULT_CHAT_FRAME:AddMessage("|cff88cc88comfyatmosphere|r: Applied video settings (MSAA " .. msaaText .. "x, Anisotropic " .. anisoText .. "x).");
+		end
 	end
-	if RestartGx then
-		RestartGx();
-	end
-	pendingMsaaFormatIndex = nil;
-	msaaFormatSeeded = false;
-	if window then
-		WindowRefresh();
-	end
-	local anisoText = GetCVar("anisotropic") or "1";
-	if DEFAULT_CHAT_FRAME then
-		DEFAULT_CHAT_FRAME:AddMessage("|cff88cc88comfyatmosphere|r: Applied video settings (MSAA " .. msaaText .. "x, Anisotropic " .. anisoText .. "x).");
+
+	function ComfyAtmosphere_ApplyVideo()
+		schedule(applyVideo);
 	end
 end
 
@@ -3484,6 +3661,8 @@ WindowRefresh = function()
 						reason = "Disabled: requires Spell Effects ON.";
 					elseif depKey == "comfySpellAuras" then
 						reason = "Disabled: requires Active Auras ON.";
+					elseif depKey == "comfyHeadlights" then
+						reason = "Disabled: requires Headlights ON.";
 					else
 						reason = "Disabled: requires " .. depKey .. " = " .. depVal .. ".";
 					end
@@ -3834,8 +4013,20 @@ end
 
 local function WindowBuild()
 	window = CreateFrame("Frame", "ComfyAtmosphereWindow", UIParent);
-	window:SetWidth(WINDOW_WIDTH);
-	window:SetHeight(WINDOW_HEIGHT);
+	local savedW = ComfyAtmosphereDB and tonumber(ComfyAtmosphereDB.windowW);
+	local savedH = ComfyAtmosphereDB and tonumber(ComfyAtmosphereDB.windowH);
+	local initW = savedW and math.min(math.max(savedW, WINDOW_MIN_WIDTH), WINDOW_MAX_WIDTH) or WINDOW_WIDTH;
+	local initH = savedH and math.min(math.max(savedH, WINDOW_MIN_HEIGHT), WINDOW_MAX_HEIGHT) or WINDOW_HEIGHT;
+	CONTENT_WIDTH = initW - CONTENT_MARGIN;
+	window:SetWidth(initW);
+	window:SetHeight(initH);
+	window:SetResizable(true);
+	if window.SetMinResize then
+		window:SetMinResize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT);
+	end
+	if window.SetMaxResize then
+		window:SetMaxResize(WINDOW_MAX_WIDTH, WINDOW_MAX_HEIGHT);
+	end
 	-- At the left of the screen, so the character and the world in the middle stay in view while a value
 	-- is moved (2026-10-01).
 	window:SetPoint("LEFT", UIParent, "LEFT", 40, 0);
@@ -4001,10 +4192,10 @@ local function WindowBuild()
 					if entry then
 						pendingMsaaFormatIndex = entry.formatIndex;
 						msaaFormatSeeded = true;
-						outVal = entry.samples;
 					end
+				else
+					SetCVar(o.cvar, tostring(outVal));
 				end
-				SetCVar(o.cvar, tostring(outVal));
 				if o.cvar == "comfySpellQuality" then
 					SyncSpellQualityDefaults();
 				end
@@ -4130,7 +4321,7 @@ local function WindowBuild()
 
 	-- Search box above the section tabs.
 	local search = CreateFrame("EditBox", "ComfyAtmosphereWindowSearch", window, "InputBoxTemplate");
-	search:SetWidth(WINDOW_WIDTH - 48);
+	search:SetWidth(initW - 48);
 	search:SetHeight(20);
 	search:SetPoint("TOPLEFT", window, "TOPLEFT", 20, chipTop - 2);
 	search:SetAutoFocus(false);
@@ -4144,7 +4335,6 @@ local function WindowBuild()
 	-- The sections: a word each, as the ComfyUI bank's filters are (Storage.lua), flowing across and
 	-- wrapping. The chosen one has a gold ground of its own: LockHighlight draws what hovering draws.
 	local chips = {};
-	local x, line = 0, 0;
 	for t = 1, count do
 		local chip = CreateFrame("Button", "ComfyAtmosphereWindowSection" .. t, window);
 		chip:SetHeight(CHIP_HEIGHT);
@@ -4154,12 +4344,6 @@ local function WindowBuild()
 		chip.text = text;
 		local w = text:GetStringWidth() + 10;
 		chip:SetWidth(w);
-		if x > 0 and x + w > WINDOW_WIDTH - 24 then
-			x = 0;
-			line = line + 1;
-		end
-		chip:SetPoint("TOPLEFT", window, "TOPLEFT", 12 + x, chipTop - line * (CHIP_HEIGHT + CHIP_GAP));
-		x = x + w + CHIP_GAP;
 		local sel = chip:CreateTexture(nil, "BACKGROUND");
 		sel:SetAllPoints(chip);
 		sel:SetTexture(1, 0.82, 0, 0.25);
@@ -4169,11 +4353,31 @@ local function WindowBuild()
 		chip.comfyTab = t;
 		chips[t] = chip;
 	end
-	panel:SetPoint("TOPLEFT", window, "TOPLEFT", 6, chipTop - (line + 1) * (CHIP_HEIGHT + CHIP_GAP) - 2);
 	-- Under the section words.
 	local upper = Divider();
-	upper:SetPoint("TOPLEFT", window, "TOPLEFT", 6, chipTop - (line + 1) * (CHIP_HEIGHT + CHIP_GAP) + 4);
-	upper:SetPoint("TOPRIGHT", window, "TOPRIGHT", -6, chipTop - (line + 1) * (CHIP_HEIGHT + CHIP_GAP) + 4);
+	local function LayoutChips()
+		local x, line = 0, 0;
+		local room = window:GetWidth() - 24;
+		for t = 1, count do
+			local chip = chips[t];
+			local w = chip:GetWidth();
+			if x > 0 and x + w > room then
+				x = 0;
+				line = line + 1;
+			end
+			chip:ClearAllPoints();
+			chip:SetPoint("TOPLEFT", window, "TOPLEFT", 12 + x, chipTop - line * (CHIP_HEIGHT + CHIP_GAP));
+			x = x + w + CHIP_GAP;
+		end
+		local bottom = chipTop - (line + 1) * (CHIP_HEIGHT + CHIP_GAP);
+		panel:ClearAllPoints();
+		panel:SetPoint("TOPLEFT", window, "TOPLEFT", 6, bottom - 2);
+		panel:SetPoint("BOTTOMRIGHT", window, "BOTTOMRIGHT", -6, window.comfyBottomOffset or 37);
+		upper:ClearAllPoints();
+		upper:SetPoint("TOPLEFT", window, "TOPLEFT", 6, bottom + 4);
+		upper:SetPoint("TOPRIGHT", window, "TOPRIGHT", -6, bottom + 4);
+	end
+	LayoutChips();
 
 	-- A frame for each section, in the scroll frame's place while it is chosen.
 	local contents, heights = {}, {};
@@ -4498,7 +4702,8 @@ local function WindowBuild()
 		if cloudFooter then
 			if showFooter then cloudFooter:Show(); else cloudFooter:Hide(); end
 		end
-		panel:SetPoint("BOTTOMRIGHT", window, "BOTTOMRIGHT", -6, showFooter and 68 or 37);
+		window.comfyBottomOffset = showFooter and 68 or 37;
+		panel:SetPoint("BOTTOMRIGHT", window, "BOTTOMRIGHT", -6, window.comfyBottomOffset);
 		for k = 1, count do
 			contents[k]:Hide();
 			if k == t then
@@ -4639,6 +4844,49 @@ local function WindowBuild()
 	done:SetPoint("BOTTOMRIGHT", window, "BOTTOMRIGHT", -14, 12);
 	done:SetText(CLOSE or "Close");
 	done:SetScript("OnClick", function() window:Hide(); end);
+
+	-- Resizing (no0bi1 eadaf36): bottom-right grip, size saved in ComfyAtmosphereDB.
+	local function WindowLayout()
+		local winW = window:GetWidth();
+		local cw = winW - CONTENT_MARGIN;
+		CONTENT_WIDTH = cw;
+		search:SetWidth(winW - 48);
+		for t = 1, count do
+			contents[t]:SetWidth(cw);
+		end
+		results:SetWidth(cw);
+		for _, control in ipairs(windowControls) do
+			if control.option and control.option.type ~= "checkbutton" and control.option.type ~= "button" and control.frame then
+				control.frame:SetWidth(control.edit and (cw - 86) or (cw - 16));
+			end
+		end
+		LayoutChips();
+		scroll:UpdateScrollChildRect();
+	end
+	window:SetScript("OnSizeChanged", WindowLayout);
+	local grip = CreateFrame("Button", "ComfyAtmosphereWindowGrip", window);
+	grip:SetWidth(18);
+	grip:SetHeight(18);
+	grip:SetPoint("BOTTOMRIGHT", window, "BOTTOMRIGHT", -8, 8);
+	grip:SetFrameLevel(rim:GetFrameLevel() + 2);
+	grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up");
+	grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down");
+	grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight");
+	grip:SetScript("OnMouseDown", function() window:StartSizing("BOTTOMRIGHT"); end);
+	grip:SetScript("OnMouseUp", function()
+		window:StopMovingOrSizing();
+		if not ComfyAtmosphereDB then
+			ComfyAtmosphereDB = {};
+		end
+		ComfyAtmosphereDB.windowW = window:GetWidth();
+		ComfyAtmosphereDB.windowH = window:GetHeight();
+	end);
+	grip:SetScript("OnEnter", function()
+		GameTooltip:SetOwner(this, "ANCHOR_RIGHT");
+		GameTooltip:SetText("Drag to resize", 1, 1, 1);
+		GameTooltip:Show();
+	end);
+	grip:SetScript("OnLeave", WindowTooltipHide);
 
 	-- ShaguTweaks' dark mode darkens the frames there when it loads, and this window is built later, on the
 	-- first /atmos options: it asks for the same. Nothing happens without ShaguTweaks or with dark mode off.
@@ -5230,6 +5478,9 @@ end;
 local unitShadowOff = nil;
 
 local function SyncUnitShadow(logout)
+	if not HasCVar("shadowLOD") then
+		return;
+	end
 	local off = not logout and GetCVar("comfyVolume") == "1" and HasCVar("comfySunShadows")
 		and GetCVar("comfySunShadows") == "1"
 		and (not HasCVar("comfySunShadowsUnits") or GetCVar("comfySunShadowsUnits") == "1")
@@ -5238,7 +5489,8 @@ local function SyncUnitShadow(logout)
 		return;
 	end
 	unitShadowOff = off;
-	SetCVar("shadowLOD", off and "0" or GetCVarDefault("shadowLOD"));
+	local val = off and "0" or (GetCVarDefault and GetCVarDefault("shadowLOD") or "1");
+	SetCVar("shadowLOD", val);
 end
 
 -- Terrain shadows (the CVar mapShadows): the terrain's baked shadow disagrees with ours, so while effects are on
@@ -5521,6 +5773,7 @@ end
 
 local frame = CreateFrame("Frame");
 frame:RegisterEvent("VARIABLES_LOADED");
+frame:RegisterEvent("PLAYER_ENTERING_WORLD");
 frame:RegisterEvent("PLAYER_LOGOUT");
 frame:SetScript("OnEvent", function()
 	if event == "VARIABLES_LOADED" then
@@ -5538,6 +5791,16 @@ frame:SetScript("OnEvent", function()
 			SetCVar("comfyTimeSet", "");
 		end
 		return;
+	end
+	if event == "PLAYER_ENTERING_WORLD" then
+		if HasCVar("comfyGxPrepare") then
+			SetCVar("comfyGxPrepare", "0");
+		end
+		SyncUnitShadow(false);
+		return;
+	end
+	if HasCVar("comfyGxPrepare") then
+		SetCVar("comfyGxPrepare", "0");
 	end
 	if not AddControls() and not AddOptionsPage() then
 		DEFAULT_CHAT_FRAME:AddMessage(

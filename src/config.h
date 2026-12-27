@@ -720,7 +720,10 @@ struct WaterSettings
     // 0..3: how far deep water turns to the sky's glow at sunset, by how red the glow is, and how much more of the
     // sky it shows (2026-10-07). 0: none.
     float sunset    = 1.0f;
-    float reflection = 0.15f;    // 0..1: how much of the sky the water shows at a glancing look
+    float reflection   = 0.15f;    // 0..1: how much of the sky the water shows at a glancing look
+    float objects      = 0.0f;     // 0..1: Water Reflections (screen-space mirrored objects; opt-in default 0)
+    float objectsReach = 400.0f;   // yards the mirrored line of sight is followed
+    bool  objectsDebug = false;    // debug view: red hit, blue miss
     DWORD skyColor  = 0x5A9AD8;  // the sky high up, as the water reflects it; the horizon is the game's fog colour
     bool  skyFromGame = true;    // the sky the water reflects is the game's own sky for the zone and the hour, read
                                  // from its sky dome; skyColor until the dome is read
@@ -774,6 +777,24 @@ struct WaterSettings
                                  // water part's, 4 the bodies' draw, 8 the surface's depth over them; 16 our draws
                                  // through a shader of one colour (2026-10-11), 32 the sand part without its
                                  // classifying draw
+};
+
+// Headlights at night (headlight.cpp): a cone of light from a mount's lamp. Opt-in default OFF.
+struct HeadlightSettings
+{
+    bool  enabled  = false;      // opt-in default OFF
+    float strength = 0.6f;
+    float air      = 1.0f;
+    float surface  = 1.0f;
+    float length   = 45.0f;
+    float angle    = 12.0f;
+    float forward  = 2.0f;
+    float height   = 2.2f;
+    float tilt     = -0.20f;
+    float reach    = 120.0f;
+    float day      = 0.0f;
+    DWORD color    = 0xFFF2D8;
+    char  models[256] = "MechaStrider";
 };
 
 // Lighthouses at night (beacon.cpp, 2026-10-05): a beacon in the lamp room and two turning beams.
@@ -889,6 +910,7 @@ struct Settings
     ColourSettings colour;
     AaSettings aa;
     LighthouseSettings lighthouse;
+    HeadlightSettings headlight;
     GrassSettings grass;
     TimeSettings time;
     ClientSettings client;
