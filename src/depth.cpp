@@ -228,10 +228,12 @@ namespace
                     Log("depth: multisampled INTZ created with Discard=TRUE after Discard=FALSE failed (hr=0x%08X)", hrFalse);
             }
 #ifdef COMFY_VK_RESOLVE
-            if (FAILED(hr))
+            if (FAILED(hr) && VkResolveSupported(dev))
             {
                 // DXVK can expose INTZ textures but reject multisampled INTZ surfaces.
                 // D24S8 shares the Vulkan depth/stencil format of the INTZ destination.
+                // Gate on VkResolveSupported so mtld3d/WineD3D/native D3D9 skip directly to
+                // the direct StretchRect fallback instead of allocating an unused D24S8 swap.
                 s.drawFormat = D3DFMT_D24S8;
                 hr = dev->lpVtbl->CreateDepthStencilSurface(dev, s.w, s.h, s.drawFormat, s.ms,
                                                             s.quality, FALSE, &s.msaa, nullptr);
@@ -335,12 +337,15 @@ HRESULT DepthResolveMSAA(IDirect3DDevice9* dev, IDirect3DSurface9* source,
     {
         if (g_swaps[i].msaa == source && g_swaps[i].drawFormat == D3DFMT_D24S8)
         {
-            if (!VkResolveDepth(dev, source, target))
-                return D3DERR_INVALIDCALL;
-            if (!g_preferVk)
-                Log("depth: DXVK Vulkan MSAA resolve active (D24S8 to INTZ)");
-            g_preferVk = true;
-            return S_OK;
+            if (VkResolveDepth(dev, source, target))
+            {
+                if (!g_preferVk)
+                    Log("depth: DXVK Vulkan MSAA resolve active (D24S8 to INTZ)");
+                g_preferVk = true;
+                return S_OK;
+            }
+            // Fall through to StretchRect instead of hard-failing on backends without DXVK interop.
+            break;
         }
     }
     if (g_preferVk)

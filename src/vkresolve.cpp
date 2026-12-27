@@ -280,6 +280,22 @@ namespace
     }
 }
 
+bool VkResolveSupported(IDirect3DDevice9* dev)
+{
+    if (!dev)
+        return false;
+    if (g_vk.d3dDevice && g_vk.d3dDevice != dev)
+        VkResolveReset();
+    if (g_vk.failed)
+        return false;
+    if (!g_vk.interop && !g_vk.Init(dev))
+    {
+        Disable(dev, "device interop or Vulkan 1.2 resolve support");
+        return false;
+    }
+    return true;
+}
+
 bool VkResolveDepth(IDirect3DDevice9* dev, IDirect3DSurface9* source, IDirect3DSurface9* target)
 {
     if (!dev || !source || !target)
@@ -333,6 +349,7 @@ void VkResolveReset()
     g_vk = {};
 }
 #else
+bool VkResolveSupported(IDirect3DDevice9*) { return false; }
 bool VkResolveDepth(IDirect3DDevice9*, IDirect3DSurface9*, IDirect3DSurface9*) { return false; }
 void VkResolveReset() {}
 #endif
