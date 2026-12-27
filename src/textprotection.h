@@ -1,8 +1,10 @@
 // Global world-space text protection (textprotection.cpp).
 // Isolates world-space floating text (NPC/player names, titles, guild tags, chat bubbles)
-// into an offscreen render target sharing the world depth buffer, then composites it
-// after all atmospheric and post-processing passes (GameGlow, SunShadows, Volume,
-// LampGlow, Rays, Beacon, Grade, AA) and right before 2D UI.
+// into offscreen render targets sharing the world depth buffer (or a single-sample resolved
+// copy when MSAA is active), then composites them after all atmospheric and post-processing
+// passes (GameGlow, SunShadows, Volume, LampGlow, Rays, Beacon, Grade, AA) and right before
+// 2D UI. Names drawn before the frame's water (layer 0) retain their depth so underwater
+// letters keep their hue and darken naturally instead of being washed out by water shading.
 #pragma once
 
 #include <d3d9.h>
@@ -18,6 +20,8 @@ struct TextProtectionHooks
 
 void TextProtectionAttach(const TextProtectionHooks& hooks);
 void TextProtectionBeginFrame(IDirect3DDevice9* dev);
+void TextProtectionWaterBegan();                        // the frame's water is about to be drawn: names come in two layers from here on
+void TextProtectionForget(IDirect3DPixelShader9* ps);   // a shader has just been made at this address (drop cached classification)
 void TextProtectionReset();
 
 // Returns true if the current draw call is a world-space text draw and was redirected
