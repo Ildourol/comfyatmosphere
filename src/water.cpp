@@ -400,7 +400,6 @@ float4 SsrTrace(float3 p0, float3 r, float cosv)
 }
 #endif
 )HLSL"
-)HLSL"
     // Split: MSVC takes no string literal longer than 16 KB (C2026).
     R"HLSL(
 // Hashes without sin (Dave Hoskins): sin of a large argument loses its precision on a GPU.
