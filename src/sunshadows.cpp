@@ -1376,6 +1376,8 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
         }
         const bool isSoft1 = fabsf(ss.softness - 1.0f) < 0.01f;
         psF4 = ss.fetch4 && g_f4State == 1 ? Fetch4Shader(dev, isSoft1 ? 1 : 0) : nullptr;
+        if (!psF4 && isSoft1 && ss.fetch4 && g_f4State == 1)
+            psF4 = Fetch4Shader(dev, 0);   // fallback if SOFT1 spills r32 on vkd3d-shader / mtld3d
         f4 = psF4 != nullptr;
     }
     d->SetDepthStencilSurface(dev, nullptr);   // the scene's depth is read, so it cannot be bound
