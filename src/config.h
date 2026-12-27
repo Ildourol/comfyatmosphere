@@ -712,11 +712,11 @@ struct WaterSettings
     // sky in it, the sun's glint, small waves, whitecaps far out.
     float surface   = 1.0f;      // 0..1: how much of our water is drawn over the game's (0 = the game's alone)
     float clarity   = 0.5f;      // how clear the water is: the light it absorbs is divided by this
-    float colour    = 25.0f;     // 0..100: deep water until the light tables are read: green (0), teal (50), blue (100)
+    float colour    = 20.0f;     // 0..100: deep water until the light tables are read: green (0), teal (50), blue (100)
     // The colour deep water turns is the sky's (2026-10-16, the owner): the light tables' sky for the place and the
     // hour (lights.cpp, band 3), at Water Colour 25's brightness. zoneSaturation: how strong its hue is, 0 grey, 1 the
     // sky's own (Water Saturation).
-    float zoneSaturation = 1.45f;   // the owner's, 2026-10-16: Elwynn, Westfall and Auberdine
+    float zoneSaturation = 0.90f;   // calmed default (less saturated/blue than prior 1.45)
     // 0..3: how far deep water turns to the sky's glow at sunset, by how red the glow is, and how much more of the
     // sky it shows (2026-10-07). 0: none.
     float sunset    = 1.0f;
@@ -724,7 +724,7 @@ struct WaterSettings
     float objects      = 0.0f;     // 0..1: Water Reflections (screen-space mirrored objects; opt-in default 0)
     float objectsReach = 400.0f;   // yards the mirrored line of sight is followed
     bool  objectsDebug = false;    // debug view: red hit, blue miss
-    DWORD skyColor  = 0x5A9AD8;  // the sky high up, as the water reflects it; the horizon is the game's fog colour
+    DWORD skyColor  = 0x6E95B0;  // the sky high up, as the water reflects it; the horizon is the game's fog colour
     bool  skyFromGame = true;    // the sky the water reflects is the game's own sky for the zone and the hour, read
                                  // from its sky dome; skyColor until the dome is read
     float brightness = 0.7f;     // 0.25..2: the water's own colour, lighter or darker (Water Brightness)
@@ -872,7 +872,7 @@ struct GrassSettings
 // The time of day on your screen only (timeofday.cpp, from comfytime, 2026-10-07). The server keeps its own.
 struct TimeSettings
 {
-    bool  enabled      = true;        // 0: the game's own time
+    bool  enabled      = false;       // 0: the game's own (server) time
     bool  localTime    = false;       // 1: follow the computer's local clock instead of holding hour
     float hour         = 13.0f;       // 0..24, fractions allowed (13.5 = 13:30)
     float step         = 0.0167f;     // hours per Ctrl+PageUp / PageDown, 0.0167 is about a minute

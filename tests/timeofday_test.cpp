@@ -89,7 +89,7 @@ static void ConfigTest()
     Check(GetTempPathW(MAX_PATH, directory) != 0, "temporary directory");
     Check(GetTempFileNameW(directory, L"cat", 0, file) != 0, "temporary INI");
     LoadSettings(file);
-    Check(g_cfg.time.enabled && !g_cfg.time.localTime, "existing default remains fixed time");
+    Check(!g_cfg.time.enabled && !g_cfg.time.localTime, "default is server time");
     Check(WritePrivateProfileStringW(L"time", L"localTime", L"1", file) != 0, "write local mode");
     LoadSettings(file);
     Check(g_cfg.time.localTime, "parse localTime INI setting");
@@ -103,6 +103,8 @@ static void ConfigTest()
 static void ModesTest()
 {
     ClientClock& clock = Setup();
+    g_cfg.time.enabled = true;
+    TimeReload();
     TimeApply("test");
     Check(clock.minutes == 780 && TimeState() == 1, "legacy fixed hour still applies");
     TimeSet(23.5f);
