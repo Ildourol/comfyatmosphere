@@ -1482,6 +1482,7 @@ namespace
         GradeReset();
         AaReset();
         SunDotReset();
+        CloudsDetach();
         CloudsReset();
         BeaconReset();
         GrassReset();
@@ -3294,7 +3295,7 @@ namespace
     // lava and slime, so its texture has to look like water.
     enum LiquidKind { kNotLiquid, kLiquidOther, kWater, kCityWater };
 
-    LiquidKind WaterKind(IDirect3DDevice9* dev, UINT nv)
+    LiquidKind WaterKind(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT pc, UINT nv)
     {
         if (g_inPass || g_skyPhase || g_worldEnded || g_vshader)
             return kNotLiquid;
@@ -3317,7 +3318,8 @@ namespace
                 return kNotLiquid;
             DWORD fvf = 0;
             DrawFvf(dev, &fvf);
-            if (fvf == 0x212 && nv == 81)
+            if ((prim == D3DPT_TRIANGLELIST || prim == D3DPT_TRIANGLESTRIP) && pc >= 2 && pc <= 512 &&
+                fvf == 0x212 && nv == 81)
             {
                 IDirect3DBaseTexture9* tex0 = nullptr;
                 if (SUCCEEDED(dev->lpVtbl->GetTexture(dev, 0, &tex0)) && tex0)
@@ -3326,8 +3328,8 @@ namespace
                     if (!g_ffWaterLogged)
                     {
                         g_ffWaterLogged = true;
-                        Log("water: fixed-function water detected (fvf=0x212, nv=81, ps=0, blend=%lu, zw=%lu, tex=%p): taking over",
-                            blend, zwrite, tex0);
+                        Log("water: fixed-function water detected (fvf=0x212, nv=81, ps=0, prim=%d, pc=%u, blend=%lu, zw=%lu, tex=%p): taking over",
+                            static_cast<int>(prim), pc, blend, zwrite, tex0);
                     }
                     return kWater;
                 }
@@ -3344,8 +3346,8 @@ namespace
                 if (s_probeRej < 4)
                 {
                     ++s_probeRej;
-                    Log("water: probe skipped fixed-function liquid candidate (fvf=0x%lX, nv=%u, blend=%lu, zw=%lu)",
-                        fvf, nv, blend, zwrite);
+                    Log("water: probe skipped fixed-function liquid candidate (fvf=0x%lX, nv=%u, prim=%d, pc=%u, blend=%lu, zw=%lu)",
+                        fvf, nv, static_cast<int>(prim), pc, blend, zwrite);
                 }
             }
             return kNotLiquid;
@@ -3356,8 +3358,22 @@ namespace
             {
                 DWORD fvf = 0;
                 DrawFvf(dev, &fvf);
-                if (fvf == 0x212 && nv == 81)
-                    Log("water: probe skipped ps %p candidate (fvf=0x212, nv=81, blend=%lu, zw=%lu)", ps, blend, zwrite);
+                if ((fvf == 0x212 && nv == 81) || fvf == 0x152)
+                {
+                    static unsigned long long s_psProbeFrame = ~0ull;
+                    static int s_psProbeRej = 0;
+                    if (s_psProbeFrame != g_frame)
+                    {
+                        s_psProbeFrame = g_frame;
+                        s_psProbeRej = 0;
+                    }
+                    if (s_psProbeRej < 4)
+                    {
+                        ++s_psProbeRej;
+                        Log("water: probe skipped ps %p candidate (fvf=0x%lX, nv=%u, blend=%lu, zw=%lu)",
+                            ps, fvf, nv, blend, zwrite);
+                    }
+                }
             }
             return kNotLiquid;
         }
@@ -3494,7 +3510,7 @@ namespace
         LiquidKind cachedLiquid = kNotLiquid;
         if (!g_inPass && WaterPending())
         {
-            cachedLiquid = WaterKind(dev, nv);
+            cachedLiquid = WaterKind(dev, prim, pc, nv);
             haveLiquid = true;
             if (cachedLiquid != kWater && cachedLiquid != kCityWater)
             {
@@ -3550,7 +3566,7 @@ namespace
         // the shadows or marked as a body.
         if (!g_vshader && !g_inPass && !g_skyPhase && !g_worldEnded && g_cfg.master && g_cfg.water.enabled)
         {
-            if (WaterGameWake(dev) && !g_cfg.water.gameWake)
+            if (!g_cfg.water.gameWake && WaterGameWake(dev))
                 return S_OK;
             if (pc >= 100)
                 WaterNoteHull(dev, g_world);   // a ship's hull, for its wake (2026-10-06)
@@ -3584,7 +3600,15 @@ namespace
         }
         NoteOrder(dev, "Indexed", pc, nv);
         if (!g_inPass)
-            RecordDraw(dev, true, prim, bvi, mvi, nv, si, pc);
+        {
+            if (!haveLiquid)
+            {
+                cachedLiquid = WaterKind(dev, prim, pc, nv);
+                haveLiquid = true;
+            }
+            if (cachedLiquid != kWater && cachedLiquid != kCityWater)
+                RecordDraw(dev, true, prim, bvi, mvi, nv, si, pc);
+        }
         NoteLampDraw(dev, true, static_cast<UINT>(bvi) + mvi, nv);
         MaybeFireRays(dev);
         if (!g_inPass && !g_skyPhase && !g_worldEnded && WorldBegun() &&
@@ -3626,7 +3650,7 @@ namespace
             WaterSplashEnd(dev);
             return hr;
         }
-        const LiquidKind liquid = haveLiquid ? cachedLiquid : WaterKind(dev, nv);
+        const LiquidKind liquid = haveLiquid ? cachedLiquid : WaterKind(dev, prim, pc, nv);
         const bool isWater = liquid == kWater || liquid == kCityWater;
         if (!g_inPass && !g_skyPhase && !g_worldEnded && (isWater || WaterProbing()))
             WaterProbeTexture(dev, "Indexed", nv, pc, g_frameDraws, isWater);

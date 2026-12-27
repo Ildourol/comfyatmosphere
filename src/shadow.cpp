@@ -3334,11 +3334,6 @@ void RecordDraw(IDirect3DDevice9* dev, bool indexed, D3DPRIMITIVETYPE prim, INT 
         ~Timer() { if (g_timing) g_tRecord += Now() - t0; }
     } timer;
     auto* d = dev->lpVtbl;
-    if (!g_mirrorValid)
-    {
-        d->GetVertexShaderConstantF(dev, 0, g_mirror, 256);
-        g_mirrorValid = true;
-    }
 
     // Opaque, depth-writing world geometry only.
     DWORD zen = 0, zw = 0, blend = 1;
@@ -3375,6 +3370,12 @@ void RecordDraw(IDirect3DDevice9* dev, bool indexed, D3DPRIMITIVETYPE prim, INT 
     }
     if (g_frame.size() >= kMaxFrame)
         return;
+
+    if (!g_mirrorValid)
+    {
+        d->GetVertexShaderConstantF(dev, 0, g_mirror, 256);
+        g_mirrorValid = true;
+    }
 
     Rec r = {};
     d->GetStreamSource(dev, 0, &r.vb[0], &r.vbOffset[0], &r.vbStride[0]);

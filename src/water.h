@@ -18,6 +18,7 @@ struct WaterChunk
 };
 
 bool WaterWanted();   // the foam draws this frame
+bool WaterDrewThisFrame();  // the foam pass ran and queued at least one chunk this frame
 // Before the client's draw of a water chunk: the first call of a frame copies the depth under the water.
 void WaterBeforeDraw(IDirect3DDevice9* dev, const WaterChunk& c);
 // Whether the client's own draw of the chunk is left out this frame: our pass covers it entirely (see water.cpp).

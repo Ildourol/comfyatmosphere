@@ -2040,9 +2040,11 @@ float4 main(float2 vpos : VPOS) : COLOR
             Log("water: d3dcompiler_47.dll missing or D3DCompile unavailable: no water shaders");
             return false;
         }
+        bool vsCompiled = false, psCompiled = false;
         HRESULT hrVs = S_OK, hrPs = S_OK;
         if (OgBlob* code = Compile(kVsHlsl, "water_vs", "vs_3_0"))
         {
+            vsCompiled = true;
             hrVs = dev->lpVtbl->CreateVertexShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_vs);
             if (FAILED(hrVs))
                 g_vs = nullptr;
@@ -2050,6 +2052,7 @@ float4 main(float2 vpos : VPOS) : COLOR
         }
         if (OgBlob* code = Compile(kPsHlsl, "water_ps", "ps_3_0"))
         {
+            psCompiled = true;
             hrPs = dev->lpVtbl->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_ps);
             if (FAILED(hrPs))
                 g_ps = nullptr;
@@ -2063,7 +2066,16 @@ float4 main(float2 vpos : VPOS) : COLOR
             if (!g_shaderFailLogged)
             {
                 g_shaderFailLogged = true;
-                Log("water: the foam's shaders could not be made (vs hr=0x%08X, ps hr=0x%08X): retrying", hrVs, hrPs);
+                char vsBuf[32], psBuf[32];
+                if (!vsCompiled)
+                    snprintf(vsBuf, sizeof(vsBuf), "compile failed");
+                else
+                    snprintf(vsBuf, sizeof(vsBuf), "hr=0x%08X", static_cast<unsigned>(hrVs));
+                if (!psCompiled)
+                    snprintf(psBuf, sizeof(psBuf), "compile failed");
+                else
+                    snprintf(psBuf, sizeof(psBuf), "hr=0x%08X", static_cast<unsigned>(hrPs));
+                Log("water: the foam's shaders could not be made (vs %s, ps %s): retrying", vsBuf, psBuf);
             }
             if (g_shaderRetries >= 3)
             {
@@ -5434,7 +5446,19 @@ bool WaterTextureIsWater(IDirect3DDevice9* dev)
         }
     }
     else
-        Log("water: a building's liquid, texture %p: its colour could not be read, left to the game", base);
+    {
+        static int s_unreadLogs = 0;
+        if (s_unreadLogs < 8)
+        {
+            ++s_unreadLogs;
+            Log("water: a building's liquid, texture %p: its colour could not be read, left to the game", base);
+        }
+        else if (s_unreadLogs == 8)
+        {
+            ++s_unreadLogs;
+            Log("water: further unreadable building liquid logs suppressed");
+        }
+    }
     // Full: start again rather than stop remembering (2026-12-01). A cap that refused new entries read and logged
     // every texture past the 512th on each of its draws, every frame, until a restart.
     if (g_liquidTex.size() >= 4096)
@@ -5599,6 +5623,11 @@ bool WaterHidesGame()
     return !(ClientCamera(cam) && MapWaterHeight(cam[0], cam[1], wz) && cam[2] < wz);
 }
 
+bool WaterDrewThisFrame()
+{
+    return g_copyOk && g_foamDraws > 0;
+}
+
 IDirect3DTexture9* WaterUnderDepth()
 {
     return g_copyOk && WaterWanted() ? g_under : nullptr;
@@ -5646,6 +5675,7 @@ void WaterShaderList()
     ShaderPrecompile("water_ps", kPsHlsl, "ps_3_0");
     ShaderPrecompile("water_classify", kPsHlsl, "ps_3_0", kClassifyDefines);
     ShaderPrecompile("water_bodydepth", kBodyDepthPsHlsl, "ps_3_0");
+    ShaderPrecompile("water_flatdbg", "float4 main() : COLOR { return float4(0.0, 0.0, 1.0, 1.0); }", "ps_3_0");
     ShaderPrecompile("wet_vs", kWetVsHlsl, "vs_3_0");
     ShaderPrecompile("wet_ps", kWetPsHlsl, "ps_3_0");
     ShaderPrecompile("splash_ps", kSplashPsHlsl, "ps_2_0");
