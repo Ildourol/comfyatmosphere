@@ -154,6 +154,7 @@ static void ModesTest()
 static void MidnightTest()
 {
     ClientClock& clock = Setup();
+    g_cfg.time.enabled = true;
     g_cfg.time.localTime = true;
     TimeAfterTune();
     SetClock(23, 59, 59, 999);
@@ -178,6 +179,7 @@ static void DstTest()
     Check(found, "Madrid timezone available");
     madrid.DynamicDaylightTimeDisabled = FALSE;
     ClientClock& clock = Setup();
+    g_cfg.time.enabled = true;
     g_cfg.time.localTime = true;
     TimeAfterTune();
     struct Case { WORD month, day, hour, minute; unsigned expected; };
