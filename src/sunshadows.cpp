@@ -930,8 +930,20 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         const HRESULT hr = compile(src, strlen(src), name, defines, nullptr, "main", profile, 0, 0, &code, &errs);
         if (FAILED(hr) || !code)
         {
-            Log("sunshadows: %s failed to compile hr=0x%08X: %s", name, hr,
-                errs ? static_cast<const char*>(errs->lpVtbl->GetBufferPointer(errs)) : "(no message)");
+            const char* raw = errs ? static_cast<const char*>(errs->lpVtbl->GetBufferPointer(errs)) : nullptr;
+            char brief[241];
+            size_t len = 0;
+            if (raw && raw[0])
+            {
+                const size_t n = (std::min)(strlen(raw), sizeof(brief) - 1);
+                for (size_t i = 0; i < n; ++i)
+                {
+                    const char ch = raw[i];
+                    brief[len++] = (ch == '\r' || ch == '\n') ? ' ' : ch;
+                }
+                brief[len] = '\0';
+            }
+            Log("sunshadows: %s failed to compile hr=0x%08X: %s", name, hr, len ? brief : "(no message)");
             if (code) code->lpVtbl->Release(code);
             code = nullptr;
         }
@@ -1051,6 +1063,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     const DWORD kF4Samplers[] = { 1, 2, 3, 4, 5, 7, 8 };   // the maps; not the depth (0), bodies (6) or water (9)
     IDirect3DPixelShader9* g_psF4[2] = {};   // [1]: softness 1, the taps read as one 4x4 grid (SOFT1)
     bool g_psF4Tried[2] = {};
+    bool g_soft1FailedSession = false;   // compile failure (e.g. vkd3d-shader E9015) won't change across resets
     int  g_f4State = 0;        // 0 not probed yet, 1 works, -1 does not
     char g_f4Order[5] = {};    // for the top left, top right, bottom left and bottom right texels: their component
 
@@ -1191,6 +1204,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR { return tex2Dlod(s0, float4(gAt.xy, 
     // After the probe: the pass's variant that gathers, compiled for the order found, when first needed.
     IDirect3DPixelShader9* Fetch4Shader(IDirect3DDevice9* dev, int soft1)
     {
+        if (soft1 && g_soft1FailedSession)
+            return nullptr;
         if (!g_psF4Tried[soft1])
         {
             g_psF4Tried[soft1] = true;
@@ -1201,6 +1216,11 @@ float4 main(float2 uv : TEXCOORD0) : COLOR { return tex2Dlod(s0, float4(gAt.xy, 
                                                           &g_psF4[soft1])))
                     g_psF4[soft1] = nullptr;
                 code->lpVtbl->Release(code);
+            }
+            else if (soft1)
+            {
+                // Avoid re-running a deterministic compiler failure on every device reset (e.g. Mac vkd3d-shader).
+                g_soft1FailedSession = true;
             }
             Log("sunshadows: the Fetch4 variant%s %s (order %s)", soft1 ? " for softness 1" : "",
                 g_psF4[soft1] ? "is ready" : "failed to build", g_f4Order);
