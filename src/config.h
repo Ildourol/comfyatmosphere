@@ -348,8 +348,9 @@ struct SunShadowSettings
     float slope      = 0.0f;      // 0..1: how much of the surface's slope (from the same facing) sets each
                                   // tap's depth. Against stripes on sloped ground at a high softness; on
                                   // a model it made patches where the arm shades the body
-    float softness   = 2.0f;      // how far apart the nine taps of the soft edge are, in map texels.
-                                  // Each tap blends four texels, so 0 is sharp but not stepped
+    float softness   = 1.0f;      // how far apart the nine taps of the soft edge are, in map texels.
+                                  // Each tap blends four texels, so 0 is sharp but not stepped.
+                                  // 1.0 selects the fast Fetch4 4x4 grid variant when available
     bool  gameTerrainShadows = false; // 1 = leave the game's mapShadows CVar as the player has it; 0 = hold at 0 while effects are on
     float baked      = 0.0f;      // 0..1: how much of the terrain's own baked shadow is kept while these
                                   // draw (terrainshade.cpp). It points one way at every hour. Back in

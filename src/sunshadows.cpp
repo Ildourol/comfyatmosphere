@@ -411,6 +411,15 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     // The owner's ridge under the sea took the sun's tint and Sunlight as if it stood in the open.
     if (gL.y > 6.5)
         return g_underWater ? float4(0.1, 0.45, 1.0, 1.0) : float4(0.35, 0.35, 0.35, 1.0);
+    // Early out past the fog wall where both the surface and any bed under water are completely fogged:
+    // matches the final blend's neutral output (0.5, or 1.0 for debug 1).
+    [branch] if (gFog.z > 0.5 && gL.y < 1.5)
+    {
+        float vzS0 = dot(Ps, gV.xyz) + gV.w;
+        float vz0  = g_underWater ? dot(P, gV.xyz) + gV.w : vzS0;
+        if ((vzS0 - gFog.x) * gFog.y >= 1.0 && (vz0 - gFog.x) * gFog.y >= 1.0)
+            return gL.y > 0.5 ? 1.0 : 0.5;
+    }
     // The facing, for normalBias and slope only: from the neighbours a pixel away, nearer in depth on
     // each axis. The offset along it grows as the sun grazes the surface, and is only there where the sun
     // is within about 20 degrees of the surface or behind it (2026-10-02): on a bridge's deck, facing a
@@ -562,23 +571,29 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
             float  m   = 1.0 / (gTr.z * 0.1);
             float  gate = max(terr, away) * saturate((st.z - dT) * m - 1.0);
             gateV = gate;
-            [branch] if (gCh.z > 0.5)
+            [branch] if (gate > 0.0 || gL.y > 5.5)
             {
-                float dL = min(min(R1(sFarL, uvf),
-                                   min(R1(sFarL, uvf + float2(-o, -o)),
-                                       R1(sFarL, uvf + float2( o, -o)))),
-                               min(R1(sFarL, uvf + float2(-o,  o)),
-                                   R1(sFarL, uvf + float2( o,  o))));
-                through = max(saturate((dT - dL) * m - 1.0), saturate((st.z - dL) / gTr.w - 1.0)) * gate;
+                [branch] if (gCh.z > 0.5 && ((gCh.x > 0.0 && (folDisc || lerp(leafF, leafN, wn) < 1.0)) || gL.y > 1.5))
+                {
+                    float dL = min(min(R1(sFarL, uvf),
+                                       min(R1(sFarL, uvf + float2(-o, -o)),
+                                           R1(sFarL, uvf + float2( o, -o)))),
+                                   min(R1(sFarL, uvf + float2(-o,  o)),
+                                       R1(sFarL, uvf + float2( o,  o))));
+                    through = max(saturate((dT - dL) * m - 1.0), saturate((st.z - dL) / gTr.w - 1.0)) * gate;
+                }
+                [branch] if (folDisc || lerp(lerp(litF, litM, wm), litN, wn) < 1.0 || gL.y > 4.5)
+                {
+                    float dS = min(min(R1(sShadow, uvf),
+                                       min(R1(sShadow, uvf + float2(-o, -o)),
+                                           R1(sShadow, uvf + float2( o, -o)))),
+                                   min(R1(sShadow, uvf + float2(-o,  o)),
+                                       R1(sShadow, uvf + float2( o,  o))));
+                    throughS = max(saturate((dT - dS) * m - 1.0), saturate((st.z - dS) / gTr.w - 1.0)) * gate;
+                    // In units of the margin (0.1 of terrainBias): 100 of them full.
+                    depthsV = float3(saturate((dT - dS) * m * 0.01), saturate((dS - dT) * m * 0.01), saturate((st.z - dT) * m * 0.01));
+                }
             }
-            float dS = min(min(R1(sShadow, uvf),
-                               min(R1(sShadow, uvf + float2(-o, -o)),
-                                   R1(sShadow, uvf + float2( o, -o)))),
-                           min(R1(sShadow, uvf + float2(-o,  o)),
-                               R1(sShadow, uvf + float2( o,  o))));
-            throughS = max(saturate((dT - dS) * m - 1.0), saturate((st.z - dS) / gTr.w - 1.0)) * gate;
-            // In units of the margin (0.1 of terrainBias): 100 of them full.
-            depthsV = float3(saturate((dT - dS) * m * 0.01), saturate((dS - dT) * m * 0.01), saturate((st.z - dT) * m * 0.01));
         }
     }
 )HLSL" R"HLSL(
@@ -587,38 +602,69 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     // share of 8 points on a disc [sunshadows] foliageRadius yards round it (gFol.x) that see the sun, one read each,
     // pushed toward dark or lit (gFol.y each side of half). Every pixel of a plant reads near the same disc, so the
     // whole plant goes dark or stays lit together. Against the leaf maps the foliage slack holds (gBody.w).
+    // Each map is branched separately so unused maps (e.g. far/mid inside the near map, or leaves when leafShade is 0)
+    // do zero R1() reads.
     [branch] if (folDisc)
     {
         const float3 Qb = P + gSun.xyz * gT.y;
-        float sN = 0.0, sNL = 0.0, sM = 0.0, sF = 0.0, sFL = 0.0;
-        [unroll] for (int k = 0; k < 8; ++k)
+        const float  lo = 0.5 - gFol.y, hi = 0.5 + gFol.y;
+        const bool   wantLeaf = gCh.x > 0.0 || gL.y > 1.5;
+        [branch] if (wn > 0.0)
         {
-            const float  ang = k < 6 ? k * 1.0472 : (k - 6) * 3.1416 + 0.5236;
-            const float  rr  = k < 6 ? gFol.x : gFol.x * 0.4;
-            const float3 Q   = Qb + float3(cos(ang) * rr, sin(ang) * rr, 0.0);
-            const float4 s   = Q.x * gN0 + Q.y * gN1 + Q.z * gN2 + gN3;
-            const float2 us  = float2(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
-            sN  += step(s.z, R1(sNear, us) + gNB.x);
-            sNL += gCh.y > 0.5 ? step(s.z, R1(sNearL, us) + gNB.x + gBody.w) : 1.0;
-            const float4 m4  = Q.x * gM0 + Q.y * gM1 + Q.z * gM2 + gM3;
-            sM  += step(m4.z, R1(sMid, float2(m4.x * 0.5 + 0.5, 0.5 - m4.y * 0.5)) + gMB.x);
-            const float4 f4  = Q.x * gSh0 + Q.y * gSh1 + Q.z * gSh2 + gSh3;
-            const float2 uf  = float2(f4.x * 0.5 + 0.5, 0.5 - f4.y * 0.5);
-            sF  += step(f4.z, R1(sShadow, uf) + gB.x);
-            sFL += gCh.z > 0.5 ? step(f4.z, R1(sFarL, uf) + gB.x + gBody.w) : 1.0;
+            float sN = 0.0, sNL = 0.0;
+            const bool doNL = gCh.y > 0.5 && wantLeaf;
+            [unroll] for (int k = 0; k < 8; ++k)
+            {
+                const float  ang = k < 6 ? k * 1.0472 : (k - 6) * 3.1416 + 0.5236;
+                const float  rr  = k < 6 ? gFol.x : gFol.x * 0.4;
+                const float3 Q   = Qb + float3(cos(ang) * rr, sin(ang) * rr, 0.0);
+                const float4 s   = Q.x * gN0 + Q.y * gN1 + Q.z * gN2 + gN3;
+                const float2 us  = float2(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
+                sN += step(s.z, R1(sNear, us) + gNB.x);
+                if (doNL)
+                    sNL += step(s.z, R1(sNearL, us) + gNB.x + gBody.w);
+            }
+            litN = smoothstep(lo, hi, sN / 8.0);
+            if (doNL)
+                leafN = smoothstep(lo, hi, sNL / 8.0);
         }
-        const float lo = 0.5 - gFol.y, hi = 0.5 + gFol.y;
-        if (wn > 0.0)
+        [branch] if (wm > 0.0 && wn < 0.999)
         {
-            litN  = smoothstep(lo, hi, sN / 8.0);
-            leafN = smoothstep(lo, hi, sNL / 8.0);
-        }
-        if (wm > 0.0)
+            float sM = 0.0;
+            [unroll] for (int k = 0; k < 8; ++k)
+            {
+                const float  ang = k < 6 ? k * 1.0472 : (k - 6) * 3.1416 + 0.5236;
+                const float  rr  = k < 6 ? gFol.x : gFol.x * 0.4;
+                const float3 Q   = Qb + float3(cos(ang) * rr, sin(ang) * rr, 0.0);
+                const float4 m4  = Q.x * gM0 + Q.y * gM1 + Q.z * gM2 + gM3;
+                sM += step(m4.z, R1(sMid, float2(m4.x * 0.5 + 0.5, 0.5 - m4.y * 0.5)) + gMB.x);
+            }
             litM = smoothstep(lo, hi, sM / 8.0);
-        if (gCh.w > 0.5 && wn < 1.0)
+        }
+        [branch] if (gCh.w > 0.5 && wn < 0.999)
         {
-            litF  = smoothstep(lo, hi, sF / 8.0);
-            leafF = smoothstep(lo, hi, sFL / 8.0);
+            const bool doFS = wm < 0.999;
+            const bool doFL = gCh.z > 0.5 && wantLeaf;
+            [branch] if (doFS || doFL)
+            {
+                float sF = 0.0, sFL = 0.0;
+                [unroll] for (int k = 0; k < 8; ++k)
+                {
+                    const float  ang = k < 6 ? k * 1.0472 : (k - 6) * 3.1416 + 0.5236;
+                    const float  rr  = k < 6 ? gFol.x : gFol.x * 0.4;
+                    const float3 Q   = Qb + float3(cos(ang) * rr, sin(ang) * rr, 0.0);
+                    const float4 f4  = Q.x * gSh0 + Q.y * gSh1 + Q.z * gSh2 + gSh3;
+                    const float2 uf  = float2(f4.x * 0.5 + 0.5, 0.5 - f4.y * 0.5);
+                    if (doFS)
+                        sF += step(f4.z, R1(sShadow, uf) + gB.x);
+                    if (doFL)
+                        sFL += step(f4.z, R1(sFarL, uf) + gB.x + gBody.w);
+                }
+                if (doFS)
+                    litF = smoothstep(lo, hi, sF / 8.0);
+                if (doFL)
+                    leafF = smoothstep(lo, hi, sFL / 8.0);
+            }
         }
     }
     // Solid things stop the sun; leaves stop leafShade of it, and hills terrainShade. They multiply
@@ -994,13 +1040,6 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
 
     struct ClipVertex { float x, y, z, u, v; };
 
-    const D3DRENDERSTATETYPE kTouched[] = {
-        D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_ALPHATESTENABLE, D3DRS_ALPHABLENDENABLE, D3DRS_SRCBLEND,
-        D3DRS_DESTBLEND, D3DRS_BLENDOP, D3DRS_CULLMODE, D3DRS_FOGENABLE, D3DRS_STENCILENABLE,
-        D3DRS_SCISSORTESTENABLE, D3DRS_COLORWRITEENABLE, D3DRS_SRGBWRITEENABLE,
-    };
-    constexpr int kTouchedCount = sizeof(kTouched) / sizeof(kTouched[0]);
-
     // Fetch4 (2026-10-07, perf-1). DXVK gives a sampler with MIPMAPLODBIAS 'GET4', an INTZ texture and point
     // filtering the 2x2 texels from the one a point falls in, in one read (a gather). Each tap of the pass tested four
     // texels with four reads; with this, one. Only GET1 turns it off again: a state block's 0 leaves it on, and the
@@ -1312,9 +1351,6 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
     IDirect3DSurface9* oldDS = nullptr;
     d->GetDepthStencilSurface(dev, &oldDS);
     g_sb->lpVtbl->Capture(g_sb);
-    DWORD saved[kTouchedCount];
-    for (int i = 0; i < kTouchedCount; ++i)
-        d->GetRenderState(dev, kTouched[i], &saved[i]);
     IDirect3DBaseTexture9*       oldTex0 = nullptr;
     IDirect3DVertexShader9*      oldVS   = nullptr;
     IDirect3DVertexDeclaration9* oldDecl = nullptr;
@@ -1570,8 +1606,6 @@ bool SunShadowsDraw(IDirect3DDevice9* dev)
     d->SetTexture(dev, 9, nullptr);
 
     // --- restore ------------------------------------------------------------------------------------
-    for (int i = 0; i < kTouchedCount; ++i)
-        d->SetRenderState(dev, kTouched[i], saved[i]);
     d->SetTexture(dev, 0, oldTex0);
     d->SetVertexShader(dev, oldVS);
     d->SetFVF(dev, oldFVF);
