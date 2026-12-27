@@ -114,8 +114,8 @@ struct ColourSettings
 struct AaSettings
 {
     int   mode    = 1;          // 0 = Off, 1 = FXAA, 2 = SMAA
-    int   quality = 2;          // 1 = Low, 2 = Medium, 3 = High
-    float sharpen = 0.25f;      // 0..1: RCAS contrast-adaptive sharpening (0 = off)
+    int   quality = 1;          // 1 = Low, 2 = Medium, 3 = High
+    float sharpen = 0.15f;      // 0..1: RCAS contrast-adaptive sharpening (0 = off)
 };
 
 // A readable depth buffer (depth.cpp), which the volumetric light reads. Off unless enabled.
@@ -143,28 +143,28 @@ struct ShadowSettings
     int   debugSkip = 0;     // for measuring (2026-10-07, perf-1), added up: 1 leaves out the sun shadows' pass, 2 the
                              // march's reads of the maps, 4 drawing the maps (they keep the last), 8 the cache's upkeep
                              // (the client's draws are dropped), 16 the lamps' glow
-    int   size    = 2048;     // texels per side. 4096 took twice the GPU time and gave the volumetric
+    int   size    = 1024;     // texels per side. 4096 took twice the GPU time and gave the volumetric
                               // light the same look (benchmark, 2026-09-24: 2.35 against 1.66
                               // microseconds a caster); it gives the sun shadows sharper edges. The
                               // Shadow Resolution control sets it: 1024, 2048 or 4096
     // The near map, its leaves and the units' map at least this size, whatever size is (2026-10-14, the owner: at a
     // lower Shadow Resolution the shadows of things close by stepped as they moved). 0 = size.
     int   nearMinSize = 2048;
-    float range   = 280.0f;    // yards covered either side of the player
-    float nearRange = 32.0f;   // the near map, for the sun shadows: yards either side (0 = none). The far
+    float range   = 200.0f;    // yards covered either side of the player
+    float nearRange = 24.0f;   // the near map, for the sun shadows: yards either side (0 = none). The far
                                // map's texel, a quarter of a yard, was too coarse for a trunk or a post
     bool  keepStill = true;    // 1 = the leaves' maps and the hills' map are not drawn again while nothing in them
                                // changes (2026-10-07, perf-1)
-    int   midEvery  = 2;       // of the rebuilds, redraw the middle map on every Nth, on those the far map skips
+    int   midEvery  = 3;       // of the rebuilds, redraw the middle map on every Nth, on those the far map skips
                                // (2026-10-07, perf-1), 1..8
-    float midRange  = 100.0f;  // the middle map, for the sun shadows past the near one: yards either side
+    float midRange  = 60.0f;   // the middle map, for the sun shadows past the near one: yards either side
                                // (0 = none). The far map's slack lost a merlon's shade on the wall behind
                                // it past the near map (2026-10-02)
     float depth   = 700.0f;   // yards toward and away from the sun: far enough for a ridge to shade you
     // The ground from the map files reaches further toward the sun than the rest (2026-09-30): in Lakeshire the
     // ridge the sun set behind was 790 yards off along the sun, past `depth`, and only its lower slopes were in
     // the map. With mapTerrain the map's box runs this far; buildings and models stay within `depth`.
-    float horizonDepth = 1500.0f;
+    float horizonDepth = 900.0f;
     int   copyPerFrame  = 16;     // arena chunks copied into our own buffers per frame. The client
                                   // streams terrain through a buffer it re-fills, so a cached pointer
                                   // into it is worthless; a copy of our own is not. Reading the client's
@@ -174,7 +174,7 @@ struct ShadowSettings
                                   // 2 a frame new ground stayed without shade while you walked
     float nearMargin    = 16.0f;  // yards past the near map a model's reference point may be and still be
                                   // drawn into it (the far map: 40)
-    bool  terrainLeaves = true;   // terrain (hills, mountains) casts part shade, as leaves do
+    bool  terrainLeaves = false;  // terrain (hills, mountains) casts part shade, as leaves do
     bool  mapTerrain    = true;   // the ground from the map files, at full detail (mapterrain.cpp)
     bool  terrainLow    = true;   // that ground cast from under the client's coarse far mesh (2026-10-03)
     int   leafAlpha     = 224;    // the alpha test that cuts the leaves of the doodads from the files, 1..255.
@@ -182,12 +182,12 @@ struct ShadowSettings
                                   // doodads fading in or out at the edge of the view (probe, 2026-09-30)
     bool  leaves        = true;   // the leaves (alpha-tested draws) in maps of their own, so they can let
                                   // part of the sun through ([sunshadows] leafShade; see shadow.cpp)
-    int   minTriangles  = 200;    // models with fewer triangles stay out of the far map past 60 yards.
+    int   minTriangles  = 300;    // models with fewer triangles stay out of the far map past 60 yards.
                                   // At 100, 1,400 of 4,457 far-map draws went, and neither 100 nor
                                   // 200 could be told apart in game (2026-09-29)
-    int   farEvery      = 2;      // of those rebuilds, the far map is redrawn on every Nth; the near map
+    int   farEvery      = 3;      // of those rebuilds, the far map is redrawn on every Nth; the near map
                                   // on each. The far map's shade barely changes, and it was half the cost
-    int   mapEvery      = 2;      // rebuild the map every N frames, 1..8 (the Shadow Redraw control). The map is anchored in the world and
+    int   mapEvery      = 3;      // rebuild the map every N frames, 1..8 (the Shadow Redraw control). The map is anchored in the world and
                                   // the light is smoothed over time, so 3 takes two thirds off the cost
                                   // of the replay for very little: the shade it holds is two frames old.
     bool  horizon       = true;   // keep the far-horizon draws: distant terrain can shade you too. They
@@ -237,15 +237,15 @@ struct VolumeSettings
     float leafShade    = 1.0f;      // how much of the sun leaves stop in the air (the ground: [sunshadows]
                                     // leafShade). 1: shafts come through the gaps between the leaves only
     DWORD color        = 0xFFE6BE;  // RGB of the light (default: warm late-morning)
-    int   downscale    = 2;         // work at 1/N resolution per axis
-    bool  blur         = true;
+    int   downscale    = 3;         // work at 1/N resolution per axis
+    bool  blur         = false;
     int   debug        = 0;         // 1 = the glow alone, white; 2..5 = one stage of the march (see ini)
 
     // The Volumetric Light Quality control: 3 (high) uses the values in this file as they are; 2 (medium)
     // and 1 (low) replace two of them with cheaper fixed values (ApplyVolumeQuality). Added 2026-09-24
     // because players reported low frame rates with the light on. It set the shadow map's size and how
     // often it is redrawn too, until those got their own controls (2026-09-29).
-    int   quality      = 2;
+    int   quality      = 1;
 
     // Fade the light when the sun's disc is behind terrain on screen (cover.cpp). The shadow map holds only
     // what lies within [shadow] depth, so a sun setting behind the far horizon kept lighting the fog. Uses
@@ -333,10 +333,10 @@ struct SunShadowSettings
     float sunOffset  = 0.06f;     // yards each point is moved toward the sun before the test, against
     // Screen-space ambient occlusion (opt-in, default OFF; adapted from paokkerkir 4e1bc32):
     bool  aoEnabled  = false;
-    float aoStrength = 80.0f;     // 0..200 percent
+    float aoStrength = 60.0f;     // 0..200 percent
     float aoRadius   = 1.2f;      // 0.1..5 yards
     float aoBias     = 0.05f;     // 0..0.5 angular bias
-    float aoDistance = 60.0f;     // 5..150 yards
+    float aoDistance = 40.0f;     // 5..150 yards
     int   aoQuality  = 1;         // 1..3 (8, 12, 16 taps)
                                   // the same. Values tuned in game with /atmos (2026-09-29)
     float normalBias = 4.0f;      // texels of the finest map each point is moved along its rebuilt facing,
@@ -362,7 +362,7 @@ struct SunShadowSettings
     float hillCarry    = 30.0f;   // yards: inside a hill's shade, a tree's or a wall's shade is kept in full
                                   // this far from what it falls on, and gone at twice as far (2026-10-04).
                                   // 0 = no limit
-    float water        = 0.4f;    // 0..1: the shade on the water's own surface, as a share of the ground's, soft
+    float water        = 0.2f;    // 0..1: the shade on the water's own surface, as a share of the ground's, soft
                                   // edged (Shadow on Water, 2026-10-06); the bed under it keeps its own
     float leafShade  = 0.6f;      // 0..1: the share of the sun that leaves stop. Under a forest canopy
                                   // everything solid shades the rest, so characters no longer float
@@ -407,8 +407,8 @@ struct LampSettings
                                     // drawn (2026-10-01) the air between them washed out. Indoor Lamps, in percent
     float density      = 0.03f;     // how much the air scatters a lamp's light, per yard
     float day          = 51.0f;     // % of the night strength by day (Lamps by Day), by [night] dusk, dawn and fade
-    float maxDistance  = 85.0f;     // yards: a light further away than this adds nothing
-    int   maxLights    = 16;        // the most lights one screen tile draws, nearest first, 1..32 (lampglow.cpp)
+    float maxDistance  = 60.0f;     // yards: a light further away than this adds nothing
+    int   maxLights    = 8;         // the most lights one screen tile draws, nearest first, 1..32 (lampglow.cpp)
     float keep         = 2.0f;      // seconds a light on screen may go unseen before it fades out. A light
                                     // off screen is kept: the client draws a lamp's sprite only while the
                                     // lamp is on screen
@@ -436,8 +436,8 @@ struct SpellSettings
 {
     bool  enabled     = false;  // master toggle (default OFF)
     int   quality     = 1;      // 1 = Low (default), 2 = Medium, 3 = High
-    float intensity   = 100.0f; // 0..200: global gain (%)
-    float radiusScale = 100.0f; // 0..200: radius multiplier (%) (100 = middle)
+    float intensity   = 80.0f;  // 0..200: global gain (%)
+    float radiusScale = 90.0f;  // 0..200: radius multiplier (%) (100 = middle)
     int   maxLights   = 4;      // 1..16: max active spell lights gathered/submitted
     bool  casting     = true;   // casts & channels (UNIT_CHANNEL_SPELL + CGUnit_C::m_castingSpellID)
     bool  projectiles = true;   // flying projectiles, cast glows, and impacts (additive draw capture)
@@ -494,7 +494,7 @@ struct RaysSettings
                                     // Leaf edges smaller than a pixel flipped between leaf and sky as the
                                     // camera moved, and the rays jittered (2026-09-29). 0 = none
     DWORD color       = 0xFFE6BE;   // RGB tint of the light
-    int   passes      = 2;          // blur passes of 16 samples each, 1..3
+    int   passes      = 1;          // blur passes of 16 samples each, 1..3
     int   downscale   = 2;          // work at 1/N resolution per axis, 1..8
     int   debugView   = 0;          // 1 = show the mask, 2 = show the rays alone
 
@@ -529,7 +529,7 @@ struct RaysSettings
 
 struct SkySettings
 {
-    bool clouds     = true;    // our cloud layer (clouds.cpp) in place of the game's. false: no clouds at all
+    bool clouds     = false;   // our cloud layer (clouds.cpp) in place of the game's. false: no clouds at all
     bool hideOriginalClouds = true; // Hide the native layer while atmosphere effects are active.
     bool gameClouds = false;   // true: the game's own cloud layer instead of ours (for comparison)
     bool hideRainStreaks = false;   // the game's rain streaks left out, for debugging the weather (2026-10-11)
@@ -618,7 +618,7 @@ struct CloudSettings
     float dome       = 0.0f;    // 0..1: dome curvature for style 0 (0 = flat plane)
     bool  celShading = false;   // true: apply 3-tone BotW cel shading bands in style 0 (always on in style 1)
     float bandSoftness = 0.07f; // 0.005..0.5: softness of the 3-tone shading bands
-    float renderScale = 1.0f;   // 0.25..1.0: offscreen cloud buffer scale (sky phase only)
+    float renderScale = 0.5f;   // 0.25..1.0: offscreen cloud buffer scale (sky phase only)
     int   layer      = 1;       // 1 = sky phase (behind mountains/world); 0 = end of world with depth test
     float quadDepth  = 1.0f;    // 0..1: far-plane depth for layer=0
     bool  writeAlpha = false;   // true: write alpha channel to render target
@@ -685,7 +685,7 @@ struct CloudSettings
 // The water (water.cpp, 2026-10-02): foam where it is shallow, drawn over each water chunk the client draws.
 struct WaterSettings
 {
-    bool  enabled   = true;
+    bool  enabled   = false;
     float foam      = 0.25f;     // 0..1: how white the foam is
     float foamWidth = 1.0f;      // yards of depth: the foam thins out to nothing at this depth
     float edgeLine  = 0.1f;      // 0..1: the thin light line where the water meets the sand (Edge Line)
@@ -705,7 +705,7 @@ struct WaterSettings
                                       // Spread): 1 is a third of their speed, 1.1 to 3 yards a second
     float jumpRipple = 4.0f;     // 0..6: how deep the ring is where someone lands in the water from a jump or a fall,
                                  // for a landing at 8 yards a second (Jump Ripple); 0 is none
-    float wetSand   = 0.45f;     // 0..1: how much darker the sand is where the water reaches (Wet Sand)
+    float wetSand   = 0.30f;     // 0..1: how much darker the sand is where the water reaches (Wet Sand)
     float wetSandReach = 150.0f; // yards: the wet sand fades out over the second half of this distance from the
                                  // camera (Wet Sand Distance, 2026-10-13)
     // The surface (2026-10-02): the water drawn by us in place of the game's: its colour by the real depth, the
@@ -722,7 +722,7 @@ struct WaterSettings
     float sunset    = 1.0f;
     float reflection   = 0.15f;    // 0..1: how much of the sky the water shows at a glancing look
     float objects      = 0.0f;     // 0..1: Water Reflections (screen-space mirrored objects; opt-in default 0)
-    float objectsReach = 400.0f;   // yards the mirrored line of sight is followed
+    float objectsReach = 200.0f;   // yards the mirrored line of sight is followed
     bool  objectsDebug = false;    // debug view: red hit, blue miss
     DWORD skyColor  = 0x6E95B0;  // the sky high up, as the water reflects it; the horizon is the game's fog colour
     bool  skyFromGame = true;    // the sky the water reflects is the game's own sky for the zone and the hour, read
@@ -749,13 +749,13 @@ struct WaterSettings
                                  // (Lake Swash)
     float lakeFoam  = 0.3f;      // 0..1: the share of the sea's shore foam it gets (Lake Foam)
     float lakeWaves = 0.0f;      // 0..1: the share of the sea's swell (Wave Height) it gets (Lake Waves)
-    float rain      = 1.0f;      // 0..2: the rain's rings on the water, while the game rains (Rain on Water); 0 none
+    float rain      = 0.5f;      // 0..2: the rain's rings on the water, while the game rains (Rain on Water); 0 none
     float objectFoam = 0.6f;     // 0..1: the drawn foam round objects standing in the water (Object Foam)
     float objectFoamWidth = 0.8f;  // yards out from an object the foam reaches (Object Foam Width)
     float foamEdge  = 0.6f;      // 0..0.9: its cut at the water's edge: higher leaves more holes in the youngest
                                  // foam (0.2 made a solid sheet over the swash)
-    bool  openFoam  = true;      // foam on the swell's crests out in deep water, at whitecaps (Open Water Foam)
-    float swash     = 0.6f;      // above 0: the water runs up the beach and back (Swash, on or off)
+    bool  openFoam  = false;     // foam on the swell's crests out in deep water, at whitecaps (Open Water Foam)
+    float swash     = 0.0f;      // above 0: the water runs up the beach and back (Swash, on or off)
     // How far up the shore it goes (Swash Height): yards of height at most, and up a gentle beach 5 times that
     // along the ground. One value since 2026-10-05: swashRun (1.5) and this (0.3) were two limits on one thing.
     float swashHeight = 0.05f;   // the owner's (2026-10-05); 0.3 until then
