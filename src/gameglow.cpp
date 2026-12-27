@@ -66,6 +66,42 @@ namespace
         return t;
     }
 
+    // Normalize vkd3d-shader (Wine/Mac) disassembly to Microsoft D3DDisassemble style:
+    // strip identity ".xyzw" swizzles and collapse repeated single-channel swizzles (".xxxx" -> ".x").
+    std::string NormalizeAsm(const std::string& s)
+    {
+        std::string out;
+        out.reserve(s.size());
+        for (size_t i = 0; i < s.size(); ++i)
+        {
+            if (s[i] == '.' && i + 5 <= s.size())
+            {
+                const char next = (i + 5 < s.size()) ? s[i + 5] : '\0';
+                const bool boundary = (next == '\0' || next == ',' || next == ' ' || next == '\t' ||
+                                       next == '\r' || next == '\n');
+                if (boundary)
+                {
+                    if (s.compare(i, 5, ".xyzw") == 0)
+                    {
+                        i += 4;
+                        continue;
+                    }
+                    const char c = s[i + 1];
+                    if ((c == 'x' || c == 'y' || c == 'z' || c == 'w') &&
+                        s[i + 2] == c && s[i + 3] == c && s[i + 4] == c)
+                    {
+                        out += '.';
+                        out += c;
+                        i += 4;
+                        continue;
+                    }
+                }
+            }
+            out += s[i];
+        }
+        return out;
+    }
+
     // The composite, by its three arithmetic lines and its two samplers.
     bool IsGlowComposite(const std::string& t)
     {
@@ -121,11 +157,12 @@ namespace
         if (it != g_seen.end())
             return it->second;
         const std::string asmText = Disassemble(ps);
-        const bool glow = IsGlowComposite(asmText);
+        const std::string norm = NormalizeAsm(asmText);
+        const bool glow = IsGlowComposite(norm);
         if (glow)
             Log("gameglow: pixel shader %p is the Full Screen Glow's composite", ps);
         else
-            LogGlowCandidateMismatch(ps, asmText);
+            LogGlowCandidateMismatch(ps, norm);
         // Full: start again rather than stop remembering (matching 9904524). With a cap that refused new
         // entries, every shader past the 256th was disassembled on every draw of every frame.
         if (g_seen.size() >= kSeenMax)
