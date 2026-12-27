@@ -62,6 +62,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdint>
+#include <share.h>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
@@ -75,6 +76,8 @@ namespace
 {
     wchar_t g_iniPath[MAX_PATH] = {};
     wchar_t g_logPath[MAX_PATH] = {};
+    FILE*   g_logFile = nullptr;
+    bool    g_logDirty = false;
 
     // The attach thread and the render thread both log; one lock keeps lines whole.
     CRITICAL_SECTION g_lock;
@@ -85,6 +88,21 @@ namespace
         Guard()  { if (g_lockReady) EnterCriticalSection(&g_lock); }
         ~Guard() { if (g_lockReady) LeaveCriticalSection(&g_lock); }
     };
+
+    void LogFlushLocked()
+    {
+        if (g_logFile && g_logDirty)
+        {
+            fflush(g_logFile);
+            g_logDirty = false;
+        }
+    }
+
+    void LogFlush()
+    {
+        Guard g;
+        LogFlushLocked();
+    }
 }
 
 void Log(const char* fmt, ...)
@@ -92,15 +110,23 @@ void Log(const char* fmt, ...)
     if (!g_cfg.logEnabled)
         return;
     Guard g;
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, g_logPath, L"a") != 0 || !f)
-        return;
+    if (!g_logFile)
+    {
+        g_logFile = _wfsopen(g_logPath, L"a", _SH_DENYNO);
+        if (!g_logFile)
+            return;
+        setvbuf(g_logFile, nullptr, _IOFBF, 16384);
+    }
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(f, fmt, ap);
+    vfprintf(g_logFile, fmt, ap);
     va_end(ap);
-    fputc('\n', f);
-    fclose(f);
+    fputc('\n', g_logFile);
+    g_logDirty = true;
+    // Flush immediately before the first rendered frame so startup/attach logs appear promptly,
+    // and defer to hkPresent() / LogFlush() once rendering to avoid per-line I/O stalls.
+    if (g_frame == 0)
+        LogFlushLocked();
 }
 
 void DrawFvf(IDirect3DDevice9* dev, unsigned long* out)
@@ -1038,6 +1064,7 @@ namespace
 
     LONGLONG LogSize()
     {
+        LogFlush();
         WIN32_FILE_ATTRIBUTE_DATA fa = {};
         if (!GetFileAttributesExW(g_logPath, GetFileExInfoStandard, &fa))
             return 0;
@@ -1091,8 +1118,9 @@ namespace
         std::string text;
         {
             Guard g;
-            FILE* f = nullptr;
-            if (_wfopen_s(&f, g_logPath, L"rb") != 0 || !f)
+            LogFlushLocked();
+            FILE* f = _wfsopen(g_logPath, L"rb", _SH_DENYNO);
+            if (!f)
                 return;
             _fseeki64(f, g_clip.offset, SEEK_SET);
             char chunk[65536];
@@ -1468,6 +1496,7 @@ namespace
         else
             Log("hot reload: detached, %d of %u slots given back; this copy does nothing from now on", restored,
                 static_cast<unsigned>(slots));
+        LogFlush();
     }
 
     HRESULT STDMETHODCALLTYPE hkPresent(IDirect3DDevice9* dev, const RECT* src, const RECT* dst,
@@ -1657,6 +1686,7 @@ namespace
         if (CVarsPoll())
             BenchCancel("a control in Video > Atmosphere moved", false);
         CVarsTime();
+        LogFlush();
         ProbeClipTick();
 
         g_frame++;
@@ -4151,7 +4181,20 @@ BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID)
             wcscpy_s(logName, MAX_PATH - (logName - g_logPath), L"Logs\\comfyatmos.log");
         else
             wcscpy_s(logName, MAX_PATH - (logName - g_logPath), L"comfyatmos.log");
-        DeleteFileW(g_logPath);
+        // Preserve the previous session's log as comfyatmos.log.1 (like nampower_debug.log.1)
+        // so crash/bug logs survive an immediate relaunch.
+        if (GetFileAttributesW(g_logPath) != INVALID_FILE_ATTRIBUTES)
+        {
+            wchar_t prevLog[MAX_PATH] = {};
+            if (wcslen(g_logPath) + 2 < MAX_PATH &&
+                swprintf_s(prevLog, L"%s.1", g_logPath) > 0 &&
+                MoveFileExW(g_logPath, prevLog, MOVEFILE_REPLACE_EXISTING))
+            {
+                // Rotated cleanly.
+            }
+            else
+                DeleteFileW(g_logPath);
+        }
         // A copy loaded by the hot reload: what /atmos set in the last copy, laid over the ini as it was there.
         const std::string handed = HotTake("comfyatmos.overrides");
         for (size_t at = 0; at < handed.size();)

@@ -862,7 +862,7 @@ namespace
             if (o.listed != now)
             {
                 static int told = 0;
-                if (told < 60 && !o.parts.empty())
+                if (g_cfg.trace && told < 60 && !o.parts.empty())
                 {
                     ++told;
                     Log("shadow: object at (%.1f %.1f %.1f) left the table with %u parts: its source no longer lists it",
@@ -877,7 +877,7 @@ namespace
                 if (OverwrittenSince(it->second.rec, it->second.seq))
                 {
                     static int told = 0;
-                    if (told < 60)
+                    if (g_cfg.trace && told < 60)
                     {
                         ++told;
                         Log("shadow: object at (%.1f %.1f %.1f): part start %u dropped, its buffer written over",
@@ -1060,7 +1060,7 @@ namespace
             if (per <= 0 || nb % per != 0)
             {
                 static int told = 0;
-                if (told < 20)
+                if (g_cfg.trace && told < 20)
                 {
                     ++told;
                     Log("shadow: a batch of %u copies, %d bones, left out: its copies could not be told apart",
@@ -1085,7 +1085,7 @@ namespace
             if (o->vb != r.vb[0])
             {
                 static int told = 0;   // why a record's parts were replaced (2026-10-04): up to 60 a session
-                if (o->vb && told < 60)
+                if (g_cfg.trace && o->vb && told < 60)
                 {
                     ++told;
                     Log("shadow: object at (%.1f %.1f %.1f): its %u parts replaced by a draw from another buffer (%u "
@@ -2860,7 +2860,7 @@ namespace
                     // A big tree leaving (2026-10-03): a giant tree's shade on a bridge in Darnassus went now and
                     // then, and was hard to catch with a probe. Logged without one, up to 60 a session.
                     static int bigLogs = 0;
-                    if (e.rec.vs && !e.unit && e.rec.alphaTest && e.spread > 50.0f && bigLogs < 60)
+                    if (g_cfg.trace && e.rec.vs && !e.unit && e.rec.alphaTest && e.spread > 50.0f && bigLogs < 60)
                     {
                         ++bigLogs;
                         const float bx = e.pos[0] - player[0], by = e.pos[1] - player[1];
