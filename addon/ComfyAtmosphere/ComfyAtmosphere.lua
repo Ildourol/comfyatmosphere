@@ -1041,6 +1041,10 @@ local ENTRIES = {
 		type = "slider",
 		cvar = "comfyWaterObjectsReach",
 		dependency = { "comfyWater", "1" },
+		isEnabled = function()
+			return HasCVar("comfyWaterObjects") and (tonumber(GetCVar("comfyWaterObjects")) or 0) > 0;
+		end,
+		disabledText = "Disabled: raise Water Reflections above 0.",
 		minval = 50,
 		maxval = 1000,
 		step = 25,
@@ -1873,7 +1877,7 @@ local ENTRIES = {
 	},
 	{
 		name = "COMFYATMOSPHERE_SHADOW_SOFTNESS",
-		desc = "How soft the edges of shadows are. 0 gives sharp edges.",
+		desc = "How soft the edges of shadows are. 0 gives sharp edges; 1 uses the fast 4x4 soft-edge mode. Higher values cost more GPU time.",
 		type = "slider",
 		cvar = "comfyShadowSoftness",
 		dependency = { "comfyVolume", "1" },
@@ -4449,7 +4453,7 @@ local function WindowBuild()
 			py = py - 16;
 
 			local toggles = {
-				"comfyVolume", "comfySunShadows", "comfyMist", "comfyLamps",
+				"comfyVolume", "comfySunShadows", "comfyMist", "comfyLamps", "comfySpells",
 				"comfyRays", "comfyClouds", "comfyWater", "comfyGrass", "comfyColor",
 			};
 			for _, cvar in ipairs(toggles) do
@@ -4466,7 +4470,7 @@ local function WindowBuild()
 			hdr3:SetText("Quality Balance");
 			py = py - 18;
 
-			local sliders = { "comfyAA", "comfyVolumeQuality", "comfyShadowResolution" };
+			local sliders = { "comfyAA", "comfyVolumeQuality", "comfyShadowResolution", "comfyWaterObjects" };
 			for _, cvar in ipairs(sliders) do
 				local opt = entryByCvar[cvar];
 				if opt and HasCVar(cvar) then
