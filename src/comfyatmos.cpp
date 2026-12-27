@@ -78,6 +78,7 @@ namespace
     wchar_t g_logPath[MAX_PATH] = {};
     FILE*   g_logFile = nullptr;
     bool    g_logDirty = false;
+    bool    g_logFlushImmediate = true;
 
     // The attach thread and the render thread both log; one lock keeps lines whole.
     CRITICAL_SECTION g_lock;
@@ -125,7 +126,7 @@ void Log(const char* fmt, ...)
     g_logDirty = true;
     // Flush immediately before the first rendered frame so startup/attach logs appear promptly,
     // and defer to hkPresent() / LogFlush() once rendering to avoid per-line I/O stalls.
-    if (g_frame == 0)
+    if (g_logFlushImmediate)
         LogFlushLocked();
 }
 
@@ -1686,7 +1687,11 @@ namespace
         if (CVarsPoll())
             BenchCancel("a control in Video > Atmosphere moved", false);
         CVarsTime();
-        LogFlush();
+        {
+            Guard g;
+            g_logFlushImmediate = false;
+            LogFlushLocked();
+        }
         ProbeClipTick();
 
         g_frame++;
