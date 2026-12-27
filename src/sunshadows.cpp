@@ -1631,6 +1631,7 @@ void SunShadowsShaderList()
     if (g_cfg.sunShadows.aoEnabled && g_cfg.sunShadows.aoStrength > 0.0f)
         ShaderPrecompile("ssao_ps", kAoHlsl, "ps_3_0");
     ShaderPrecompile("sunshadows_vs", kVsHlsl, "vs_3_0");
+    ShaderPrecompile("sunshadows_f4probe", kF4ProbeHlsl, "ps_3_0");
     // The Fetch4 variant in the order DXVK gives (its gather, swizzled to D3D9's order), which the probe finds.
     for (const char* soft1 : { "0", "1" })
     {
