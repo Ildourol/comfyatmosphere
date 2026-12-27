@@ -180,6 +180,24 @@ bool GameGlowIsCopy(IDirect3DPixelShader9* ps)
     return ps && ps == g_copy;
 }
 
+// The client frees its glow shader and makes another at each zone's loading screen, and an address freed is used
+// again (2026-12-26, a red and green checker over the whole screen under water): the wave shader the client draws the
+// screen with there was made where a glow shader had been, was taken for it, and our copy drew its first texture, a
+// bump map, as the world.
+void GameGlowForget(IDirect3DPixelShader9* ps)
+{
+    if (!ps || ps == g_copy)
+        return;
+    g_seen.erase(ps);
+    for (int i = 0; i < g_rejectCount; )
+    {
+        if (g_rejectLogged[i] == ps)
+            g_rejectLogged[i] = g_rejectLogged[--g_rejectCount], g_rejectLogged[g_rejectCount] = nullptr;
+        else
+            ++i;
+    }
+}
+
 void GameGlowReset()
 {
     if (g_copy)

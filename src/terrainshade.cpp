@@ -419,6 +419,13 @@ bool TerrainShadeIsTerrain(IDirect3DPixelShader9* ps)
     return it != g_seen.end() && it->second > 0;
 }
 
+void TerrainShadeForget(IDirect3DPixelShader9* ps)
+{
+    if (!ps || IsCopy(ps))
+        return;
+    g_seen.erase(ps);
+}
+
 void TerrainShadeReset()
 {
     for (int s = 0; s < 2; ++s)

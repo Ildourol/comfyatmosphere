@@ -752,7 +752,21 @@ namespace
                 if (vb) vb->lpVtbl->Release(vb);
                 return false;
             }
-            if (FAILED(vb->lpVtbl->Lock(vb, off + d.first * stride, n * stride, &locked, D3DLOCK_READONLY)) || !locked)
+            // A dynamic buffer (the client's particles and sprites) without NOOVERWRITE makes the driver wait until
+            // the GPU has finished with it: 48 such waits a frame took 7 ms (2026-12-26). The vertices read here were
+            // written before this draw, and nothing is written, so there is nothing to wait for.
+            D3DVERTEXBUFFER_DESC vbd = {};
+            const bool haveDesc = SUCCEEDED(vb->lpVtbl->GetDesc(vb, &vbd));
+            const uint64_t lockOff = static_cast<uint64_t>(off) + static_cast<uint64_t>(d.first) * stride;
+            const uint64_t lockLen = static_cast<uint64_t>(n) * stride;
+            if (haveDesc && (lockOff >= vbd.Size || lockLen > vbd.Size - lockOff))
+            {
+                vb->lpVtbl->Release(vb);
+                return false;
+            }
+            const bool dynamic = haveDesc && (vbd.Usage & D3DUSAGE_DYNAMIC);
+            const DWORD flags = D3DLOCK_READONLY | (dynamic ? D3DLOCK_NOOVERWRITE : 0);
+            if (FAILED(vb->lpVtbl->Lock(vb, off + d.first * stride, n * stride, &locked, flags)) || !locked)
             {
                 vb->lpVtbl->Release(vb);
                 return false;
@@ -1105,39 +1119,16 @@ namespace
         dev->lpVtbl->GetRenderState(dev, D3DRS_DESTBLEND, &dst);
         if (dst != D3DBLEND_ONE)
             return;
-        EnsureFrame();
-        if (!g_haveCam)
-            return;
         if (d.vs && !g_cValid)
         {
-            // Read c28..c29 first, then complete c0..c27 and c30..c255 so GlowCentre (c2..c5, c31..c255)
-            // and tint lookup see a fully initialized g_c without dropping non-warm or texture-tinted spells.
-            if (FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 28, &g_c[28 * 4], 2)) ||
-                FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 0, g_c, 28)) ||
-                FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 30, &g_c[30 * 4], 226)))
-                return;
-            g_cValid = true;
-        }
-        ++g_projReads;
-        const ShaderInfo* sh = d.vs ? &Analyse(d.vs) : nullptr;
-        float centre[3], size = 0.0f, zSpan = 0.0f;
-        if (!GlowCentre(dev, d, sh, centre, size, &zSpan))
-            return;
-        const float dist = Len3(centre);
-        if (size < 0.15f || size > 5.5f || dist > 115.0f)
-            return;
-        if (IsUnitGroundRing(centre, size, zSpan, !d.vs))
-            return;
-        const float absPos[3] = { centre[0] + g_cam[0], centre[1] + g_cam[1], centre[2] + g_cam[2] };
-        for (const Tracked& t : g_tracked)
-        {
-            if (Dist3(absPos, t.abs) <= 4.0f)
+            // Read only c28..c29 first so the colour filter rejects most draws before fetching c0..c27 / c30..c255.
+            if (FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 28, &g_c[28 * 4], 2)))
                 return;
         }
-
+        // The colour first (2026-12-26): it costs a lookup, and turns most draws away before their vertices are read.
         float col[3] = { 1.0f, 1.0f, 1.0f };
         bool haveCol = false;
-        if (sh)
+        if (d.vs)
         {
             float tint[3];
             for (int i = 0; i < 3; ++i)
@@ -1182,6 +1173,34 @@ namespace
         const float sat  = peak > 1e-4f ? (peak - low) / peak : 0.0f;
         // Skip dim grey dust/fog puffs and neutral-white additive haze/UI draws; keep colored spells (including Holy gold).
         if (peak < 0.25f || sat < 0.18f)
+            return;
+        if (d.vs && !g_cValid)
+        {
+            // Complete the constant cache only after colour passes so GlowCentre (c2..c5, c31..c255) sees all registers.
+            if (FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 0, g_c, 28)) ||
+                FAILED(dev->lpVtbl->GetVertexShaderConstantF(dev, 30, &g_c[30 * 4], 226)))
+                return;
+            g_cValid = true;
+        }
+        // Only the draws whose vertices are read count toward the frame's limit.
+        ++g_projReads;
+        EnsureFrame();
+        if (!g_haveCam)
+            return;
+        const ShaderInfo* sh = d.vs ? &Analyse(d.vs) : nullptr;
+        float centre[3], size = 0.0f, zSpan = 0.0f;
+        if (!GlowCentre(dev, d, sh, centre, size, &zSpan))
+            return;
+        const float dist = Len3(centre);
+        if (size < 0.15f || size > 5.5f || dist > 115.0f)
+            return;
+        const float absPos[3] = { centre[0] + g_cam[0], centre[1] + g_cam[1], centre[2] + g_cam[2] };
+        for (const Tracked& t : g_tracked)
+        {
+            if (Dist3(absPos, t.abs) <= 4.0f)
+                return;
+        }
+        if (IsUnitGroundRing(centre, size, zSpan, !d.vs))
             return;
         const float norm = peak > 1.0f ? (1.0f / peak) : 1.0f;
         const float finalCol[3] = { col[0] * norm, col[1] * norm, col[2] * norm };
@@ -1747,6 +1766,13 @@ void LampsFrameEnd()
     Report();
     g_active = false;
     ClearWindow();
+}
+
+void LampsForgetShader(IDirect3DVertexShader9* vs)
+{
+    if (!vs)
+        return;
+    g_shaders.erase(vs);
 }
 
 void LampsReset()

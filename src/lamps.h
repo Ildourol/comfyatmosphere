@@ -47,4 +47,5 @@ constexpr int kLampsMax = 256;                           // the most lights gath
 int  LampsGather(const float cam[3], const D3DMATRIX& viewProj, LampLight* out, int max);
 unsigned LampsTracked();                                 // how many lights are held, for the probe
 void LampsFrameEnd();                                    // at Present: count the frame, report at the end
+void LampsForgetShader(IDirect3DVertexShader9* vs);      // a shader has just been made at this address
 void LampsReset();                                       // before Reset or a new device

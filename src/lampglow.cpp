@@ -100,10 +100,48 @@ float4 gInv1 : register(c1);
 float4 gInv2 : register(c2);
 float4 gInv3 : register(c3);
 float4 gZ    : register(c4);        // the world viewport's MinZ, 1 / (MaxZ - MinZ), -, softness^2
-float4 gM    : register(c5);        // yards the line of sight runs on past the surface, debug stage
+float4 gM    : register(c5);        // yards the line of sight runs on past the surface, debug stage, hide margin, hidden share
 #if NL > 0
 float4 gPos[NL] : register(c8);      // each light: camera-relative position, 1 / reach^2
 float4 gCol[NL] : register(c40);     // each light: colour x gain x density x fade
+float4 gVP0 : register(c72);         // rows of the camera's view-projection (camera-relative world -> clip)
+float4 gVP1 : register(c73);
+float4 gVP2 : register(c74);
+float4 gVP3 : register(c75);
+// Whether the camera can see a light (inspired by Lumenveil's visibility test via no0bi1 16eea36..70c6092).
+// Five depth taps around the lamp's projected point compare scene depth against the lamp's distance with a
+// distance-scaled margin (max(gM.z, 2% of dist)) and distance-softened ramp (max(0.25, margin)) to avoid
+// distant flicker. x: [lamps] through scale; y: openness (0 hidden, 1 visible). Off-screen lights stay unhidden.
+static const float2 kLampTaps[5] = { float2(0, 0), float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1) };
+float2 LightSeen(float3 p)
+{
+    float4 c = p.x * gVP0 + p.y * gVP1 + p.z * gVP2 + gVP3;
+    if (c.w < 0.001)
+        return float2(0.0, 1.0);
+    float2 ndc  = c.xy / c.w;
+    float2 luv  = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    float2 edge = min(luv, 1.0 - luv);
+    float  on   = saturate(min(edge.x, edge.y) * 10.0);
+    if (on <= 0.0)
+        return float2(0.0, 1.0);
+    float  dist   = length(p);
+    float  margin = max(gM.z, 0.02 * dist);
+    float  ramp   = max(0.25, margin);
+    float2 tapStep = clamp(0.075 * float2(length(float3(gVP0.x, gVP1.x, gVP2.x)), length(float3(gVP0.y, gVP1.y, gVP2.y))) / c.w,
+                           0.0015, 0.0075);
+    float open = 0.0;
+    [unroll] for (int k = 0; k < 5; ++k)
+    {
+        float2 tuv  = clamp(luv + kLampTaps[k] * tapStep, 0.001, 0.999);
+        float  d    = min(saturate((tex2Dlod(sDepth, float4(tuv, 0, 0)).r - gZ.x) * gZ.y), 0.99999);
+        float2 tn   = float2(tuv.x * 2.0 - 1.0, 1.0 - tuv.y * 2.0);
+        float4 wp   = tn.x * gInv0 + tn.y * gInv1 + d * gInv2 + gInv3;
+        float  seen = length(wp.xyz / max(wp.w, 1e-6));
+        open += saturate((seen - dist + margin + ramp) / ramp);
+    }
+    open *= 0.2;
+    return float2(on * open, lerp(1.0, open, on));
+}
 #endif
 float4 main(float2 uv : TEXCOORD0) : COLOR
 {
@@ -116,7 +154,6 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     float3 dir = P / max(len, 1e-4);
     if (gM.y > 1.5)
         return float4(saturate(len / 50.0).xxx, 0.0);                      // debug 2: distance read, white = 50 yd
-    len += gM.x;
     float3 sum = 0.0;
     // Unrolled: a loop indexes the arrays by comparing against every element, 32 compares a light. And
     // with no break: an early break after the last light compiled so that the first light's glow was lost,
@@ -131,8 +168,14 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         [branch] if (w > 0.0)
         {
             float rh = rsqrt(max(h2, 1e-6));
-            float g  = (atan((len - t0) * rh) + atan(t0 * rh)) * rh;
-            sum += gCol[i].rgb * (g * w * w);
+            float2 sn = gM.z > 0.0 ? LightSeen(p) : float2(1.0, 1.0);
+            float g  = (atan((len + gM.x * sn.x - t0) * rh) + atan(t0 * rh)) * rh;
+            // Apply wall occlusion only where this pixel's surface sits 0.5..3.5 yd in front of the lamp, so
+            // passing foreground characters further in front don't kill the whole fog glow.
+            float behind = t0 - len;
+            float near   = saturate(behind * 2.0) * saturate((3.5 - behind) * (1.0 / 3.0));
+            float keep   = 1.0 - (1.0 - sn.y) * (1.0 - gM.w) * near;
+            sum += gCol[i].rgb * (g * w * w * keep);
         }
     }
 #endif
@@ -958,8 +1001,9 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     pc[17] = (maxZ - minZ) > 1e-6f ? 1.0f / (maxZ - minZ) : 1.0f;
     pc[18] = 0.0f;
     pc[19] = l.softness * l.softness;
-    pc[20] = l.through; pc[21] = static_cast<float>(l.debug); pc[22] = pc[23] = 0.0f;
+    pc[20] = l.through; pc[21] = static_cast<float>(l.debug); pc[22] = 0.25f; pc[23] = 0.05f;
     d->SetPixelShaderConstantF(dev, 0, pc, 6);
+    d->SetPixelShaderConstantF(dev, 72, &camVP.m[0][0], 4);   // for LightSeen
 
     const float half[4] = { -1.0f / td.Width, 1.0f / td.Height, 0.0f, 0.0f };
     d->SetVertexShaderConstantF(dev, 0, half, 1);
