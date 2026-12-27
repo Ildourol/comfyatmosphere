@@ -78,6 +78,7 @@
 #include "terrainshade.h"
 #include "mapterrain.h"
 #include "mapm2.h"
+#include "pose_search.h"
 #include "water.h"
 #include "shadercache.h"
 
@@ -693,6 +694,17 @@ namespace
         unsigned rng = 0x9E3779B9u;
         std::vector<Obs> prevObs;        // the last drawn frame's, to tell a slow turn from a fast one
         double   prevAt = -1.0, searchedAt = -1.0;
+        double   searchEvery = 0.5;      // seconds between full searches: doubled after each miss up to 8 s
+        PoseSearch search;
+        std::vector<Obs> searchObs, searchPrevObs;
+        double   searchAt = 0.0, searchPreviousAt = 0.0;
+        const M2Anim* searchModel = nullptr;
+        // ABA hardening: verify model identity/layout and VB alongside searchModel pointer.
+        std::string searchModelName;
+        const void* searchVb = nullptr;
+        size_t   searchBoneCount = 0;
+        size_t   searchSeqCount = 0;
+        float    searchSize = 0.0f;
         float    syncErr = -1.0f;        // the probe: the last match's error, matches, full searches
         unsigned syncs = 0, searches = 0;
     };
@@ -733,12 +745,28 @@ namespace
         if (r.tex0)   r.tex0->lpVtbl->AddRef(r.tex0);
     }
 
+    void ResetObjSearch(ObjRec& o)
+    {
+        o.search.Cancel();
+        o.searchObs.clear();
+        o.searchPrevObs.clear();
+        o.searchModel = nullptr;
+        o.searchModelName.clear();
+        o.searchVb = nullptr;
+        o.searchBoneCount = 0;
+        o.searchSeqCount = 0;
+        o.searchSize = 0.0f;
+        o.searchAt = 0.0;
+        o.searchPreviousAt = 0.0;
+    }
+
     void ClearObjParts(ObjRec& o)
     {
         for (auto& kv : o.parts)
             ReleaseRec(kv.second.rec);
         o.parts.clear();
         o.anims.clear();
+        ResetObjSearch(o);
     }
 
     void ClearObjects()
@@ -750,7 +778,9 @@ namespace
 
     // Render-thread scratch. Each placement writes ok before any read and
     // only successful placements expose their matrix and position.
-    struct Placed { bool ok; D3DMATRIX absolute; float pos[3]; };
+    // list: the cache's entries for the draw's key, found once in the claims (perf, 2026-10-21);
+    // a pointer to an unordered_map value stays valid while the map grows.
+    struct Placed { bool ok; D3DMATRIX absolute; float pos[3]; std::vector<Entry>* list; };
     std::vector<Placed> g_placements;
     std::vector<float> g_evictDistances;
 
@@ -1267,6 +1297,26 @@ namespace
 
     void AnimateObjects(double now)
     {
+        // Shared 1 ms budget across local downhill walks and resumable PoseSearch steps.
+        // At most one search is active/stepped per frame (preserving 15c6393 cap).
+        const double searchDeadline = Now() + 0.001;
+        auto advanceClock = [&](ObjRec& o, const M2Anim& m)
+        {
+            if (!o.timed)
+                return;
+            const float elapsed = static_cast<float>((now - o.clockAt) * 1000.0);
+            o.clockAt = now;
+            if (!AdvancePoseClock(m.seqs, o.seq, o.ms, elapsed,
+                                  [&](int q) { return NextSeq(m, o, q); }))
+            {
+                if (o.seq < 0 || static_cast<size_t>(o.seq) >= m.seqs.size())
+                {
+                    o.timed = false;
+                    return;
+                }
+                o.ms = static_cast<float>(m.seqs[o.seq].start);
+            }
+        };
         auto updateUnseen = [&](ObjRec& o, const M2Anim& m)
         {
             if (!o.timed)
@@ -1299,25 +1349,37 @@ namespace
                 }
             }
         };
+        auto writePartClocks = [&](ObjRec& o)
+        {
+            for (auto& kv : o.parts)
+                if (kv.second.lastSeen == now)
+                {
+                    ObjRec::PartAnim& pa = o.anims[kv.first];
+                    pa.seq = o.timed ? o.seq : -1;
+                    pa.ms = o.ms;
+                }
+        };
         auto finishNoSearch = [&](ObjRec& o, float err, const std::vector<ObjRec::Obs>& obs)
         {
             o.syncErr = err;
             o.timed = false;
             o.prevObs = obs;
             o.prevAt = now;
-            for (auto& kv : o.parts)
-                if (kv.second.lastSeen == now)
-                {
-                    ObjRec::PartAnim& pa = o.anims[kv.first];
-                    pa.seq = -1;
-                    pa.ms = o.ms;
-                }
+            writePartClocks(o);
         };
-        // At most one full pose search per frame: pick the most overdue object (smallest searchedAt)
-        // so multiple units entering view or desyncing together cannot stack into 20-31 ms spikes.
+        // At most one active/new resumable search per frame: resume an existing active search first,
+        // else pick the most overdue eligible object (smallest searchedAt) so multiple units entering
+        // view or desyncing together cannot stack into 20-31 ms spikes.
+        size_t activeIdx = g_objects.size();
+        const M2Anim* activeM = nullptr;
+        float activeErr = 1e9f;
+        float activeSeedMs = 0.0f;
+        std::vector<ObjRec::Obs> activeObs;
+
         size_t searchIdx = g_objects.size();
         const M2Anim* searchM = nullptr;
         float searchErr = 1e9f;
+        float searchSeedMs = 0.0f;
         double searchAt = 1e30;
         std::vector<ObjRec::Obs> searchObs;
         for (size_t oi = 0; oi < g_objects.size(); ++oi)
@@ -1328,19 +1390,21 @@ namespace
             const M2Anim* m = ObjAnim(o);
             if (!m || m->seqs.empty())
                 continue;
-            // The clock runs on.
-            if (o.timed)
+            advanceClock(o, *m);
+            const std::string* modelName = o.kind == 1 ? &o.model : MapGameObjectModel(o.display);
+            if (o.search.Active())
             {
-                o.ms += static_cast<float>((now - o.clockAt) * 1000.0);
-                o.clockAt = now;
-                for (int n = 0; n < 8 && o.ms > static_cast<float>(m->seqs[o.seq].end); ++n)
-                {
-                    const float over = o.ms - static_cast<float>(m->seqs[o.seq].end);
-                    o.seq = NextSeq(*m, o, o.seq);
-                    o.ms = static_cast<float>(m->seqs[o.seq].start) + over;
-                }
-                if (o.ms > static_cast<float>(m->seqs[o.seq].end))
-                    o.ms = static_cast<float>(m->seqs[o.seq].start);
+                const bool valid =
+                    o.searchModel == m &&
+                    o.searchVb == o.vb &&
+                    modelName && o.searchModelName == *modelName &&
+                    o.searchBoneCount == m->bones.size() &&
+                    o.searchSeqCount == m->seqs.size() &&
+                    o.searchSize == m->size &&
+                    o.search.spans.size() == m->seqs.size() &&
+                    now - o.searchAt <= 5.0;
+                if (!valid)
+                    ResetObjSearch(o);
             }
             // The pose the client drew this frame, if it drew the object.
             std::vector<ObjRec::Obs> obs;
@@ -1381,8 +1445,9 @@ namespace
             }
             if (!obs.empty())
             {
+                const bool withinBudget = Now() < searchDeadline;
                 int bestSeq = -1;
-                float bestMs = 0.0f, bestErr = 1e9f;
+                float bestMs = o.ms, bestErr = 1e9f;
                 const auto consider = [&](int q, float t, float e) {
                     if (e < bestErr)
                     {
@@ -1391,13 +1456,8 @@ namespace
                         bestMs = t;
                     }
                 };
-                if (o.timed)   // near where the clock says
+                if (o.timed && withinBudget)   // near where the clock says
                 {
-                    // Downhill from the clock in 2 ms steps, each way while the error falls (2026-10-07, perf-1).
-                    // The whole 300 ms window, 151 times up to 12 bone chains a frame for each object, was a
-                    // quarter of the shadow pipeline's CPU in Elwynn (0.5 ms). The clock is seldom more than a
-                    // step or two off, so the walk takes three to five. It falls back to the window when it ends
-                    // on no match.
                     const M2Anim::Sequence& q = m->seqs[o.seq];
                     const float lo = (std::max)(static_cast<float>(q.start), o.ms - 150.0f);
                     const float hi = (std::min)(static_cast<float>(q.end), o.ms + 150.0f);
@@ -1406,99 +1466,186 @@ namespace
                         const float t0 = (std::min)((std::max)(o.ms, lo), hi);
                         const float e0 = ObsError(*m, obs, o.seq, t0);
                         consider(o.seq, t0, e0);
-                        for (float dir = -2.0f; dir <= 2.0f; dir += 4.0f)
+                        // A clock this close needs no walk (perf, 2026-10-21): within a twentieth of kSyncErr.
+                        if (e0 > kSyncErr * 0.05f)
                         {
-                            float last = e0;
-                            for (float t = t0 + dir; t >= lo && t <= hi; t += dir)
+                            for (float dir = -2.0f; dir <= 2.0f; dir += 4.0f)
                             {
-                                const float e = ObsError(*m, obs, o.seq, t);
-                                consider(o.seq, t, e);
-                                if (e >= last)
-                                    break;
-                                last = e;
+                                float last = e0;
+                                for (float t = t0 + dir; t >= lo && t <= hi && Now() < searchDeadline; t += dir)
+                                {
+                                    const float e = ObsError(*m, obs, o.seq, t);
+                                    consider(o.seq, t, e);
+                                    if (e >= last)
+                                        break;
+                                    last = e;
+                                }
                             }
                         }
-                        if (bestErr > kSyncErr)
-                            for (float t = lo; t <= hi; t += 2.0f)
-                                consider(o.seq, t, ObsError(*m, obs, o.seq, t));
+                        // The 151-sample local window resumes across frames via PoseSearch before global fallback.
                     }
                 }
-                if (bestErr > kSyncErr && now - o.searchedAt > 0.5)   // deferred: at most one full search per frame
-                {
-                    if (o.searchedAt < searchAt)
-                    {
-                        if (searchIdx < g_objects.size())
-                            finishNoSearch(g_objects[searchIdx], searchErr, searchObs);
-                        searchIdx = oi;
-                        searchM = m;
-                        searchErr = bestErr;
-                        searchAt = o.searchedAt;
-                        searchObs = std::move(obs);
-                    }
-                    else
-                    {
-                        finishNoSearch(o, bestErr, obs);
-                    }
-                    continue;
-                }
-                o.syncErr = bestErr;
                 if (bestSeq >= 0 && bestErr <= kSyncErr)
                 {
+                    if (o.search.Active())
+                        ResetObjSearch(o);
+                    o.searchEvery = 0.5;
+                    o.syncErr = bestErr;
                     o.timed = true;
                     o.seq = bestSeq;
                     o.ms = bestMs;
                     o.clockAt = now;
                     ++o.syncs;
+                    o.prevObs = std::move(obs);
+                    o.prevAt = now;
+                    writePartClocks(o);
+                }
+                else if (o.search.Active())
+                {
+                    if (activeIdx == g_objects.size())
+                    {
+                        if (searchIdx < g_objects.size())
+                        {
+                            finishNoSearch(g_objects[searchIdx], searchErr, searchObs);
+                            updateUnseen(g_objects[searchIdx], *searchM);
+                            searchIdx = g_objects.size();
+                            searchM = nullptr;
+                        }
+                        activeIdx = oi;
+                        activeM = m;
+                        activeErr = bestErr;
+                        activeSeedMs = bestMs;
+                        activeObs = std::move(obs);
+                        continue;
+                    }
+                }
+                else if (!withinBudget)
+                {
+                    // Budget already spent: keep existing o.timed state until next frame.
+                    updateUnseen(o, *m);
+                    continue;
+                }
+                else if (activeIdx == g_objects.size() && now - o.searchedAt > o.searchEvery)
+                {
+                    if (o.searchedAt < searchAt)
+                    {
+                        if (searchIdx < g_objects.size())
+                        {
+                            finishNoSearch(g_objects[searchIdx], searchErr, searchObs);
+                            updateUnseen(g_objects[searchIdx], *searchM);
+                        }
+                        searchIdx = oi;
+                        searchM = m;
+                        searchErr = bestErr;
+                        searchSeedMs = bestMs;
+                        searchAt = o.searchedAt;
+                        searchObs = std::move(obs);
+                    }
+                    else
+                        finishNoSearch(o, bestErr, obs);
+                    if (searchIdx == oi)
+                        continue;
                 }
                 else
-                    o.timed = false;
-                o.prevObs = obs;
-                o.prevAt = now;
-                for (auto& kv : o.parts)
-                    if (kv.second.lastSeen == now)
-                    {
-                        ObjRec::PartAnim& pa = o.anims[kv.first];
-                        pa.seq = o.timed ? o.seq : -1;
-                        pa.ms = o.ms;
-                    }
+                    finishNoSearch(o, bestErr, obs);
             }
             updateUnseen(o, *m);
         }
-        if (searchIdx < g_objects.size() && searchM)
+        const bool hadActive = activeIdx < g_objects.size();
+        const size_t chosenIdx = hadActive ? activeIdx : searchIdx;
+        if (chosenIdx < g_objects.size())
         {
-            ObjRec& o = g_objects[searchIdx];
-            const M2Anim* m = searchM;
-            o.searchedAt = now;
-            ++o.searches;
-            const bool prev = !o.prevObs.empty() && now - o.prevAt < 0.5;
-            const float dt = static_cast<float>((now - o.prevAt) * 1000.0);
+            ObjRec& o = g_objects[chosenIdx];
+            const M2Anim* m = hadActive ? activeM : searchM;
+            float bestErr = hadActive ? activeErr : searchErr;
+            const float seedMs = hadActive ? activeSeedMs : searchSeedMs;
+            std::vector<ObjRec::Obs>& obs = hadActive ? activeObs : searchObs;
             int bestSeq = -1;
-            float bestMs = 0.0f, bestErr = 1e9f;
-            const auto consider = [&](int q, float t, float e) {
-                if (e < bestErr)
-                {
-                    bestErr = e;
-                    bestSeq = q;
-                    bestMs = t;
-                }
-            };
-            const auto both = [&](int q, float t) {
-                float e = ObsError(*m, searchObs, q, t);
-                if (prev && t - dt >= static_cast<float>(m->seqs[q].start))
-                    e = 0.5f * (e + ObsError(*m, o.prevObs, q, t - dt));
-                return e;
-            };
-            for (size_t q = 0; q < m->seqs.size(); ++q)
-                for (float t = static_cast<float>(m->seqs[q].start); t <= static_cast<float>(m->seqs[q].end);
-                     t += 10.0f)
-                    consider(static_cast<int>(q), t, both(static_cast<int>(q), t));
-            if (bestSeq >= 0)
+            float bestMs = 0.0f;
+            double matchAt = now;
+
+            if (!o.search.Active())
             {
-                const int q = bestSeq;
-                const float mid = bestMs;
-                for (float t = mid - 10.0f; t <= mid + 10.0f; t += 1.0f)
-                    if (t >= static_cast<float>(m->seqs[q].start) && t <= static_cast<float>(m->seqs[q].end))
-                        consider(q, t, both(q, t));
+                if (Now() >= searchDeadline)
+                {
+                    updateUnseen(o, *m);
+                    return;
+                }
+                const std::string* modelName = o.kind == 1 ? &o.model : MapGameObjectModel(o.display);
+                o.searchedAt = now;
+                ++o.searches;
+                o.searchAt = now;
+                o.searchPreviousAt = o.prevAt;
+                o.searchObs = obs;
+                o.searchPrevObs = o.prevObs;
+                o.searchModel = m;
+                o.searchModelName = modelName ? *modelName : std::string();
+                o.searchVb = o.vb;
+                o.searchBoneCount = m->bones.size();
+                o.searchSeqCount = m->seqs.size();
+                o.searchSize = m->size;
+                std::vector<PoseSearchSpan> spans;
+                spans.reserve(m->seqs.size());
+                for (const auto& q : m->seqs)
+                    spans.push_back({ static_cast<double>(q.start), static_cast<double>(q.end) });
+                if (o.timed && o.seq >= 0 && static_cast<size_t>(o.seq) < m->seqs.size())
+                {
+                    const auto& q = m->seqs[o.seq];
+                    o.search.BeginLocal(std::move(spans), o.seq,
+                        (std::max)(static_cast<double>(q.start), static_cast<double>(o.ms - 150.0f)),
+                        (std::min)(static_cast<double>(q.end), static_cast<double>(o.ms + 150.0f)),
+                        seedMs, bestErr, kSyncErr);
+                }
+                else
+                    o.search.Begin(std::move(spans));
+            }
+            if (o.search.Active())
+            {
+                const bool previous = !o.searchPrevObs.empty() && o.searchAt - o.searchPreviousAt < 0.5;
+                const float dt = static_cast<float>((o.searchAt - o.searchPreviousAt) * 1000.0);
+                const auto evaluate = [&](int q, float t) {
+                    float error = ObsError(*m, o.searchObs, q, t);
+                    if (!o.search.Local() && previous && t - dt >= static_cast<float>(m->seqs[q].start))
+                        error = 0.5f * (error + ObsError(*m, o.searchPrevObs, q, t - dt));
+                    return error;
+                };
+                const bool complete = o.search.Step(evaluate, [&]() { return Now() < searchDeadline; });
+                if (complete && Now() < searchDeadline)
+                {
+                    bestSeq = o.search.bestSequence;
+                    bestMs = o.search.bestTime;
+                    bestErr = o.search.bestError;
+                    matchAt = o.searchAt;
+                    const unsigned evals = o.search.evaluations;
+                    const double age = now - o.searchAt;
+                    // Test the candidate against today's pose before committing a historical result.
+                    if (bestSeq >= 0 && bestErr <= kSyncErr)
+                    {
+                        int projectedSeq = bestSeq;
+                        float projectedMs = bestMs;
+                        const unsigned originalRng = o.rng;
+                        const bool inRange = AdvancePoseClock(m->seqs, projectedSeq, projectedMs,
+                            static_cast<float>((now - matchAt) * 1000.0),
+                            [&](int q) { return NextSeq(*m, o, q); });
+                        if (inRange && ObsError(*m, obs, projectedSeq, projectedMs) <= kSyncErr)
+                        {
+                            bestSeq = projectedSeq;
+                            bestMs = projectedMs;
+                            matchAt = now;
+                        }
+                        else
+                        {
+                            o.rng = originalRng;
+                            bestErr = 1e9f;
+                        }
+                    }
+                    // c4da49c: reset backoff on match, else double up to 8 s.
+                    o.searchEvery = bestSeq >= 0 && bestErr <= kSyncErr ? 0.5 : (std::min)(8.0, o.searchEvery * 2.0);
+                    if (FrameLogRunning())
+                        Log("framelog: animation search completed across frames, %u evaluations, age %.3f s, kind %d display %u model %s, error %.5f",
+                            evals, age, o.kind, o.display, o.model.c_str(), bestErr);
+                    ResetObjSearch(o);
+                }
             }
             o.syncErr = bestErr;
             if (bestSeq >= 0 && bestErr <= kSyncErr)
@@ -1506,20 +1653,15 @@ namespace
                 o.timed = true;
                 o.seq = bestSeq;
                 o.ms = bestMs;
-                o.clockAt = now;
+                o.clockAt = matchAt;
+                advanceClock(o, *m);
                 ++o.syncs;
             }
             else
                 o.timed = false;
-            o.prevObs = std::move(searchObs);
+            o.prevObs = std::move(obs);
             o.prevAt = now;
-            for (auto& kv : o.parts)
-                if (kv.second.lastSeen == now)
-                {
-                    ObjRec::PartAnim& pa = o.anims[kv.first];
-                    pa.seq = o.timed ? o.seq : -1;
-                    pa.ms = o.ms;
-                }
+            writePartClocks(o);
             updateUnseen(o, *m);
         }
     }
@@ -2246,6 +2388,7 @@ namespace
         {
             Rec& r = g_frame[fi];
             placed[fi].ok = false;
+            placed[fi].list = nullptr;
             // The client draws the sky and the far horizon with cameras and depth slices of their own.
             // Taken out of the camera with the WORLD camera, such a draw lands in the wrong place at the
             // wrong scale: in the shadow map, a huge caster near the sun that covered a third of the map
@@ -2385,6 +2528,7 @@ namespace
             const Rec& r = g_frame[fi];
             const Key k = { r.vb[0], r.ib, r.vs, r.baseVertex, r.minIndex, r.numVertices, r.startIndex, r.primCount };
             auto it = g_cache.find(k);
+            placed[fi].list = it == g_cache.end() ? nullptr : &it->second;
             if (it == g_cache.end())
                 continue;
             Entry* nearest = nullptr;
@@ -2413,8 +2557,10 @@ namespace
             e.absolute = placed[fi].absolute;
             float pos[3] = { placed[fi].pos[0], placed[fi].pos[1], placed[fi].pos[2] };
 
-            const Key k = { r.vb[0], r.ib, r.vs, r.baseVertex, r.minIndex, r.numVertices, r.startIndex, r.primCount };
-            std::vector<Entry>& list = g_cache[k];
+            std::vector<Entry>* known = placed[fi].list;
+            std::vector<Entry>& list = known ? *known
+                                             : g_cache[Key{ r.vb[0], r.ib, r.vs, r.baseVertex, r.minIndex, r.numVertices,
+                                                            r.startIndex, r.primCount }];
             Entry* best = nullptr;
             float  bestD2 = kMatchRadius * kMatchRadius;
             for (Entry& cand : list)
@@ -2927,7 +3073,8 @@ namespace
     IDirect3DSurface9*    g_depthSurf = nullptr;
     IDirect3DSurface9*    g_colour    = nullptr;   // a render target has to be bound; nothing is written to it
     // A map kept from its last drawing ([shadow] keepStill): what it was drawn from, and when.
-    struct KeptMap { bool ok = false; unsigned long long hash = 0; D3DMATRIX m = {}; double at = 0.0; };
+    constexpr int kKeepPoseEvery = 3;   // perf-2 5936bfb: redraw pose-only changes 1 in 3 chances
+    struct KeptMap { bool ok = false; unsigned long long hash = 0, pose = 0; int poseHeld = 0; D3DMATRIX m = {}; double at = 0.0; };
     KeptMap               g_kept[7];
     unsigned              g_keptPasses = 0;        // passes kept, for the probe
     UINT                  g_size      = 0;
@@ -4306,15 +4453,19 @@ void ShadowWorldEnded(IDirect3DDevice9* dev)
     // The cache's entries and the object table's parts (2026-10-04), listed once for the seven passes, with
     // whether each goes to the leaves (2026-10-06): the list was built again for each pass, and isLeaf asked
     // for each entry in each.
-    struct ReplayItem { const Entry* e; bool leaf; };
+    // obj: a part of the object table's; objMoves: its model animates (perf-2 2712968, for the keep test).
+    struct ReplayItem { const Entry* e; bool leaf; bool obj; bool objMoves; };
     static std::vector<ReplayItem> replayList;
     replayList.clear();
     for (const auto& kv : g_cache)
         for (const Entry& e : kv.second)
-            replayList.push_back({ &e, doLeaves && isLeaf(e) });
+            replayList.push_back({ &e, doLeaves && isLeaf(e), false, false });
     for (const ObjRec& o : g_objects)
+    {
+        const M2Anim* anim = o.parts.empty() ? nullptr : ObjAnim(o);
         for (const auto& kv : o.parts)
-            replayList.push_back({ &kv.second, doLeaves && isLeaf(kv.second) });
+            replayList.push_back({ &kv.second, doLeaves && isLeaf(kv.second), true, anim && anim->moves });
+    }
     // Sort by (vs, vb, ib, tex0) so per-pass state-diff tracking hits consecutive draws.
     std::sort(replayList.begin(), replayList.end(), [](const ReplayItem& a, const ReplayItem& b) {
         const Rec& ra = a.e->rec;
@@ -4422,50 +4573,91 @@ void ShadowWorldEnded(IDirect3DDevice9* dev)
     if (s.keepStill && (leafPass || terrPass))
     {
         // Eight bytes a step: a model's bones are up to 4 KB, and a byte a step cost 0.15 ms a frame in Elwynn.
-        unsigned long long h = 1469598103934665603ull;
-        const auto mix = [&h](const void* data, size_t bytes) {
+        // Two hashes (perf-2 5936bfb/2712968): geometry + quantized place (h) and animated poses (hp),
+        // summed additively per entry so draw order and buffer/entry addresses do not matter.
+        unsigned long long h = 1469598103934665603ull, hp = h;
+        const auto mixInto = [](unsigned long long& acc, const void* data, size_t bytes) {
             const unsigned char* b = static_cast<const unsigned char*>(data);
             size_t i = 0;
             for (; i + 8 <= bytes; i += 8)
             {
                 unsigned long long w;
                 memcpy(&w, b + i, 8);
-                h = (h ^ w) * 1099511628211ull;
-                h ^= h >> 29;
+                acc = (acc ^ w) * 1099511628211ull;
+                acc ^= acc >> 29;
             }
             for (; i < bytes; ++i)
-                h = (h ^ b[i]) * 1099511628211ull;
+                acc = (acc ^ b[i]) * 1099511628211ull;
+        };
+        const auto quant = [](float v, float scale) -> int {
+            if (!std::isfinite(v)) return 0;
+            const float sv = v * scale;
+            if (sv > 1e9f) return 1000000000;
+            if (sv < -1e9f) return -1000000000;
+            return static_cast<int>(floorf(sv + 0.5f));
         };
         const unsigned files = MapFilesVersion();
-        mix(&files, sizeof(files));
-        mix(&s.leafAlpha, sizeof(s.leafAlpha));
+        mixInto(h, &files, sizeof(files));
+        mixInto(h, &s.leafAlpha, sizeof(s.leafAlpha));
+        unsigned long long sumSet = 0, sumPlace = 0, sumPose = 0;
         for (const ReplayItem& item : replayList)
         {
             if (!wants(item, false))
                 continue;
             const Entry& e = *item.e;
             const Rec& r = e.rec;
-            const void* ids[] = { item.e, r.vb[0], r.vb[1], r.ib, r.vs, r.decl, r.tex0 };
-            mix(ids, sizeof(ids));
-            const UINT nums[] = { r.vbOffset[0], r.startIndex, r.primCount, static_cast<UINT>(r.baseVertex), r.fvf,
+            // Skip unsettled non-moving entries (perf-2 2712968): transient batches/parts wait for the next redraw.
+            if (e.drawnFor < kSettled && !e.mobile && !e.drifts)
+                continue;
+            // Geometry by counts rather than buffer/entry pointers (perf-2 5936bfb/2712968).
+            const void* ids[] = { r.vs, r.decl, r.tex0 };
+            const UINT nums[] = { r.numVertices, r.vbStride[0], r.primCount, static_cast<UINT>(r.prim), r.fvf,
                                   r.alphaTest, r.alphaRef, r.alphaFunc };
-            mix(nums, sizeof(nums));
-            mix(&e.absolute, sizeof(e.absolute));
-            if (r.vs && !e.consts.empty())
-                mix(e.consts.data(), (std::min)(e.consts.size() / 4, static_cast<size_t>((std::max)(r.nregsOwn, 34u))) * 16);
+            int q[12] = {};
+            if (item.obj)
+                for (int j = 0; j < 3; ++j)
+                    q[9 + j] = quant(e.pos[j], 16.0f);
+            else
+            {
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        q[i * 3 + j] = quant(e.absolute.m[i][j], 1024.0f);
+                for (int j = 0; j < 3; ++j)
+                    q[9 + j] = quant(e.absolute.m[3][j], 16.0f);
+            }
+            unsigned long long gs = 1469598103934665603ull, gp = gs, gq = gs;
+            mixInto(gs, ids, sizeof(ids));
+            mixInto(gs, nums, sizeof(nums));
+            gp = gs;
+            mixInto(gp, q, sizeof(q));
+            sumSet += gs * 0x9E3779B97F4A7C15ull + (gs >> 31);
+            sumPlace += gp * 0xC2B2AE3D27D4EB4Full + (gp >> 29);
+            if (r.vs && !e.consts.empty() && (!item.obj || item.objMoves))
+            {
+                mixInto(gq, q, sizeof(q));
+                mixInto(gq, e.consts.data(),
+                        (std::min)(e.consts.size() / 4, static_cast<size_t>((std::max)(r.nregsOwn, 34u))) * 16);
+                sumPose += gq * 0x165667B19E3779F9ull + (gq >> 33);
+            }
         }
+        mixInto(h, &sumSet, sizeof(sumSet));
+        mixInto(h, &sumPlace, sizeof(sumPlace));
+        mixInto(hp, &sumPose, sizeof(sumPose));
         KeptMap& k = g_kept[pass];
         bool same = k.ok && k.hash == h && now - k.at < 1.0;
         for (int i = 0; i < 4 && same; ++i)
             for (int j = 0; j < 4 && same; ++j)
                 same = fabsf(k.m.m[i][j] - passAbsToSun.m[i][j]) <= (i == 3 ? 1e-4f : 1e-6f);
-        if (same)
+        // Pose-only changes redraw every kKeepPoseEvery-th chance (perf-2 5936bfb).
+        if (same && (k.pose == hp || ++k.poseHeld < kKeepPoseEvery))
         {
             ++g_keptPasses;
             continue;
         }
         k.ok = true;
         k.hash = h;
+        k.pose = hp;
+        k.poseHeld = 0;
         k.m = passAbsToSun;
         k.at = now;
     }
