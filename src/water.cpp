@@ -2328,6 +2328,111 @@ float4 main(float2 vpos : VPOS) : COLOR
         return true;
     }
 
+    const char* kCopyDepthHlsl = R"HLSL(
+sampler2D z : register(s0);
+float4 main(float2 uv : TEXCOORD0) : COLOR { return tex2D(z, uv).rrrr; }
+)HLSL";
+    IDirect3DPixelShader9* g_copyDepthPS = nullptr;
+    IDirect3DStateBlock9*  g_copyState   = nullptr;
+    bool                   g_shaderCopy  = false;
+
+    // Fallback for backends (e.g. macOS mtld3d) that reject StretchRect(INTZ -> INTZ)
+    // with D3DERR_INVALIDCALL (0x8876086C). Copies single-sample INTZ depth into a
+    // float colour render target (R32F, or A32B32G32R32F fallback) via a fullscreen quad.
+    bool DrawUnderDepth(IDirect3DDevice9* dev, IDirect3DSurface9* depth)
+    {
+        IDirect3DTexture9* source = DepthSurfaceTexture(depth);
+        if (!source)
+            return false;
+        auto* v = dev->lpVtbl;
+        if (!g_copyDepthPS)
+        {
+            OgBlob* code = Compile(kCopyDepthHlsl, "water_copy_depth", "ps_2_0");
+            if (!code)
+                return false;
+            const HRESULT hr = v->CreatePixelShader(
+                dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_copyDepthPS);
+            SafeRelease(code);
+            if (FAILED(hr))
+                return false;
+        }
+        if (!g_shaderCopy)
+        {
+            IDirect3DTexture9* tex = nullptr;
+            IDirect3DSurface9* surf = nullptr;
+            D3DFORMAT chosen = D3DFMT_UNKNOWN;
+            for (D3DFORMAT fmt : { D3DFMT_R32F, D3DFMT_A32B32G32R32F })
+            {
+                if (SUCCEEDED(v->CreateTexture(dev, g_underW, g_underH, 1, D3DUSAGE_RENDERTARGET, fmt,
+                                               D3DPOOL_DEFAULT, &tex, nullptr)))
+                {
+                    if (SUCCEEDED(tex->lpVtbl->GetSurfaceLevel(tex, 0, &surf)))
+                    {
+                        chosen = fmt;
+                        break;
+                    }
+                    SafeRelease(tex);
+                }
+            }
+            if (!tex || !surf)
+                return false;
+            SafeRelease(g_underSurf);
+            SafeRelease(g_under);
+            g_under = tex;
+            g_underSurf = surf;
+            g_shaderCopy = true;
+            Log("water: using single-sample INTZ to %s shader copy after depth StretchRect failed",
+                chosen == D3DFMT_R32F ? "R32F" : "A32B32G32R32F");
+        }
+
+        IDirect3DSurface9* rt = nullptr;
+        if (FAILED(v->GetRenderTarget(dev, 0, &rt)) || !rt)
+            return false;
+        const HRESULT capture = g_copyState ? g_copyState->lpVtbl->Capture(g_copyState)
+                                            : v->CreateStateBlock(dev, D3DSBT_ALL, &g_copyState);
+        if (FAILED(capture))
+        {
+            SafeRelease(rt);
+            return false;
+        }
+        bool ok = SUCCEEDED(v->SetDepthStencilSurface(dev, nullptr)) &&
+                  SUCCEEDED(v->SetRenderTarget(dev, 0, g_underSurf)) &&
+                  SUCCEEDED(v->SetVertexShader(dev, nullptr)) &&
+                  SUCCEEDED(v->SetFVF(dev, D3DFVF_XYZRHW | D3DFVF_TEX1)) &&
+                  SUCCEEDED(v->SetPixelShader(dev, g_copyDepthPS)) &&
+                  SUCCEEDED(v->SetTexture(dev, 0, reinterpret_cast<IDirect3DBaseTexture9*>(source)));
+        if (ok)
+        {
+            for (D3DRENDERSTATETYPE rs : { D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_STENCILENABLE, D3DRS_FOGENABLE,
+                                           D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE, D3DRS_SCISSORTESTENABLE,
+                                           D3DRS_SRGBWRITEENABLE, D3DRS_CLIPPLANEENABLE })
+                v->SetRenderState(dev, rs, 0);
+            v->SetRenderState(dev, D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED);
+            v->SetRenderState(dev, D3DRS_MULTISAMPLEMASK, 0xffffffffu);
+            v->SetRenderState(dev, D3DRS_FILLMODE, D3DFILL_SOLID);
+            v->SetRenderState(dev, D3DRS_CULLMODE, D3DCULL_NONE);
+            v->SetSamplerState(dev, 0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+            v->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+            v->SetSamplerState(dev, 0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+            v->SetSamplerState(dev, 0, D3DSAMP_SRGBTEXTURE, 0);
+            const float x = static_cast<float>(g_underW) - 0.5f;
+            const float y = static_cast<float>(g_underH) - 0.5f;
+            const float quad[4][6] = {
+                { -0.5f, -0.5f, 0.0f, 1.0f, 0.0f, 0.0f },
+                {     x, -0.5f, 0.0f, 1.0f, 1.0f, 0.0f },
+                { -0.5f,     y, 0.0f, 1.0f, 0.0f, 1.0f },
+                {     x,     y, 0.0f, 1.0f, 1.0f, 1.0f },
+            };
+            ok = SUCCEEDED(v->DrawPrimitiveUP(dev, D3DPT_TRIANGLESTRIP, 2, quad, sizeof(quad[0])));
+            v->SetTexture(dev, 0, nullptr);
+        }
+        const HRESULT restoreRT = v->SetRenderTarget(dev, 0, rt);
+        const HRESULT restoreDS = v->SetDepthStencilSurface(dev, depth);
+        const HRESULT restoreState = g_copyState->lpVtbl->Apply(g_copyState);
+        SafeRelease(rt);
+        return ok && SUCCEEDED(restoreRT) && SUCCEEDED(restoreDS) && SUCCEEDED(restoreState);
+    }
+
     // The depth under the water, out of the depth buffer bound now. A multisampled one is resolved by the
     // same call (depth.cpp does the same at the world's end).
     bool CopyUnder(IDirect3DDevice9* dev)
@@ -2346,8 +2451,10 @@ float4 main(float2 vpos : VPOS) : COLOR
             cur->lpVtbl->Release(cur);
             return false;
         }
-        if (!g_under || g_underW != d.Width || g_underH != d.Height)
+        if (!g_under || g_underW != d.Width || g_underH != d.Height ||
+            (g_shaderCopy && d.MultiSampleType != D3DMULTISAMPLE_NONE))
         {
+            g_shaderCopy = false;
             const DWORD now = GetTickCount();
             if (d.Width == g_underFailW && d.Height == g_underFailH &&
                 g_underRetryAt && static_cast<LONG>(now - g_underRetryAt) < 0)
@@ -2383,10 +2490,16 @@ float4 main(float2 vpos : VPOS) : COLOR
             Log("water: depth copy %p made, %ux%u, from a %s depth buffer", g_under, d.Width, d.Height,
                 d.MultiSampleType != D3DMULTISAMPLE_NONE ? "multisampled" : "plain");
         }
+        if (g_shaderCopy && d.MultiSampleType == D3DMULTISAMPLE_NONE)
+        {
+            const bool ok = DrawUnderDepth(dev, cur);
+            cur->lpVtbl->Release(cur);
+            return ok;
+        }
         // DXVK refuses a depth StretchRect inside a scene.
         auto* v = dev->lpVtbl;
         const bool inScene = SUCCEEDED(v->EndScene(dev));
-        const HRESULT hr = v->StretchRect(dev, cur, nullptr, g_underSurf, nullptr, D3DTEXF_NONE);
+        HRESULT hr = v->StretchRect(dev, cur, nullptr, g_underSurf, nullptr, D3DTEXF_NONE);
         if (inScene)
         {
             const HRESULT hrBegin = v->BeginScene(dev);
@@ -2399,6 +2512,8 @@ float4 main(float2 vpos : VPOS) : COLOR
                 return false;
             }
         }
+        if (FAILED(hr) && d.MultiSampleType == D3DMULTISAMPLE_NONE && DrawUnderDepth(dev, cur))
+            hr = S_OK;
         cur->lpVtbl->Release(cur);
         if (FAILED(hr))
         {
@@ -5913,6 +6028,9 @@ void WaterReset()
     g_wakeKnown = 0;
     SafeRelease(g_underSurf);
     SafeRelease(g_under);
+    SafeRelease(g_copyState);
+    SafeRelease(g_copyDepthPS);
+    g_shaderCopy = false;
     SafeRelease(g_vs);
     SafeRelease(g_ps);
     SafeRelease(g_psBase);
@@ -6081,6 +6199,7 @@ float WaterRainAmount()
 // The shaders this pass compiles, as it compiles them, for the cache's worker (shadercache.cpp, 2026-10-06).
 void WaterShaderList()
 {
+    ShaderPrecompile("water_copy_depth", kCopyDepthHlsl, "ps_2_0");
     ShaderPrecompile("water_vs", kVsHlsl, "vs_3_0");
     ShaderPrecompile("water_ps", kPsHlsl, "ps_3_0");
     ShaderPrecompile("water_base", kPsHlsl, "ps_3_0", kBaseDefines);
