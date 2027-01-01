@@ -9,6 +9,7 @@
 #include "client.h"
 #include "common.h"
 #include "config.h"
+#include "cvars.h"
 #include "lamps.h"
 #include "mapterrain.h"
 
@@ -617,12 +618,47 @@ namespace
 
     struct HeldProjLight
     {
-        float abs[3] = {};
-        float colour[3] = {};
-        float reach = 0.0f;
-        float weight = 0.0f;
-        bool  active = false;
+        float  abs[3] = {};
+        float  colour[3] = {};
+        float  reach = 0.0f;
+        float  weight = 0.0f;
+        double lastMoveTime = 0.0;
+        bool   active = false;
     };
+
+    // Disambiguate shared spell textures (e.g. warlock drains sharing SoulBeam) using addon comfyCast hint.
+    bool CastHintColour(const char* name, float out[3])
+    {
+        if (!name || !name[0])
+            return false;
+        struct Hint { const char* spell; float r, g, b; };
+        static const Hint kHints[] = {
+            { "Drain Life",      0.20f, 1.00f, 0.30f },
+            { "Drain Soul",      0.72f, 0.25f, 1.00f },
+            { "Drain Mana",      0.25f, 0.55f, 1.00f },
+            { "Health Funnel",   1.00f, 0.22f, 0.18f },
+            { "Mind Flay",       0.62f, 0.32f, 1.00f },
+            { "Chain Lightning", 0.55f, 0.85f, 1.00f },
+            { "Fireball",        1.00f, 0.48f, 0.14f },
+            { "Pyroblast",       1.00f, 0.38f, 0.08f },
+            { "Soul Fire",       1.00f, 0.42f, 0.10f },
+            { "Frostbolt",       0.32f, 0.72f, 1.00f },
+            { "Arcane Missiles", 0.78f, 0.48f, 1.00f },
+            { "Shadow Bolt",     0.64f, 0.22f, 0.95f },
+            { "Death Coil",      0.30f, 0.95f, 0.38f },
+            { "Wrath",           0.40f, 1.00f, 0.45f },
+            { "Lightning Bolt",  0.50f, 0.82f, 1.00f },
+        };
+        for (const Hint& h : kHints)
+        {
+            if (_stricmp(name, h.spell) == 0)
+            {
+                out[0] = h.r; out[1] = h.g; out[2] = h.b;
+                return true;
+            }
+        }
+        return false;
+    }
 
     constexpr float  kClusterDist   = 2.5f;
     constexpr float  kProjCluster   = 3.0f;
@@ -795,11 +831,20 @@ void SpellsWorldEnded()
         g_projHeld.clear();
         return;
     }
+    float castHintCol[3] = {};
+    const bool hasCastHint = CastHintColour(CVarsCastName(), castHintCol);
     for (const PCluster& c : clusters)
     {
         HeldProjLight* match = nullptr;
         float bestD2 = 2.5f * 2.5f;
-        const float cLen = sqrtf(c.col[0] * c.col[0] + c.col[1] * c.col[1] + c.col[2] * c.col[2]);
+        float colEff[3] = { c.col[0], c.col[1], c.col[2] };
+        if (hasCastHint)
+        {
+            // Nudge toward active spell's canonical hue while retaining draw brightness/variation.
+            for (int k = 0; k < 3; ++k)
+                colEff[k] = colEff[k] * 0.45f + castHintCol[k] * 0.55f;
+        }
+        const float cLen = sqrtf(colEff[0] * colEff[0] + colEff[1] * colEff[1] + colEff[2] * colEff[2]);
         for (HeldProjLight& h : g_projHeld)
         {
             if (h.active)
@@ -810,12 +855,23 @@ void SpellsWorldEnded()
                 continue;
             const float hLen = sqrtf(h.colour[0] * h.colour[0] + h.colour[1] * h.colour[1] + h.colour[2] * h.colour[2]);
             const float dot = (cLen > 1e-4f && hLen > 1e-4f)
-                ? (c.col[0] * h.colour[0] + c.col[1] * h.colour[1] + c.col[2] * h.colour[2]) / (cLen * hLen)
+                ? (colEff[0] * h.colour[0] + colEff[1] * h.colour[1] + colEff[2] * h.colour[2]) / (cLen * hLen)
                 : 0.0f;
             if (dot < 0.70f)
                 continue;
             bestD2 = d2;
             match = &h;
+        }
+        // Suppress lingering warm fire impact bursts stationary for > 0.22 s (ported from spelllight v13).
+        if (match)
+        {
+            const float mdx = match->abs[0] - c.abs[0], mdy = match->abs[1] - c.abs[1], mdz = match->abs[2] - c.abs[2];
+            const bool moved = (mdx * mdx + mdy * mdy + mdz * mdz) > (0.35f * 0.35f);
+            if (moved || match->lastMoveTime <= 0.0)
+                match->lastMoveTime = now;
+            const bool warmFire = colEff[0] > colEff[2] * 1.6f && colEff[0] > 0.45f;
+            if (warmFire && !moved && (now - match->lastMoveTime) > 0.22)
+                continue;
         }
         if (!match && g_projHeld.size() < kMaxProjHeld)
         {

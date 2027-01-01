@@ -507,6 +507,9 @@ namespace
     unsigned g_initialGraphicsRequest = 0;
     void*    g_tune     = nullptr;  // comfyTune, the /atmos command
     char     g_tuneLast[256] = {};
+    void*    g_cast     = nullptr;  // comfyCast, player's current spell/channel hint from addon
+    char     g_castLast[96] = {};
+    char     g_castName[96] = {};
     std::deque<std::string> g_tuneText;   // names and values given to Register, kept for good
     std::deque<std::string> g_notices;    // lines for chat, not yet registered
     constexpr size_t kStatsLen = 1000;   // 600 until 2026-10-07: the indoor pair made it longer; the addon sets as many
@@ -1443,6 +1446,11 @@ namespace
             g_tune = registerFn("comfyTune", nullptr, 0, "", nullptr, kCategory, 0, nullptr);
         if (!g_tune)
             Log("could not register CVar comfyTune: no /atmos");
+        g_cast = lookup("comfyCast");
+        if (!g_cast)
+            g_cast = registerFn("comfyCast", nullptr, 0, "", nullptr, kCategory, 0, nullptr);
+        if (!g_cast)
+            Log("could not register CVar comfyCast: spell lights cannot use cast-name hints");
         Log("in-game controls: %d CVars registered, %.1f s after the client's Lua came up", kKnobs,
             Now() - g_luaSince);
     }
@@ -1670,6 +1678,21 @@ bool CVarsPoll()
         }
     }
 
+    // Player's active cast/channel hint written by addon into comfyCast.
+    if (g_cast)
+    {
+        DWORD cstr = 0;
+        char cast[96];
+        if (SafeCopy(reinterpret_cast<uintptr_t>(g_cast) + 0x20, &cstr, 4) && cstr &&
+            SafeString(cstr, cast, sizeof(cast)) && strcmp(cast, g_castLast) != 0)
+        {
+            strcpy_s(g_castLast, cast);
+            strcpy_s(g_castName, cast);
+            if (cast[0])
+                Log("--- player cast: %s ---", cast);
+        }
+    }
+
     if (changed)
     {
         g_cfg = g_base;
@@ -1683,6 +1706,11 @@ void CVarsNotice(const char* text)
     if (g_gaveUp || g_notices.size() >= 16)
         return;
     g_notices.push_back(text);
+}
+
+const char* CVarsCastName()
+{
+    return g_castName;
 }
 
 void CVarsControlsText(std::string& out)

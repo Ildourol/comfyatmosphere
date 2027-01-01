@@ -18,3 +18,5 @@ void CVarsControlsText(std::string& out);
 // Coordinated graphics restart handshake (comfyGxPrepare / comfyGxReady<n>) between addon and PresentFrame.
 unsigned CVarsGraphicsRequest();
 void CVarsGraphicsReady(unsigned request);
+// Last spell name/channel hint written by the addon into comfyCast (SPELLCAST_* events), or "" when idle.
+const char* CVarsCastName();
