@@ -30,6 +30,15 @@ COMFYATMOSPHERE_CATEGORY       = "Atmosphere";
 COMFYATMOSPHERE_MASTER         = "Atmosphere Effects";
 COMFYATMOSPHERE_VOLUME         = "Volumetric Light";
 COMFYATMOSPHERE_VOLUME_STRENGTH = "Volumetric Light Strength";
+COMFYATMOSPHERE_TYNDALL        = "Tyndall Shafts";
+COMFYATMOSPHERE_NIGHT_KEEP_SPELLS = "Spell Brightness at Night";
+COMFYATMOSPHERE_WATER_SPLIT    = "Split Sea / Lake Colours";
+COMFYATMOSPHERE_WATER_SEA_R    = "Sea Colour Red";
+COMFYATMOSPHERE_WATER_SEA_G    = "Sea Colour Green";
+COMFYATMOSPHERE_WATER_SEA_B    = "Sea Colour Blue";
+COMFYATMOSPHERE_WATER_LAKE_R   = "Lake Colour Red";
+COMFYATMOSPHERE_WATER_LAKE_G   = "Lake Colour Green";
+COMFYATMOSPHERE_WATER_LAKE_B   = "Lake Colour Blue";
 COMFYATMOSPHERE_VOLUME_QUALITY = "Volumetric Light Quality";
 COMFYATMOSPHERE_VOLUME_STEPS   = "Volumetric Light Steps";
 COMFYATMOSPHERE_VOLUME_DOWNSCALE = "Light Resolution Scale";
@@ -289,6 +298,17 @@ local ENTRIES = {
 		minval = 0,
 		maxval = 100,
 		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_TYNDALL",
+		desc = "Boosts sun and moon shafts where sight crosses shade (beams through trees and arches). 0 keeps the plain volumetric march.",
+		type = "slider",
+		cvar = "comfyTyndall",
+		dependency = { "comfyVolume", "1" },
+		minval = 0,
+		maxval = 300,
+		step = 10,
 		numberLabels = 1,
 	},
 	{
@@ -1049,6 +1069,79 @@ local ENTRIES = {
 		minval = 50,
 		maxval = 1000,
 		step = 25,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_WATER_SPLIT",
+		desc = "Give the sea and inland water (lakes, ponds, rivers) independent deep colours instead of the zone sky colour.",
+		type = "checkbutton",
+		cvar = "comfyWaterSplit",
+		dependency = { "comfyWater", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_WATER_SEA_R",
+		desc = "Red component of the deep sea colour (0-255).",
+		type = "slider",
+		cvar = "comfyWaterSeaR",
+		dependency = { "comfyWater", "1", "comfyWaterSplit", "1" },
+		minval = 0,
+		maxval = 255,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_WATER_SEA_G",
+		desc = "Green component of the deep sea colour (0-255).",
+		type = "slider",
+		cvar = "comfyWaterSeaG",
+		dependency = { "comfyWater", "1", "comfyWaterSplit", "1" },
+		minval = 0,
+		maxval = 255,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_WATER_SEA_B",
+		desc = "Blue component of the deep sea colour (0-255).",
+		type = "slider",
+		cvar = "comfyWaterSeaB",
+		dependency = { "comfyWater", "1", "comfyWaterSplit", "1" },
+		minval = 0,
+		maxval = 255,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_WATER_LAKE_R",
+		desc = "Red component of the deep lake, pond, and river colour (0-255).",
+		type = "slider",
+		cvar = "comfyWaterLakeR",
+		dependency = { "comfyWater", "1", "comfyWaterSplit", "1" },
+		minval = 0,
+		maxval = 255,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_WATER_LAKE_G",
+		desc = "Green component of the deep lake, pond, and river colour (0-255).",
+		type = "slider",
+		cvar = "comfyWaterLakeG",
+		dependency = { "comfyWater", "1", "comfyWaterSplit", "1" },
+		minval = 0,
+		maxval = 255,
+		step = 5,
+		numberLabels = 1,
+	},
+	{
+		name = "COMFYATMOSPHERE_WATER_LAKE_B",
+		desc = "Blue component of the deep lake, pond, and river colour (0-255).",
+		type = "slider",
+		cvar = "comfyWaterLakeB",
+		dependency = { "comfyWater", "1", "comfyWaterSplit", "1" },
+		minval = 0,
+		maxval = 255,
+		step = 5,
 		numberLabels = 1,
 	},
 	{
@@ -2167,6 +2260,16 @@ local ENTRIES = {
 		type = "checkbutton",
 		cvar = "comfyNightIndoors",
 		dependency = { "comfyVolume", "1", "comfyNightDarknessOn", "1" },
+	},
+	{
+		name = "COMFYATMOSPHERE_NIGHT_KEEP_SPELLS",
+		desc = "Share of daytime spell brightness kept at night (0 keeps the old order; higher draws spell glows over shadows, fog shade, and Night Darkness).",
+		type = "slider",
+		cvar = "comfyNightKeepSpells",
+		minval = 0,
+		maxval = 100,
+		step = 5,
+		numberLabels = 1,
 	},
 	{
 		-- Percent: [night] tint, toward [night] moonColor.
@@ -3301,7 +3404,7 @@ local WINDOW_SECTIONS = {
 	{ "Presets", {} },  -- controls of its own (PresetsSectionBuild), synced with the tabs below
 	{ "Display", { "comfyAA", "comfyAAQuality", "comfySharpen", "gxMultisample", "anisotropic",
 	               "trilinear", "specular", "ffxGlow", "farClip", "weatherDensity", "__applyVideo" } },
-	{ "Light", { "comfyVolume", "comfyVolumeStrength", "comfyVolumeQuality", "comfyVolumeSteps", "comfyVolumeDownscale",
+	{ "Light", { "comfyVolume", "comfyVolumeStrength", "comfyTyndall", "comfyVolumeQuality", "comfyVolumeSteps", "comfyVolumeDownscale",
 	             "comfyVolumeBlur", "comfyVolumeOcclusion", "comfyVolumeSmooth", "comfyVolumeLeafShade",
 	             "comfyVolumeDensity", "comfyVolumeDistance", "comfyVolumeDirection" } },
 	{ "Fog", { "comfyMist", "comfyMistDensity", "comfyMistHeight", "comfyMistBrightness", "comfyMistSun", "comfyMistToward", "comfyMistHorizon",
@@ -3319,13 +3422,13 @@ local WINDOW_SECTIONS = {
 	               "comfyShadowMidEvery", "comfyShadowTerrainLeaves", "comfyShadowHorizonDepth" } },
 	{ "Sky", { "comfyRays", "comfyRaysStrength", "comfyRaysSoften", "comfyRaysSmooth", "comfyRaysPasses" } },
 	{ "Night", { "comfyNightDarknessOn", "comfyNightDarkness", "comfyMoonlight", "comfyNightSky",
-	             "comfyRainDarkness", "comfyNightWeatherCompat", "comfyNightIndoors",
+	             "comfyRainDarkness", "comfyNightWeatherCompat", "comfyNightIndoors", "comfyNightKeepSpells",
 	             "comfyNightStrength", "comfyNightDusk", "comfyNightDawn", "comfyNightFade" } },
 	{ "Clouds", {} },
 	{ "Color", { "comfyColor", "comfyDaySaturation", "comfyNightSaturation", "comfyGameGlow" } },
 	{ "Grass", { "comfyGrass", "comfyGrassWind", "comfyGrassSpeed", "comfyGrassWaveLength", "comfyGrassWindDir",
 	             "comfyGrassLean", "comfyGrassParting", "comfyGrassPartingRadius", "frillDensity" } },
-	{ "Water", { "comfyWater", "comfyWaterZoneSaturation", "comfyWaterSunset", "comfyWaterBright", "comfyWaterClarity", "comfyWaterReflect", "comfyWaterObjects", "comfyWaterObjectsReach", "comfyWaterBend", "comfyWaterCover", "comfyWaterFoam", "comfyWaterFoamDrawn", "comfyWaterFoamSize", "comfyWaterFoamReach", "comfyWaterFoamEdge", "comfyWaterWakeFoam", "comfyWaterShipWake", "comfyWaterShipForward", "comfyWaterShipDepth", "comfyWaterLakeSwash", "comfyWaterLakeFoam", "comfyWaterLakeWaves", "comfyWaterRain", "comfyWaterObjectFoam", "comfyWaterObjectFoamWidth", "comfyWaterOpenFoam", "comfyWaterOpenFoamAmount", "comfyWaterSwash", "comfyWaterSwashHeight", "comfyWaterSwashLength", "comfyWaterSwashSpeed", "comfyWaterWetSand", "comfyWaterWetSandDistance", "comfyWaterWake", "comfyWaterRippleDepth", "comfyWaterRippleMoving", "comfyWaterRippleSpread", "comfyWaterRippleSpreadMoving", "comfyWaterJumpRipple",
+	{ "Water", { "comfyWater", "comfyWaterZoneSaturation", "comfyWaterSplit", "comfyWaterSeaR", "comfyWaterSeaG", "comfyWaterSeaB", "comfyWaterLakeR", "comfyWaterLakeG", "comfyWaterLakeB", "comfyWaterSunset", "comfyWaterBright", "comfyWaterClarity", "comfyWaterReflect", "comfyWaterObjects", "comfyWaterObjectsReach", "comfyWaterBend", "comfyWaterCover", "comfyWaterFoam", "comfyWaterFoamDrawn", "comfyWaterFoamSize", "comfyWaterFoamReach", "comfyWaterFoamEdge", "comfyWaterWakeFoam", "comfyWaterShipWake", "comfyWaterShipForward", "comfyWaterShipDepth", "comfyWaterLakeSwash", "comfyWaterLakeFoam", "comfyWaterLakeWaves", "comfyWaterRain", "comfyWaterObjectFoam", "comfyWaterObjectFoamWidth", "comfyWaterOpenFoam", "comfyWaterOpenFoamAmount", "comfyWaterSwash", "comfyWaterSwashHeight", "comfyWaterSwashLength", "comfyWaterSwashSpeed", "comfyWaterWetSand", "comfyWaterWetSandDistance", "comfyWaterWake", "comfyWaterRippleDepth", "comfyWaterRippleMoving", "comfyWaterRippleSpread", "comfyWaterRippleSpreadMoving", "comfyWaterJumpRipple",
 	             "comfyWaterEdge", "comfyWaterEdgeWidth",
 	             "comfyWaterGlint", "comfyWaterMoonGlint", "comfyWaterGlintSize",
 	             "comfyWaveHeight",
@@ -5815,4 +5918,33 @@ frame:SetScript("OnEvent", function()
 	SyncMapShadows(false);
 	MinimapButtonBuild();
 	syncFrame:Show();
+end);
+
+-- Send the local player's active cast/channel name to comfyatmos.dll (comfyCast) so shared
+-- spell textures (e.g. warlock drains) can pick the right dynamic light hue.
+local castHintFrame = CreateFrame("Frame");
+castHintFrame:RegisterEvent("SPELLCAST_START");
+castHintFrame:RegisterEvent("SPELLCAST_STOP");
+castHintFrame:RegisterEvent("SPELLCAST_FAILED");
+castHintFrame:RegisterEvent("SPELLCAST_INTERRUPTED");
+castHintFrame:RegisterEvent("SPELLCAST_CHANNEL_START");
+castHintFrame:RegisterEvent("SPELLCAST_CHANNEL_STOP");
+castHintFrame:SetScript("OnEvent", function()
+	if not HasCVar("comfyCast") then
+		return;
+	end
+	if event == "SPELLCAST_START" and arg1 and arg1 ~= "" then
+		pcall(SetCVar, "comfyCast", tostring(arg1));
+	elseif event == "SPELLCAST_CHANNEL_START" then
+		local _, cls = UnitClass("player");
+		if cls == "PRIEST" then
+			pcall(SetCVar, "comfyCast", "Mind Flay");
+		elseif cls == "MAGE" then
+			pcall(SetCVar, "comfyCast", "Arcane Missiles");
+		elseif cls == "WARLOCK" then
+			pcall(SetCVar, "comfyCast", "channel:warlock");
+		end
+	elseif event == "SPELLCAST_STOP" or event == "SPELLCAST_FAILED" or event == "SPELLCAST_INTERRUPTED" or event == "SPELLCAST_CHANNEL_STOP" then
+		pcall(SetCVar, "comfyCast", "");
+	end
 end);
