@@ -15,6 +15,7 @@ struct WaterChunk
     const D3DMATRIX* view;    // rotation only
     const D3DMATRIX* proj;
     bool             city = false;   // water in a building (a WMO's liquid): no depth in its vertices, no swell
+    unsigned         pool = 0;       // indoor room pool: 0x01rrggbb colour (WaterPool)
 };
 
 bool WaterWanted();   // the foam draws this frame
@@ -25,10 +26,11 @@ void WaterBeforeDraw(IDirect3DDevice9* dev, const WaterChunk& c);
 bool WaterHidesGame();
 // Alias matching upstream 0.22+ naming: our surface supplies depth, client's flat water can stay underneath as fallback.
 bool WaterReplacesSurface();
-// Whether the liquid texture bound at stage 0 is water's: blue or grey, not lava's red or slime's green.
-// Read once a texture, from its smallest level, tagged via SetPrivateData (kLiquidTag).
-// When patchOnly is true, only matches known patch-W DXT5 water textures.
-bool WaterTextureIsWater(IDirect3DDevice9* dev, bool patchOnly = false);
+unsigned WaterPool(const WaterChunk& c);
+// sure: building's files confirm a liquid here (otherwise nearly black textures are not taken for water).
+bool WaterTextureIsWater(IDirect3DDevice9* dev, bool patchOnly = false, bool sure = false);
+void WaterNoteUnder(IDirect3DDevice9* dev, UINT prims, bool ground);
+bool WaterUnderTaken();
 // A pixel shader of one flat colour, for the debug view of the game's own liquid: red for water, magenta else.
 IDirect3DPixelShader9* WaterFlatShader(IDirect3DDevice9* dev, bool water);
 // After it: the chunk is held for the foam over it, drawn with the rest of the run by WaterFlush (2026-10-11).

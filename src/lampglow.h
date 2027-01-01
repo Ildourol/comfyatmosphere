@@ -7,6 +7,8 @@ bool LampGlowActive();                     // should the pass draw this frame (t
 bool LampGlowWantsLights();                // should the lights be tracked: the lamps are on
 bool LampGlowDraw(IDirect3DDevice9* dev);  // before the UI, after the volumetric light; true if drawn
 bool LampGlowDrewNight();                  // true if Night Darkness was drawn by the last LampGlowDraw
+struct LampLight;
+int  LampGlowLights(const LampLight*& lights, float cam[3]);
 void LampGlowReset();                      // before Reset
 void LampGlowProbe();                      // log the next draw
 

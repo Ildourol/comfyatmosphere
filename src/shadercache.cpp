@@ -6,7 +6,7 @@
 // own. So:
 //   - Every compile goes through ShaderCacheCompile, keyed by a 64-bit FNV-1a hash of the source, the name, the
 //     entry, the profile, the flags and the defines. A result is kept for the session, and on disk as
-//     comfyatmos-cache\<key>.cso, so a later start reads it in a millisecond. A changed source is a new key.
+//     comfyatmos-cache\<key>-1.cso, so a later start reads it in a millisecond. A changed source is a new key.
 //   - A worker started with the DLL compiles (or reads) every shader the passes list, below normal priority, while
 //     the client is still at its login screen. A key the game's thread asks for while the worker has it waits for
 //     the worker instead of compiling it twice.
@@ -51,6 +51,7 @@ namespace
     // Hooks may compile before the attach thread publishes this write-once path.
     std::atomic<bool> g_dirReady{false};
     bool g_detached = false;   // protected by g_m, one cache per DLL image
+    HANDLE g_worker = nullptr; // joined in ShaderCacheDetach()
 
     using PFN_D3DCreateBlob = HRESULT(WINAPI*)(SIZE_T, OgBlob**);
 
@@ -209,7 +210,7 @@ namespace
     std::wstring PathFor(uint64_t key)
     {
         wchar_t file[40];
-        swprintf_s(file, L"%016llx.cso", static_cast<unsigned long long>(key));
+        swprintf_s(file, L"%016llx-1.cso", static_cast<unsigned long long>(key));
         return g_dir + L"\\" + file;
     }
 
@@ -269,7 +270,7 @@ namespace
         {
             out.clear();
             DeleteFileW(path.c_str());
-            Log("shaders: dropped corrupt/stale cache entry %016llx.cso (%s)",
+            Log("shaders: dropped corrupt/stale cache entry %016llx-1.cso (%s)",
                 static_cast<unsigned long long>(key), bad);
             return false;
         }
@@ -423,9 +424,20 @@ namespace
 
 void ShaderCacheDetach()
 {
+    HANDLE worker = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_m);
+        g_detached = true;
+        worker = g_worker;
+        g_worker = nullptr;
+        g_cv.notify_all();
+    }
+    if (worker)
+    {
+        WaitForSingleObject(worker, 5000);
+        CloseHandle(worker);
+    }
     std::lock_guard<std::mutex> lock(g_m);
-    g_detached = true;
-    g_cv.notify_all();
     std::unordered_map<uint64_t, Entry>().swap(g_entries);
     std::vector<Job>().swap(g_jobs);
 }
@@ -477,11 +489,28 @@ void ShaderCacheStart(const wchar_t* dir)
     CloudsShaderList();
     BodyMaskShaderList();
     ShadowShaderList();
+    LandShaderList();
+    DaylightShaderList();
+    UnderwaterShaderList();
+    AirFogShaderList();
     HANDLE t = CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr);
     if (t)
-        CloseHandle(t);
+    {
+        std::lock_guard<std::mutex> lock(g_m);
+        g_worker = t;
+    }
     else
         Log("shaders: could not start the worker");
+}
+
+bool ShaderCacheReady(const char* name, const char* src, const char* profile, const char* const* defines)
+{
+    const uint64_t key = Key(src, strlen(src), name, defines && defines[0] ? defines : nullptr, "main", profile, 0, 0);
+    std::lock_guard<std::mutex> lock(g_m);
+    const auto it = g_entries.find(key);
+    if (it == g_entries.end())
+        return g_detached;
+    return it->second.state != Entry::kPending;
 }
 
 HRESULT ShaderCacheCompile(PFN_D3DCompile real, LPCVOID src, SIZE_T size, LPCSTR name, const void* defines,

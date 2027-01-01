@@ -16,17 +16,24 @@ HRESULT ShaderCacheCompile(PFN_D3DCompile real, LPCVOID src, SIZE_T size, LPCSTR
 // For a pass's list: one shader as the pass compiles it (entry "main", flags 0); defines as D3DCompile takes them.
 void ShaderPrecompile(const char* name, const char* src, const char* profile, const char* const* defines = nullptr);
 
+// Whether a listed shader can be had without compiling on the render thread: the worker finished it or will not.
+bool ShaderCacheReady(const char* name, const char* src, const char* profile, const char* const* defines = nullptr);
+
 // Each pass lists its shaders with these (defined in its own file).
 void AaShaderList();
+void AirFogShaderList();
 void BeaconShaderList();
 void BodyMaskShaderList();
 void CoverShaderList();
+void DaylightShaderList();
 void GradeShaderList();
 void GrassShaderList();
+void LandShaderList();
 void CloudsShaderList();
 void LampGlowShaderList();
 void RaysShaderList();
 void ShadowShaderList();
 void SunShadowsShaderList();
+void UnderwaterShaderList();
 void VolumeShaderList();
 void WaterShaderList();

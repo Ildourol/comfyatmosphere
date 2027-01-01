@@ -323,7 +323,7 @@ static bool ShadowTarget(float dir[3])
             const float lifted = el > 0.0f ? el : 0.0f;
             up = lifted + (ss.highest - lifted) * t;
         }
-        up = (std::min)(up, ss.highest);
+        up = (std::min)((std::max)(up, ss.lowest), ss.highest);   // Lowest Sun (2026-12-28)
         if (up == el)
             return true;
         up *= 0.01745329f;

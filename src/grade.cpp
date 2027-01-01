@@ -29,6 +29,7 @@
 #include "config.h"
 #include "grade.h"
 #include "sun.h"
+#include "zones.h"
 #include "shadercache.h"
 
 #include <cmath>
@@ -39,12 +40,15 @@ namespace
     const char* kGradeHlsl = R"HLSL(
 sampler2D sScene : register(s0);
 float4 gS : register(c0);   // x: the saturation, 1 = the game's own
+float4 gT : register(c1);   // the zone's tint, a factor a channel (zones.cpp)
 
 float4 main(float2 uv : TEXCOORD0) : COLOR
 {
     float3 c = tex2D(sScene, uv).rgb;
     float  l = dot(c, float3(0.2126, 0.7152, 0.0722));
-    return float4(saturate(l + (c - l) * gS.x), 1.0);
+    c = l + (c - l) * gS.x;
+    // The tint fades out of the brightest: white stays white.
+    return float4(saturate(c * lerp(gT.rgb, 1.0, saturate(l * 2.0 - 1.0) * 0.7)), 1.0);
 }
 )HLSL";
 
@@ -59,6 +63,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
 
     float  g_now = 1.0f;     // the saturation in use, eased toward the target
     double g_last = 0.0;     // when g_now was last moved
+    float  g_tint[4] = { 1.0f, 1.0f, 1.0f, 0.0f };   // the zone's
+    bool   g_zoneActive = false;
 
     template <typename T> void SafeRelease(T*& p)
     {
@@ -221,6 +227,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         d->SetPixelShader(dev, g_ps);
         const float k[4] = { saturation, 0.0f, 0.0f, 0.0f };
         d->SetPixelShaderConstantF(dev, 0, k, 1);
+        d->SetPixelShaderConstantF(dev, 1, g_tint, 1);
         // Pre-transformed, with D3D9's half-pixel offset so texels land on pixels exactly.
         const float fw = static_cast<float>(w) - 0.5f, fh = static_cast<float>(h) - 0.5f;
         const QuadVertex q[4] = {
@@ -263,6 +270,9 @@ float GradeSaturationNow()
 bool GradeWantsDraw(float& saturationOut)
 {
     saturationOut = 1.0f;
+    // Do not fuse into AA/RCAS while a zone tint is active; GradeBeforeUI runs the full pass.
+    if (g_zoneActive)
+        return false;
     if (!g_cfg.colour.enabled || !g_cfg.master || g_failed || fabsf(g_now - 1.0f) < 0.002f || DebugViewOn())
         return false;
     float pl[3];
@@ -274,16 +284,28 @@ bool GradeWantsDraw(float& saturationOut)
 
 bool GradeBeforeUI(IDirect3DDevice9* dev)
 {
-    // The Color Effects box off: nothing at all, not even the clock read.
-    if (!g_cfg.colour.enabled)
+    // The Color Effects box and Zone Colors off: nothing at all, not even the clock read.
+    const bool own = g_cfg.colour.enabled;
+    if (!own && !g_cfg.zones.grade)
+    {
+        g_zoneActive = false;
         return false;
-    Ease();
+    }
+    float saturation = 1.0f, zoneSat = 1.0f, hour = 0.0f;
+    if (own)
+    {
+        Ease();
+        saturation = g_now;
+    }
+    const bool zone = ZoneGradeNow(ClientHour(hour) ? NightWeight(hour) : 0.0f, g_tint, zoneSat);
+    g_zoneActive = zone;
+    saturation *= zoneSat;
     float pl[3];
-    if (!g_cfg.master || g_failed || fabsf(g_now - 1.0f) < 0.002f || DebugViewOn() || !ClientPlayer(pl))
+    if (!g_cfg.master || g_failed || (!zone && fabsf(saturation - 1.0f) < 0.002f) || DebugViewOn() || !ClientPlayer(pl))
         return false;
-    // When AA/RCAS is active and healthy, fuse saturation directly into its final output pass
+    // When AA/RCAS is active and healthy and no zone tint is active, fuse saturation directly into its final output pass
     // to skip the extra full-res StretchRect, RT copy, pass, and D3DSBT_ALL state block.
-    if (AaWillFuseGrade())
+    if (!zone && AaWillFuseGrade())
         return true;
     IDirect3DSurface9* bb = nullptr;
     if (FAILED(dev->lpVtbl->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb)
@@ -300,7 +322,7 @@ bool GradeBeforeUI(IDirect3DDevice9* dev)
     }
     else
     {
-        drawn = Run(dev, bb, desc.Width, desc.Height, g_now);
+        drawn = Run(dev, bb, desc.Width, desc.Height, saturation);
     }
     bb->lpVtbl->Release(bb);
     return drawn;

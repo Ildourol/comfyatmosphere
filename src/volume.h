@@ -19,5 +19,10 @@ void VolumeFrameEnd();                    // at Present: count the frame, log th
 // The fog, for the lamps (lampglow.cpp), as this frame's fog pass found it: its density per yard at the
 // ground, dawn included (0 when the fog is off), and how many times that it holds at a camera-relative point.
 float FogDensityNow();
+float FogMorningNow();
 float FogThicknessAt(const float rel[3]);
 void VolumeStatsText(std::string& out);   // the on-screen stats (/atmos stats): the fog's figures, as name=value;
+
+// Last frame's fog RT for per-draw Fog on Spells (airfog.cpp, mutually exclusive with spellabove).
+struct VolumeLast { IDirect3DTexture9* tex; float sun[3], sky[3], reach, width, height; };
+bool VolumeLastFog(VolumeLast& out);

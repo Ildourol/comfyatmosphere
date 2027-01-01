@@ -36,6 +36,8 @@ bool ShadowDrawPlaces(IDirect3DDevice9* dev, const float ref[3], int bones, floa
 // buffer holds a view of the model a stealthed unit within reach wears.
 bool ShadowIsStealthedUnitDraw(IDirect3DDevice9* dev);
 bool ShadowIsUnitDraw(IDirect3DDevice9* dev);   // the draw about to be made is a model the cache has at a unit
+// Whether this buffer, drawn with this shader, is a player's, a creature's or something they hold or wear.
+bool ShadowIsUnitModel(IDirect3DVertexBuffer9* vb, IDirect3DVertexShader9* vs, UINT stride);
 // This frame's replay, for the volume trace: how it ended (0 = drawn) and how many entries it drew.
 // counts: refreshed, added, evicted in view, aged out, over the cap. newInfo: the first new entries.
 void ShadowWorldCameraPlanes(float& nearZ, float& farZ);   // the camera the replay is using
@@ -68,6 +70,8 @@ const char* ShadowChanges(unsigned& changed);   // refreshed entries whose input
 const char* ShadowInherited();   // the geometry states the client left at this frame's replay
 void ShadowLastReplay(int& outcome, unsigned& drawn, unsigned& entries, unsigned counts[5], const char*& newInfo);
 bool ShadowWorldCamera(D3DMATRIX& view, D3DMATRIX& proj);
+// The far scenery's camera and depth range (the mountains past the view distance), as drawn this frame; false: none.
+bool ShadowFarCamera(D3DMATRIX& view, D3DMATRIX& proj, float& minZ, float& maxZ);
 float ShadowMapDepth();   // yards the shadow map runs toward the sun and away from it: its z range is twice this               // the camera the world's depth was drawn with
 void ShadowWorldDepthRange(float& minZ, float& maxZ);                   // ...and the viewport depth range it used
 void ShadowReset();                                                     // before Reset

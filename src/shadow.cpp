@@ -271,6 +271,7 @@ namespace
     float     g_worldMinZ = 0.0f, g_worldMaxZ = 1.0f;
     D3DMATRIX g_worldView = {}, g_worldProj = {};
     bool      g_haveWorldCam = false;
+    CamVote   g_farCam = {};              // the far scenery's, votes 0 for none this frame
 
     void VoteSlice(float minZ, float maxZ)
     {
@@ -354,6 +355,14 @@ namespace
                 for (int i = 0; i < g_sliceCount; ++i)
                     Log("shadow: depth slice %.4f..%.4f used by %u draws%s", g_slices[i].minZ, g_slices[i].maxZ,
                         g_slices[i].votes, &g_slices[i] == best ? "  <-- the world" : "");
+        }
+        g_farCam.votes = 0;
+        for (int i = 0; i < g_camCount; ++i)
+        {
+            const CamVote& c = g_cams[i];
+            const float n = c.proj.m[2][2] != 0.0f ? -c.proj.m[3][2] / c.proj.m[2][2] : 0.0f;
+            if (n > 100.0f && fabsf(c.proj.m[2][3] - 1.0f) < 1e-3f && c.votes > g_farCam.votes)
+                g_farCam = c;
         }
         if (g_camCount)
         {
@@ -5297,6 +5306,17 @@ bool ShadowWorldCamera(D3DMATRIX& view, D3DMATRIX& proj)
     return true;
 }
 
+bool ShadowFarCamera(D3DMATRIX& view, D3DMATRIX& proj, float& minZ, float& maxZ)
+{
+    if (!g_farCam.votes)
+        return false;
+    view = g_farCam.view;
+    proj = g_farCam.proj;
+    minZ = g_farCam.minZ;
+    maxZ = g_farCam.maxZ;
+    return true;
+}
+
 void ShadowWorldDepthRange(float& minZ, float& maxZ)
 {
     minZ = g_worldMinZ;
@@ -5457,6 +5477,17 @@ static bool WornViewNearby(UINT verts)
         }
     }
     return verts && worn.count(verts) != 0;
+}
+
+bool ShadowIsUnitModel(IDirect3DVertexBuffer9* vb, IDirect3DVertexShader9* vs, UINT stride)
+{
+    if (!vb)
+        return false;
+    if (!g_unitModels.empty() && g_unitModels.count(ModelKey(vb, vs)) != 0)
+        return true;
+    // Not seen by the shadows yet, or they are off: by the vertices of the models the units round you wear.
+    D3DVERTEXBUFFER_DESC d = {};
+    return stride && SUCCEEDED(vb->lpVtbl->GetDesc(vb, &d)) && WornViewNearby(d.Size / stride);
 }
 
 bool ShadowIsUnitDraw(IDirect3DDevice9* dev)

@@ -56,7 +56,15 @@
 #include "mapm2.h"
 #include "memtrace.h"
 #include "volume.h"
+#include "airfog.h"
+#include "cloudvolume.h"
+#include "daylight.h"
+#include "foliage.h"
+#include "land.h"
+#include "underwater.h"
 #include "water.h"
+#include "waterfield.h"
+#include "zones.h"
 #include "textprotection.h"
 
 #include <algorithm>
@@ -723,6 +731,7 @@ namespace
         RecordConstants(reg, data, count);
         GrassConstants(reg, data, count);   // the client's values, put back after each grass draw
         LampsConstants(reg, data, count);
+        FoliageConstants(reg, data, count);
         if (g_probe.active && data)
         {
             g_probe.constSets++;
@@ -1100,11 +1109,19 @@ namespace
                 const bool shadowDebug = shaded && g_cfg.sunShadows.debug != 0;
                 BenchSectionEnd(dev, kBenchSunShadows, shaded);
                 BenchSectionBegin(dev, kBenchVolume);
+                if (!shadowDebug)
+                {
+                    if (!UnderwaterActive())
+                        LandDraw(dev);
+                    DaylightDraw(dev);
+                }
                 const bool drawn = !shadowDebug && VolumeDraw(dev);
                 BenchSectionEnd(dev, kBenchVolume, drawn);
                 // The fog around lamps, which reads the same depth and camera, and draws at night too.
                 BenchSectionBegin(dev, kBenchLamps);
                 const bool lamps = !shadowDebug && LampGlowDraw(dev);
+                if (!shadowDebug)
+                    UnderwaterDraw(dev);
                 BenchSectionEnd(dev, kBenchLamps, lamps);
             }
         }
@@ -1447,6 +1464,11 @@ namespace
         AaReset();
         SunDotReset();
         CloudsReset();
+        FoliageReset();
+        AirFogReset();
+        LandReset();
+        DaylightReset();
+        UnderwaterReset();
         ForgetMistTextures();
         BeaconReset();
         HeadlightReset();
@@ -1667,6 +1689,14 @@ namespace
         SunDotReset();
         CloudsDetach();
         CloudsReset();
+        CloudVolumeDetach();
+        WaterFieldDetach();
+        FoliageReset();
+        FoliageDetach();
+        AirFogReset();
+        LandReset();
+        DaylightReset();
+        UnderwaterReset();
         BeaconReset();
         HeadlightReset();
         GrassReset();
@@ -1834,6 +1864,9 @@ namespace
         GrassFrameEnd();
         LightsFrame();
         SpellsFrame();
+        AirFogFrameEnd();
+        ZonesFrameEnd();
+        FoliageFrameEnd(dev);
         WeatherFrameEnd();
         if (g_inWorld)
             CloudsFrameEnd();
@@ -1997,6 +2030,15 @@ namespace
         case D3DRS_FOGSTART:
             g_fog.start = value; g_fog.haveStart = true;
             break;
+
+        case D3DRS_LOCALVIEWER:
+        {
+            static int seen = -1;
+            if (seen != static_cast<int>(value))
+                Log("shine: the client sets the local viewer %s", (seen = static_cast<int>(value)) ? "on" : "off; it is kept on");
+            value = TRUE;
+            break;
+        }
 
         case D3DRS_FOGEND:
             g_fog.end = value; g_fog.haveEnd = true;
@@ -2162,7 +2204,10 @@ namespace
         if (g_detached.load(std::memory_order_acquire))
             return hr;
         if (SUCCEEDED(hr) && out && *out)
+        {
             LampsForgetShader(*out);
+            FoliageForgetShader(*out);
+        }
         return hr;
     }
 
@@ -2170,6 +2215,8 @@ namespace
     {
         if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
             return g_oSetVS(dev, sh);
+        if (!g_inPass && WaterPending())
+            WaterFlush(dev);
         g_vshader = sh;
         DumpShader(sh);
         SpellAboveShadowVS(sh);
@@ -4264,6 +4311,22 @@ namespace
         }
         if (!g_cfg.lamps.terrainLights && g_cfg.master && !g_inPass && !g_skyPhase && !g_worldEnded && !g_vshader)
             return FwdIdxNoLocalLights(dev, prim, bvi, mvi, nv, si, pc);
+        if (!g_inPass && !g_skyPhase && !g_worldEnded && g_vshader)
+        {
+            IDirect3DVertexShader9* vs = static_cast<IDirect3DVertexShader9*>(g_vshader);
+            if (FoliageBegin(dev, vs, bvi, si, pc, g_oSetVS, g_oSetVSConstF))
+            {
+                const HRESULT hr = FwdIdx(dev, prim, bvi, mvi, nv, si, pc);
+                FoliageEnd(dev, vs, g_oSetVS, g_oSetVSConstF);
+                return hr;
+            }
+        }
+        if (g_cfg.fog.spells && !g_cfg.spellabove.enabled && !g_inPass && !g_skyPhase && !g_worldEnded && AirFogBegin(dev, g_vshader != nullptr))
+        {
+            const HRESULT hr = FwdIdx(dev, prim, bvi, mvi, nv, si, pc);
+            AirFogEnd(dev);
+            return hr;
+        }
         if (HoldsSpells(dev))
         {
             g_inPass = true;

@@ -652,6 +652,13 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         float              kc[52] = {};
         UINT               w = 0, h = 0;
     } g_light;
+    // Saved last frame's fog output for AirFog (airfog.cpp).
+    struct LastFogState
+    {
+        unsigned           frame = ~0u;
+        IDirect3DTexture9* tex = nullptr;
+        float              sun[3] = {}, sky[3] = {}, reach = 0.0f, width = 0.0f, height = 0.0f;
+    } g_lastFog;
     unsigned  g_histFrame = 0;                // the frame the last result was made in
     D3DMATRIX g_histVP = {};                  // ...its camera view-projection
     float     g_histCam[3] = {};              // ...and its camera position, world yards
@@ -1142,6 +1149,8 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         g_histValid = false;
         g_light.frame = ~0u;
         g_light.glow = g_light.cover = g_light.depth = nullptr;
+        g_lastFog.frame = ~0u;
+        g_lastFog.tex = nullptr;
         SafeRelease(g_sb);
     }
 
@@ -2190,6 +2199,13 @@ bool VolumeDraw(IDirect3DDevice9* dev)
             g_light.w = wd.Width;
             g_light.h = wd.Height;
         }
+        g_lastFog.frame = g_frameNo;
+        g_lastFog.tex = src->tex;
+        g_lastFog.sun[0] = kc[24]; g_lastFog.sun[1] = kc[25]; g_lastFog.sun[2] = kc[26];
+        g_lastFog.sky[0] = kc[28]; g_lastFog.sky[1] = kc[29]; g_lastFog.sky[2] = kc[30];
+        g_lastFog.reach = kc[16];
+        g_lastFog.width = static_cast<float>(wd.Width);
+        g_lastFog.height = static_cast<float>(wd.Height);
     }
 
     d->SetTexture(dev, 2, nullptr);
@@ -2336,6 +2352,24 @@ bool VolumeDrawLight(IDirect3DDevice9* dev)
 float FogDensityNow()
 {
     return FogOn() && VolumeActive() ? g_cfg.fog.density * g_fogMorning : 0.0f;
+}
+
+float FogMorningNow()
+{
+    return g_fogMorning;
+}
+
+bool VolumeLastFog(VolumeLast& out)
+{
+    if (!g_lastFog.tex || g_lastFog.frame + 2 < g_frameNo)
+        return false;
+    out.tex = g_lastFog.tex;
+    memcpy(out.sun, g_lastFog.sun, sizeof(out.sun));
+    memcpy(out.sky, g_lastFog.sky, sizeof(out.sky));
+    out.reach = g_lastFog.reach;
+    out.width = g_lastFog.width;
+    out.height = g_lastFog.height;
+    return true;
 }
 
 float FogThicknessAt(const float rel[3])

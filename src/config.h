@@ -13,6 +13,7 @@
 struct FogSettings
 {
     bool  enabled     = true;
+    bool  spells      = false;     // Fog on Spells (airfog.cpp), mutually exclusive with [night] keepSpells > 0
     float density     = 0.0015f;   // fog per yard at the ground: 0.0015 lets through 74% of what is 200 yards away
     float height      = 25.0f;     // yards: the fog thins by e (2.7 times) every this many yards up
     float groundRadius = 150.0f;   // yards around you the ground under the fog is averaged over (the map files)
@@ -74,6 +75,8 @@ struct ClientSettings
     DWORD mapNameAddr    = 0x00C961A0;  // the current map's folder name, for mapterrain.cpp
     DWORD areaIdAddr     = 0x00B71EA8;  // current AreaId (zone/sub-zone, WoW-Clouds)
     DWORD weatherMgrAddr = 0x00C6326C;  // CMapWeather pointer (+0x20 pulse, +0x28 rain, +0x2C snow, +0x30 sand)
+    DWORD eyeLiquidAddr  = 0x00C7F288;  // liquid the camera is in (15 none; low 2 bits: 0 water, 1 sea, 2 lava, 3 slime)
+    DWORD eyeDepthAddr   = 0x00C7BC60;  // float, depth under surface (yards)
 };
 
 // Sun rays and volumetric light at night (sun.cpp, NightScale). The client draws its night sky light with
@@ -324,6 +327,7 @@ struct SunShadowSettings
                                   // next 12 degrees down (Low Sun From)
     float highest    = 65.0f;     // degrees: the highest the shadows' light stands, at noon and at the end of
                                   // the climb (Highest Sun, 2026-10-15; the owner's 65 since 2026-10-16, 80
+    float lowest     = 0.0f;      // degrees: floor elevation for shadows' light (0 = disabled, 25 = redux Lowest Sun)
                                   // before). The sun reaches 85 at noon, where a character's shadow is a dot
                                   // under its feet
     // The characters' shadows darker than the world's (2026-09-30). In Darkshire the buildings' shade took
@@ -434,6 +438,7 @@ struct LampSettings
                                     // and at 0 the bowl hid it from below or from the side
     bool  terrainLights = true;     // 0 = switch off the client's point/spot lights around terrain draws (FVF 0x12)
     bool  sprites      = true;      // also glow around lampposts, found by their glow sprite
+    bool  walls        = true;      // hide lamp glow behind walls (lampseen 1-row RT occlusion pass)
     float fogReach     = 2.6f;      // how far into the fog a lamp still glows: the fade (over the far half of
                                     // the fog) stretched by this. Lamp Distance, in percent
     bool  files        = true;      // also the candles, torches and fires the buildings' files place
@@ -679,6 +684,17 @@ struct CloudSettings
 
     // Zone presets by AreaId
     bool  zonePresets    = true;
+    // Style 2 volumetric clouds (cloudvolume.cpp) tuning knobs (opt-in when style == 2).
+    float volThickness   = 1.0f;
+    float volOpacity     = 0.95f;
+    float volBrightness  = 1.0f;
+    float volShading     = 1.0f;
+    float volSkyTint     = 0.75f;
+    float volGlow        = 1.0f;
+    float volDetail      = 1.0f;
+    float volHorizon     = 1.0f;
+    float volDayClear    = 0.0f;
+    float volStorm       = 1.0f;
     float zoneBlendSpeed = 0.6f; // Fallback default for per-property zone*BlendSpeed keys during INI load only.
     float zoneDarkenBlendSpeed = 0.6f;
     float zoneSpeedBlendSpeed  = 0.6f;
@@ -740,6 +756,11 @@ struct WaterSettings
     float objects      = 0.0f;     // 0..1: Water Reflections (screen-space mirrored objects; opt-in default 0)
     float objectsReach = 200.0f;   // yards the mirrored line of sight is followed
     bool  objectsDebug = false;    // debug view: red hit, blue miss
+    bool  natural      = false;    // WaterField 3D FFT looping waves (waterfield.cpp, opt-in)
+    bool  realRipples  = false;    // WaterField 2D wave-equation ripples (waterfield.cpp, opt-in)
+    bool  underwater   = false;    // Underwater Look pass (underwater.cpp, opt-in)
+    float underwaterStrength = 1.0f; // 0..2: underwater absorption/haze strength
+    float underwaterCaustics = 1.0f; // 0..2: underwater sunlight shafts & caustics strength
     DWORD skyColor  = 0x6E95B0;  // the sky high up, as the water reflects it; the horizon is the game's fog colour
     bool  skyFromGame = true;    // the sky the water reflects is the game's own sky for the zone and the hour, read
                                  // from its sky dome; skyColor until the dome is read
@@ -910,8 +931,123 @@ struct BenchSettings
     float measure = 5.0f;    // seconds each step is measured
 };
 
+constexpr int kZoneUnset = -2;
+struct ZoneOverride
+{
+    int         id = 0;
+    std::string name;
+    int         deep = kZoneUnset, tint = kZoneUnset, absorb = kZoneUnset;
+    float       clarity = -1.0f, waves = -1.0f, cloudCover = -1.0f, cloudThickness = -1.0f;
+    float       cloudBrightness = -1.0f, cloudSpeed = -1.0f, cloudSkyTint = -1.0f, cloudWeather = -1.0f;
+    int         gradeDay = kZoneUnset, gradeNight = kZoneUnset;
+    float       warmth = -1.0f, humidity = -1.0f, fog = -1.0f, haze = -1.0f, saturation = -1.0f, wind = -1.0f;
+};
+struct ZoneSettings
+{
+    bool  water  = false;         // mutually exclusive with [water] splitColour
+    float waterStrength = 1.0f;
+    bool  waves  = false;
+    bool  clouds = false;
+    bool  grade  = false;
+    float gradeStrength = 0.6f;
+    bool  wind   = false;
+    std::vector<ZoneOverride> overrides;
+};
+struct WindSettings
+{
+    bool  enabled  = false;
+    float strength = 1.0f;
+    float gusts    = 0.35f;
+    float storms   = 1.0f;
+};
+struct ClimateSettings
+{
+    bool  enabled  = false;
+    float strength = 1.0f;
+    bool  coast    = false;
+};
+struct FoliageSettings
+{
+    bool  enabled  = false;
+    float sway     = 0.1f;
+    float bushSway = 0.1f;
+    float flutter  = 0.1f;
+    float contact  = 0.8f;
+    bool  leaves   = false;
+    float fill     = 0.6f;
+};
+struct LandSettings
+{
+    bool  shade         = false;
+    float shadeStrength = 0.35f;
+    bool  haze          = false;
+    float hazeStrength  = 0.55f;
+    float hazeDistance  = 900.0f;
+    bool  wet           = false;
+    float wetStrength   = 1.2f;
+    float puddles       = 0.6f;
+    float wetLights     = 1.3f;
+    float testWet       = 0.0f;
+    int   debug         = 0;
+};
+struct DaylightSettings
+{
+    bool  enabled  = false;
+    float strength = 0.5f;
+    float reach    = 1.0f;
+    int   debug    = 0;
+};
+
+#define NATURE_SWITCHES(X) \
+    X(Climate,        climate.enabled,      "climate",  "enabled",     "Climate") \
+    X(ClimateCoast,   climate.coast,        "climate",  "coast",       "Land and Sea Wind") \
+    X(ZoneGrade,      zones.grade,          "zones",    "grade",       "Zone Colors") \
+    X(ZoneWind,       zones.wind,           "zones",    "wind",        "Zone Wind") \
+    X(Trees,          foliage.enabled,      "foliage",  "enabled",     "Swaying Trees") \
+    X(Leaves,         foliage.leaves,       "foliage",  "leaves",      "Leafier Trees") \
+    X(CloudShade,     land.shade,           "land",     "cloudShade",  "Cloud Shadows") \
+    X(FarHaze,        land.haze,            "land",     "haze",        "Far Haze") \
+    X(WetGround,      land.wet,             "land",     "wet",         "Wet Ground") \
+    X(Daylight,       daylight.enabled,     "daylight", "enabled",     "Daylight Indoors") \
+    X(NaturalWater,   water.natural,        "water",    "natural",     "Natural Water") \
+    X(RealRipples,    water.realRipples,    "water",    "realRipples", "Real Ripples") \
+    X(Underwater,     water.underwater,     "water",    "underwater",  "Underwater Look") \
+    X(SpellFog,       fog.spells,           "fog",      "spells",      "Fog on Spells")
+#define NATURE_PERCENTS(X) \
+    X(ClimateStrength,    climate.strength,        "climate",  "strength",           "Climate Strength",     0.0f, 2.0f) \
+    X(ZoneGradeStrength,  zones.gradeStrength,     "zones",    "gradeStrength",      "Zone Colors Strength", 0.0f, 1.5f) \
+    X(CloudHeight,        clouds.volThickness,     "clouds",   "volThickness",       "Cloud Height",         0.3f, 3.0f) \
+    X(CloudSolid,         clouds.volOpacity,       "clouds",   "volOpacity",         "Cloud Opacity",        0.0f, 1.0f) \
+    X(CloudBright,        clouds.volBrightness,    "clouds",   "volBrightness",      "Cloud Brightness",     0.3f, 2.0f) \
+    X(CloudShading,       clouds.volShading,       "clouds",   "volShading",         "Cloud Shading",        0.2f, 2.5f) \
+    X(CloudSkyTint,       clouds.volSkyTint,       "clouds",   "volSkyTint",         "Cloud Sky Tint",       0.0f, 1.0f) \
+    X(CloudGlow,          clouds.volGlow,          "clouds",   "volGlow",            "Sun Glow",             0.0f, 3.0f) \
+    X(CloudFine,          clouds.volDetail,        "clouds",   "volDetail",          "Cloud Fine Detail",    0.0f, 2.0f) \
+    X(CloudFade,          clouds.volHorizon,       "clouds",   "volHorizon",         "Cloud Horizon Fade",   0.0f, 4.0f) \
+    X(CloudDayClear,      clouds.volDayClear,      "clouds",   "volDayClear",        "Cloud Day Transparency", 0.0f, 1.0f) \
+    X(CloudStorm,         clouds.volStorm,         "clouds",   "volStorm",           "Cloud Storm Darkness",  0.0f, 2.0f) \
+    X(TreeSway,           foliage.sway,            "foliage",  "sway",               "Tree Sway",            0.0f, 3.0f) \
+    X(BushSway,           foliage.bushSway,        "foliage",  "bushSway",           "Bush Sway",            0.0f, 3.0f) \
+    X(LeafFlutter,        foliage.flutter,         "foliage",  "flutter",            "Leaf Flutter",         0.0f, 3.0f) \
+    X(LeafContact,        foliage.contact,         "foliage",  "contact",            "Leaves Give Way",      0.0f, 2.0f) \
+    X(LeafFill,           foliage.fill,            "foliage",  "fill",               "Leaf Fill",            0.0f, 1.0f) \
+    X(CloudShadeStrength, land.shadeStrength,      "land",     "cloudShadeStrength", "Cloud Shadow Strength", 0.0f, 0.8f) \
+    X(FarHazeStrength,    land.hazeStrength,       "land",     "hazeStrength",       "Far Haze Strength",    0.0f, 1.0f) \
+    X(Wetness,            land.wetStrength,        "land",     "wetStrength",        "Wetness",              0.0f, 1.5f) \
+    X(Puddles,            land.puddles,            "land",     "puddles",            "Puddles",              0.0f, 1.0f) \
+    X(WetLights,          land.wetLights,          "land",     "reflections",        "Wet Reflections",      0.0f, 3.0f) \
+    X(DaylightStrength,   daylight.strength,       "daylight", "strength",           "Daylight Strength",    0.0f, 2.0f) \
+    X(UnderwaterStrength, water.underwaterStrength,"water",    "underwaterStrength", "Underwater Haze",      0.0f, 2.0f) \
+    X(UnderwaterCaustics, water.underwaterCaustics,"water",    "underwaterCaustics", "Underwater Sunlight",  0.0f, 2.0f)
+
 struct Settings
 {
+    ZoneSettings zones;
+    ClimateSettings climate;
+    FoliageSettings foliage;
+    LandSettings land;
+    DaylightSettings daylight;
+    WindSettings wind;
     SkySettings  sky;
     CloudSettings clouds;
     WaterSettings water;

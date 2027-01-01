@@ -100,48 +100,11 @@ float4 gInv1 : register(c1);
 float4 gInv2 : register(c2);
 float4 gInv3 : register(c3);
 float4 gZ    : register(c4);        // the world viewport's MinZ, 1 / (MaxZ - MinZ), -, softness^2
-float4 gM    : register(c5);        // yards the line of sight runs on past the surface, debug stage, hide margin, hidden share
+float4 gM    : register(c5);        // yards the line of sight runs on past the surface, debug stage, [lamps] walls
 #if NL > 0
 float4 gPos[NL] : register(c8);      // each light: camera-relative position, 1 / reach^2
-float4 gCol[NL] : register(c40);     // each light: colour x gain x density x fade
-float4 gVP0 : register(c72);         // rows of the camera's view-projection (camera-relative world -> clip)
-float4 gVP1 : register(c73);
-float4 gVP2 : register(c74);
-float4 gVP3 : register(c75);
-// Whether the camera can see a light (inspired by Lumenveil's visibility test via no0bi1 16eea36..70c6092).
-// Five depth taps around the lamp's projected point compare scene depth against the lamp's distance with a
-// distance-scaled margin (max(gM.z, 2% of dist)) and distance-softened ramp (max(0.25, margin)) to avoid
-// distant flicker. x: [lamps] through scale; y: openness (0 hidden, 1 visible). Off-screen lights stay unhidden.
-static const float2 kLampTaps[5] = { float2(0, 0), float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1) };
-float2 LightSeen(float3 p)
-{
-    float4 c = p.x * gVP0 + p.y * gVP1 + p.z * gVP2 + gVP3;
-    if (c.w < 0.001)
-        return float2(0.0, 1.0);
-    float2 ndc  = c.xy / c.w;
-    float2 luv  = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    float2 edge = min(luv, 1.0 - luv);
-    float  on   = saturate(min(edge.x, edge.y) * 10.0);
-    if (on <= 0.0)
-        return float2(0.0, 1.0);
-    float  dist   = length(p);
-    float  margin = max(gM.z, 0.02 * dist);
-    float  ramp   = max(0.25, margin);
-    float2 tapStep = clamp(0.075 * float2(length(float3(gVP0.x, gVP1.x, gVP2.x)), length(float3(gVP0.y, gVP1.y, gVP2.y))) / c.w,
-                           0.0015, 0.0075);
-    float open = 0.0;
-    [unroll] for (int k = 0; k < 5; ++k)
-    {
-        float2 tuv  = clamp(luv + kLampTaps[k] * tapStep, 0.001, 0.999);
-        float  d    = min(saturate((tex2Dlod(sDepth, float4(tuv, 0, 0)).r - gZ.x) * gZ.y), 0.99999);
-        float2 tn   = float2(tuv.x * 2.0 - 1.0, 1.0 - tuv.y * 2.0);
-        float4 wp   = tn.x * gInv0 + tn.y * gInv1 + d * gInv2 + gInv3;
-        float  seen = length(wp.xyz / max(wp.w, 1e-6));
-        open += saturate((seen - dist + margin + ramp) / ramp);
-    }
-    open *= 0.2;
-    return float2(on * open, lerp(1.0, open, on));
-}
+float4 gCol[NL] : register(c40);     // each light: colour x gain x density x fade, its place in sSeen
+sampler2D sSeen : register(s1);     // a pixel a light: how much of it the camera sees (kSeenPsHlsl)
 #endif
 float4 main(float2 uv : TEXCOORD0) : COLOR
 {
@@ -154,6 +117,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     float3 dir = P / max(len, 1e-4);
     if (gM.y > 1.5)
         return float4(saturate(len / 50.0).xxx, 0.0);                      // debug 2: distance read, white = 50 yd
+    float past = len + gM.x;
     float3 sum = 0.0;
     // Unrolled: a loop indexes the arrays by comparing against every element, 32 compares a light. And
     // with no break: an early break after the last light compiled so that the first light's glow was lost,
@@ -168,14 +132,13 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         [branch] if (w > 0.0)
         {
             float rh = rsqrt(max(h2, 1e-6));
-            float2 sn = gM.z > 0.0 ? LightSeen(p) : float2(1.0, 1.0);
-            float g  = (atan((len + gM.x * sn.x - t0) * rh) + atan(t0 * rh)) * rh;
-            // Apply wall occlusion only where this pixel's surface sits 0.5..3.5 yd in front of the lamp, so
-            // passing foreground characters further in front don't kill the whole fog glow.
-            float behind = t0 - len;
-            float near   = saturate(behind * 2.0) * saturate((3.5 - behind) * (1.0 / 3.0));
-            float keep   = 1.0 - (1.0 - sn.y) * (1.0 - gM.w) * near;
-            sum += gCol[i].rgb * (g * w * w * keep);
+            float g  = (atan((past - t0) * rh) + atan(t0 * rh)) * rh;
+            // A lamp 1 to 6 yards behind the wall in this pixel glows on through it: only as far as the lamp itself is
+            // seen. Nearer it is the lamp's own model, and farther next to nothing of the glow lies before the wall.
+            float hid = saturate(t0 - len - 1.0) * saturate((6.0 - t0 + len) * 0.5) * gM.z;
+            [branch] if (hid > 0.0)
+                g *= 1.0 - hid * (1.0 - tex2Dlod(sSeen, float4(gCol[i].w, 0.5, 0, 0)).r);
+            sum += gCol[i].rgb * (g * w * w);
         }
     }
 #endif
@@ -184,6 +147,47 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     float3 excess = max(sum - 2.0, 0.0);
     sum = min(sum, 2.0) + excess / (1.0 + excess * 0.5);
     return float4(sum, 0.0);
+}
+)HLSL";
+
+    // How much of each lamp the camera sees (2026-12-27, the thought from Lumenveil by way of Ildourol 9b9e18d): five points
+    // of the depth round its place on the screen, once a frame into a row of pixels, a pixel a lamp. A surface up to a yard
+    // before the lamp does not count: it sits in its bowl or its glass. One off the screen's edge cannot be told, and counts
+    // as seen. In the glow's own shader it was done for every pixel, and took 7 s to compile.
+    const char* kSeenVsHlsl = R"HLSL(
+void main(float3 pos : POSITION, float3 lamp : TEXCOORD0, out float4 o : POSITION, out float3 p : TEXCOORD0)
+{
+    o = float4(pos.xy, 0.0, 1.0);
+    p = lamp;
+}
+)HLSL";
+    const char* kSeenPsHlsl = R"HLSL(
+sampler2D sDepth : register(s0);
+float4 gInv0 : register(c0);
+float4 gInv1 : register(c1);
+float4 gInv2 : register(c2);
+float4 gInv3 : register(c3);
+float4 gZ    : register(c4);
+float4 gVP[4] : register(c8);        // rows of the camera's view-projection
+float4 main(float3 p : TEXCOORD0) : COLOR
+{
+    float4 c = p.x * gVP[0] + p.y * gVP[1] + p.z * gVP[2] + gVP[3];
+    float  cw = max(c.w, 0.01);
+    float2 at   = float2(0.5 + 0.5 * c.x / cw, 0.5 - 0.5 * c.y / cw);
+    float2 edge = min(at, 1.0 - at);
+    float  on   = c.w > 0.01 ? saturate(min(edge.x, edge.y) * 20.0) : 0.0;
+    float  dist = length(p);
+    float2 r    = clamp(0.1 * float2(length(float3(gVP[0].x, gVP[1].x, gVP[2].x)), length(float3(gVP[0].y, gVP[1].y, gVP[2].y))) / cw, 0.0015, 0.0075);
+    const float2 to[5] = { float2(0, 0), float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1) };
+    float  open = 0.0;
+    for (int k = 0; k < 5; ++k)
+    {
+        float2 q  = clamp(at + r * to[k], 0.001, 0.999);
+        float  z  = min(saturate((tex2Dlod(sDepth, float4(q, 0, 0)).r - gZ.x) * gZ.y), 0.99999);
+        float4 wp = (q.x * 2.0 - 1.0) * gInv0 + (1.0 - q.y * 2.0) * gInv1 + z * gInv2 + gInv3;
+        open += saturate((length(wp.xyz / max(wp.w, 1e-6)) - dist + 1.5 + 0.02 * dist) * 2.0);
+    }
+    return lerp(1.0, open * 0.2, on);
 }
 )HLSL";
 
@@ -267,6 +271,9 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
 )HLSL";
 
     IDirect3DVertexShader9* g_vs = nullptr;
+    IDirect3DVertexShader9* g_vsSeen = nullptr;
+    IDirect3DPixelShader9*  g_psSeen = nullptr;
+    IDirect3DTexture9*      g_seen = nullptr;      // kLampsMax x 1
     IDirect3DPixelShader9*  g_ps[kVariants] = {};
     IDirect3DPixelShader9*  g_psSurf[kVariants] = {};
     bool                    g_shadersTried = false;
@@ -312,6 +319,19 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
                     g_vs = nullptr;
                 code->lpVtbl->Release(code);
             }
+            // Without these two the glow only shows on through walls, as it did.
+            if (OgBlob* code = Compile(kSeenVsHlsl, "lampseen_vs", "vs_3_0"))
+            {
+                if (FAILED(dev->lpVtbl->CreateVertexShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_vsSeen)))
+                    g_vsSeen = nullptr;
+                code->lpVtbl->Release(code);
+            }
+            if (OgBlob* code = Compile(kSeenPsHlsl, "lampseen_ps", "ps_3_0"))
+            {
+                if (FAILED(dev->lpVtbl->CreatePixelShader(dev, static_cast<const DWORD*>(code->lpVtbl->GetBufferPointer(code)), &g_psSeen)))
+                    g_psSeen = nullptr;
+                code->lpVtbl->Release(code);
+            }
             bool all = g_vs != nullptr;
             for (int v = 0; v < kVariants; ++v)
             {
@@ -341,6 +361,14 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
         {
             Log("lampglow: could not create a state block");
             return false;
+        }
+        if (!g_seen && g_vsSeen && g_psSeen &&
+            FAILED(dev->lpVtbl->CreateTexture(dev, kLampsMax, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT,
+                                              &g_seen, nullptr)))
+        {
+            Log("lampglow: no texture for what walls hide");
+            g_seen = nullptr;
+            SafeRelease(g_psSeen);   // not tried again
         }
         return true;
     }
@@ -580,6 +608,18 @@ namespace
     }
 }
 
+static LampLight g_lights[kLampsMax];
+static int       g_lightCount = 0;
+static float     g_lightCam[3] = {};
+static double    g_lightAt = -10.0;
+
+int LampGlowLights(const LampLight*& lights, float cam[3])
+{
+    lights = g_lights;
+    memcpy(cam, g_lightCam, sizeof(g_lightCam));
+    return Now() - g_lightAt < 0.25 ? g_lightCount : 0;
+}
+
 bool LampGlowDraw(IDirect3DDevice9* dev)
 {
     g_drewNight = false;
@@ -637,6 +677,10 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     const int staticFound = found;
     if (SpellLightActive() && found < maxGather)
         found += SpellsGather(cam, camVP, lights + found, maxGather - found, lights, staticFound);
+    memcpy(g_lights, lights, sizeof(LampLight) * found);   // for the wet ground (land.cpp)
+    memcpy(g_lightCam, cam, sizeof(g_lightCam));
+    g_lightCount = found;
+    g_lightAt = Now();
     // The night's darkness, drawn in the pass that lights surfaces. Not in a debug view: those show one part
     // alone, over black. Decoupled from VolumeLightActive(): uses depth and room-box, not the shadow map.
     float darkWorld[3] = { 1.0f, 1.0f, 1.0f }, darkSky[3] = { 1.0f, 1.0f, 1.0f }, darkRoom[12] = {};
@@ -713,7 +757,8 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
             col[i * 4 + c]  = L.colour[c] * k;
             scol[i * 4 + c] = L.colour[c] * ks;
         }
-        col[i * 4 + 3] = scol[i * 4 + 3] = 0.0f;
+        col[i * 4 + 3] = (i + 0.5f) / kLampsMax;   // its place in g_seen
+        scol[i * 4 + 3] = 0.0f;
     }
 
     // Each tile's lights: the glow's and the surfaces'.
@@ -960,10 +1005,12 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     for (int i = 0; i < kTouchedCount; ++i)
         d->GetRenderState(dev, kTouched[i], &saved[i]);
     IDirect3DBaseTexture9*       oldTex0 = nullptr;
+    IDirect3DBaseTexture9*       oldTex1 = nullptr;
     IDirect3DVertexShader9*      oldVS   = nullptr;
     IDirect3DVertexDeclaration9* oldDecl = nullptr;
     DWORD                        oldFVF  = 0;
     d->GetTexture(dev, 0, &oldTex0);
+    d->GetTexture(dev, 1, &oldTex1);
     d->GetVertexShader(dev, &oldVS);
     d->GetVertexDeclaration(dev, &oldDecl);
     d->GetFVF(dev, &oldFVF);
@@ -992,7 +1039,6 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     d->SetSamplerState(dev, 0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
     d->SetSamplerState(dev, 0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
     d->SetSamplerState(dev, 0, D3DSAMP_SRGBTEXTURE, 0);
-    d->SetVertexShader(dev, g_vs);
 
     float pc[24];
     for (int r = 0; r < 4; ++r)
@@ -1004,9 +1050,50 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     pc[17] = (maxZ - minZ) > 1e-6f ? 1.0f / (maxZ - minZ) : 1.0f;
     pc[18] = 0.0f;
     pc[19] = l.softness * l.softness;
-    pc[20] = l.through; pc[21] = static_cast<float>(l.debug); pc[22] = 0.25f; pc[23] = 0.05f;
+    pc[20] = l.through; pc[21] = static_cast<float>(l.debug); pc[22] = pc[23] = 0.0f;
+    if (l.walls && glowing && l.debug != 3 && g_seen && g_psSeen)
+    {
+        IDirect3DSurface9* row = nullptr;
+        D3DVIEWPORT9 vp = {};
+        d->GetViewport(dev, &vp);
+        if (SUCCEEDED(g_seen->lpVtbl->GetSurfaceLevel(g_seen, 0, &row)) && SUCCEEDED(d->SetRenderTarget(dev, 0, row)))
+        {
+            static float v[kLampsMax * 6][6];
+            int n = 0;
+            for (int i = 0; i < found; ++i)
+            {
+                if (!glows[i])
+                    continue;
+                const float x0 = 2.0f * i / kLampsMax - 1.0f - 1.0f / kLampsMax, x1 = x0 + 2.0f / kLampsMax;
+                const float at[6][2] = { { x0, 2 }, { x1, 2 }, { x0, -2 }, { x0, -2 }, { x1, 2 }, { x1, -2 } };
+                for (const auto& a : at)
+                {
+                    v[n][0] = a[0]; v[n][1] = a[1]; v[n][2] = 0.0f;
+                    memcpy(&v[n++][3], &pos[i * 4], 12);
+                }
+            }
+            d->SetPixelShaderConstantF(dev, 0, pc, 6);
+            d->SetPixelShaderConstantF(dev, 8, &camVP.m[0][0], 4);
+            d->SetRenderState(dev, D3DRS_ALPHABLENDENABLE, FALSE);
+            d->SetVertexShader(dev, g_vsSeen);
+            d->SetPixelShader(dev, g_psSeen);
+            d->SetFVF(dev, D3DFVF_XYZ | D3DFVF_TEX1 | D3DFVF_TEXCOORDSIZE3(0));
+            if (n)
+                d->DrawPrimitiveUP(dev, D3DPT_TRIANGLELIST, n / 3, v, sizeof(v[0]));
+            d->SetRenderTarget(dev, 0, target);
+            d->SetViewport(dev, &vp);
+            d->SetTexture(dev, 1, reinterpret_cast<IDirect3DBaseTexture9*>(g_seen));
+            for (const auto& s : { std::pair<D3DSAMPLERSTATETYPE, DWORD>{ D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP },
+                                   { D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP }, { D3DSAMP_MINFILTER, D3DTEXF_POINT },
+                                   { D3DSAMP_MAGFILTER, D3DTEXF_POINT }, { D3DSAMP_MIPFILTER, D3DTEXF_NONE },
+                                   { D3DSAMP_SRGBTEXTURE, 0 } })
+                d->SetSamplerState(dev, 1, s.first, s.second);
+            pc[22] = 1.0f;
+        }
+        SafeRelease(row);
+    }
     d->SetPixelShaderConstantF(dev, 0, pc, 6);
-    d->SetPixelShaderConstantF(dev, 72, &camVP.m[0][0], 4);   // for LightSeen
+    d->SetVertexShader(dev, g_vs);
 
     const float half[4] = { -1.0f / td.Width, 1.0f / td.Height, 0.0f, 0.0f };
     d->SetVertexShaderConstantF(dev, 0, half, 1);
@@ -1208,6 +1295,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     for (int i = 0; i < kTouchedCount; ++i)
         d->SetRenderState(dev, kTouched[i], saved[i]);
     d->SetTexture(dev, 0, oldTex0);
+    d->SetTexture(dev, 1, oldTex1);
     d->SetVertexShader(dev, oldVS);
     d->SetFVF(dev, oldFVF);
     if (oldDecl)
@@ -1216,6 +1304,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     g_sb->lpVtbl->Apply(g_sb);
 
     SafeRelease(oldTex0);
+    SafeRelease(oldTex1);
     SafeRelease(oldVS);
     SafeRelease(oldDecl);
     SafeRelease(oldDS);
@@ -1228,6 +1317,9 @@ void LampGlowReset()
 {
     SafeRelease(g_sb);
     SafeRelease(g_vs);
+    SafeRelease(g_vsSeen);
+    SafeRelease(g_psSeen);
+    SafeRelease(g_seen);
     for (int v = 0; v < kVariants; ++v)
     {
         SafeRelease(g_ps[v]);
@@ -1263,6 +1355,8 @@ void LampGlowShaderList()
 {
     const char* none[4] = { "NL", "0", nullptr, nullptr };
     ShaderPrecompile("lampglow_vs", kVsHlsl, "vs_3_0", none);
+    ShaderPrecompile("lampseen_vs", kSeenVsHlsl, "vs_3_0", none);
+    ShaderPrecompile("lampseen_ps", kSeenPsHlsl, "ps_3_0", none);
     for (int v = 0; v < kVariants; ++v)
     {
         const char* defines[4] = { "NL", kVariantText[v], nullptr, nullptr };

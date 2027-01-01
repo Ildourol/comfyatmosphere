@@ -182,6 +182,15 @@ namespace
                 kWaterSplit, kWaterSeaR, kWaterSeaG, kWaterSeaB, kWaterLakeR, kWaterLakeG, kWaterLakeB,
                 kHeadlights, kHeadlightStrength, kHeadlightAir, kHeadlightLength, kHeadlightAngle,
                 kTyndall,
+                kLampWalls, kShadowLowest,
+                kWind, kWindStrength, kWindGusts, kWindStorms,
+                kZoneWater, kZoneWaterStrength, kZoneWaves, kZoneClouds,
+#define NATURE_SW_ENUM(key, field, sec, iniKey, label) kNatSw##key,
+                NATURE_SWITCHES(NATURE_SW_ENUM)
+#undef NATURE_SW_ENUM
+#define NATURE_PCT_ENUM(key, field, sec, iniKey, label, lo, hi) kNatPct##key,
+                NATURE_PERCENTS(NATURE_PCT_ENUM)
+#undef NATURE_PCT_ENUM
 #define CLOUD_ENUM(key, field, ini, lo, hi) kCloudExtra##key,
                 CLOUD_FLOAT_CONTROLS(CLOUD_ENUM)
 #undef CLOUD_ENUM
@@ -429,6 +438,15 @@ namespace
         "comfyWaterLakeR", "comfyWaterLakeG", "comfyWaterLakeB",
         "comfyHeadlights", "comfyHeadlightStrength", "comfyHeadlightAir", "comfyHeadlightLength", "comfyHeadlightAngle",
         "comfyTyndall",
+        "comfyLampWalls", "comfyShadowLowest",
+        "comfyWind", "comfyWindStrength", "comfyWindGusts", "comfyWindStorms",
+        "comfyZoneWater", "comfyZoneWaterStrength", "comfyZoneWaves", "comfyZoneClouds",
+#define NATURE_SW_NAME(key, field, sec, iniKey, label) "comfy" #key,
+        NATURE_SWITCHES(NATURE_SW_NAME)
+#undef NATURE_SW_NAME
+#define NATURE_PCT_NAME(key, field, sec, iniKey, label, lo, hi) "comfy" #key,
+        NATURE_PERCENTS(NATURE_PCT_NAME)
+#undef NATURE_PCT_NAME
 #define CLOUD_NAME(key, field, ini, lo, hi) "comfyCloud" #key,
         CLOUD_FLOAT_CONTROLS(CLOUD_NAME)
 #undef CLOUD_NAME
@@ -741,6 +759,22 @@ namespace
         case kHeadlightLength:     snprintf(out, cap, "%.0f", s.headlight.length); break;
         case kHeadlightAngle:      snprintf(out, cap, "%.0f", s.headlight.angle); break;
         case kTyndall:             snprintf(out, cap, "%.0f", s.volume.tyndall); break;
+        case kLampWalls:           snprintf(out, cap, "%d", s.lamps.walls ? 1 : 0); break;
+        case kShadowLowest:        snprintf(out, cap, "%.0f", s.sunShadows.lowest); break;
+        case kWind:                snprintf(out, cap, "%d", s.wind.enabled ? 1 : 0); break;
+        case kWindStrength:        snprintf(out, cap, "%.0f", s.wind.strength * 100.0f); break;
+        case kWindGusts:           snprintf(out, cap, "%.0f", s.wind.gusts * 100.0f); break;
+        case kWindStorms:          snprintf(out, cap, "%.0f", s.wind.storms * 100.0f); break;
+        case kZoneWater:           snprintf(out, cap, "%d", s.zones.water ? 1 : 0); break;
+        case kZoneWaterStrength:   snprintf(out, cap, "%.0f", s.zones.waterStrength * 100.0f); break;
+        case kZoneWaves:           snprintf(out, cap, "%d", s.zones.waves ? 1 : 0); break;
+        case kZoneClouds:          snprintf(out, cap, "%d", s.zones.clouds ? 1 : 0); break;
+#define NATURE_SW_DEF(key, field, sec, iniKey, label) case kNatSw##key: snprintf(out, cap, "%d", s.field ? 1 : 0); break;
+        NATURE_SWITCHES(NATURE_SW_DEF)
+#undef NATURE_SW_DEF
+#define NATURE_PCT_DEF(key, field, sec, iniKey, label, lo, hi) case kNatPct##key: snprintf(out, cap, "%.0f", s.field * 100.0f); break;
+        NATURE_PERCENTS(NATURE_PCT_DEF)
+#undef NATURE_PCT_DEF
         case kShadowsUnits:   snprintf(out, cap, "%d", s.sunShadows.units ? 1 : 0); break;
         case kShadowsLock:    snprintf(out, cap, "%d", s.sunShadows.lock ? 1 : 0); break;
         case kShadowsTilt:    snprintf(out, cap, "%.0f", s.sunShadows.lockTilt); break;
@@ -1034,6 +1068,22 @@ namespace
         if (c[kHeadlightLength].seen)     s.headlight.length      = Clamp(c[kHeadlightLength].value, 5.0f, 200.0f);
         if (c[kHeadlightAngle].seen)      s.headlight.angle       = Clamp(c[kHeadlightAngle].value, 3.0f, 45.0f);
         if (c[kTyndall].seen)             s.volume.tyndall        = Clamp(c[kTyndall].value, 0.0f, 300.0f);
+        if (c[kLampWalls].seen)           s.lamps.walls           = c[kLampWalls].value != 0.0f;
+        if (c[kShadowLowest].seen)        s.sunShadows.lowest     = Clamp(c[kShadowLowest].value, 0.0f, 60.0f);
+        if (c[kWind].seen)                s.wind.enabled          = c[kWind].value != 0.0f;
+        if (c[kWindStrength].seen)        s.wind.strength         = Clamp(c[kWindStrength].value * 0.01f, 0.0f, 3.0f);
+        if (c[kWindGusts].seen)           s.wind.gusts            = Clamp(c[kWindGusts].value * 0.01f, 0.0f, 1.0f);
+        if (c[kWindStorms].seen)          s.wind.storms           = Clamp(c[kWindStorms].value * 0.01f, 0.0f, 2.0f);
+        if (c[kZoneWater].seen)           s.zones.water           = c[kZoneWater].value != 0.0f;
+        if (c[kZoneWaterStrength].seen)   s.zones.waterStrength   = Clamp(c[kZoneWaterStrength].value * 0.01f, 0.0f, 1.0f);
+        if (c[kZoneWaves].seen)           s.zones.waves           = c[kZoneWaves].value != 0.0f;
+        if (c[kZoneClouds].seen)          s.zones.clouds          = c[kZoneClouds].value != 0.0f;
+#define NATURE_SW_APP(key, field, sec, iniKey, label) if (c[kNatSw##key].seen) s.field = c[kNatSw##key].value != 0.0f;
+        NATURE_SWITCHES(NATURE_SW_APP)
+#undef NATURE_SW_APP
+#define NATURE_PCT_APP(key, field, sec, iniKey, label, lo, hi) if (c[kNatPct##key].seen) s.field = Clamp(c[kNatPct##key].value * 0.01f, lo, hi);
+        NATURE_PERCENTS(NATURE_PCT_APP)
+#undef NATURE_PCT_APP
         if (c[kShadowsUnits].seen)   s.sunShadows.units = c[kShadowsUnits].value != 0.0f;
         if (c[kShadowsLock].seen)    s.sunShadows.lock  = c[kShadowsLock].value != 0.0f;
         if (c[kShadowsTilt].seen)    s.sunShadows.lockTilt = Clamp(c[kShadowsTilt].value, 0.0f, 80.0f);
@@ -1051,6 +1101,11 @@ namespace
             s.night.keepSpells = Clamp(c[kNightKeepSpells].value, 0.0f, 100.0f);
             s.spellabove.enabled = s.night.keepSpells > 0.0f;
         }
+        // Enforce mutual exclusivity AFTER all overrides including kNightKeepSpells.
+        if (s.fog.spells && s.spellabove.enabled)
+            s.spellabove.enabled = false;
+        if (s.water.splitColour && s.zones.water)
+            s.zones.water = false;
         if (c[kNightDusk].seen)      s.night.dusk     = Clamp(c[kNightDusk].value, 0.0f, 24.0f);
         if (c[kNightDawn].seen)      s.night.dawn     = Clamp(c[kNightDawn].value, 0.0f, 24.0f);
         if (c[kNightFade].seen)      s.night.fade     = Clamp(c[kNightFade].value / 60.0f, 0.0f, 6.0f);

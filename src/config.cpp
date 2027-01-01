@@ -380,6 +380,8 @@ void LoadSettings(const wchar_t* ini)
     s.client.mapNameAddr    = GetX(kClient, L"mapNameAddr",    s.client.mapNameAddr,    ini);
     s.client.areaIdAddr     = GetX(kClient, L"areaIdAddr",     s.client.areaIdAddr,     ini);
     s.client.weatherMgrAddr = GetX(kClient, L"weatherMgrAddr", s.client.weatherMgrAddr, ini);
+    s.client.eyeLiquidAddr  = GetX(kClient, L"eyeLiquidAddr",  s.client.eyeLiquidAddr,  ini);
+    s.client.eyeDepthAddr   = GetX(kClient, L"eyeDepthAddr",   s.client.eyeDepthAddr,   ini);
 
     s.sky.clouds        = GetB(kSky, L"clouds", s.sky.clouds, ini);
     s.sky.hideOriginalClouds = GetB(kSky, L"hideOriginalClouds", s.sky.hideOriginalClouds, ini);
@@ -661,6 +663,7 @@ void LoadSettings(const wchar_t* ini)
     s.sunShadows.night      = Clamp(GetF(kSunShadows, L"night",      s.sunShadows.night,      ini), 0.0f, 100.0f);
     s.sunShadows.riseFrom   = Clamp(GetF(kSunShadows, L"riseFrom",   s.sunShadows.riseFrom,   ini), 0.0f, 60.0f);
     s.sunShadows.highest    = Clamp(GetF(kSunShadows, L"highest",    s.sunShadows.highest,    ini), 10.0f, 89.0f);
+    s.sunShadows.lowest     = Clamp(GetF(kSunShadows, L"lowest",     s.sunShadows.lowest,     ini), 0.0f, 60.0f);
     s.sunShadows.unitStrength = Clamp(GetF(kSunShadows, L"unitStrength", s.sunShadows.unitStrength, ini), 0.0f, 100.0f);
     s.sunShadows.unitGap    = Clamp(GetF(kSunShadows, L"unitGap",    s.sunShadows.unitGap,    ini), 0.0f, 5.0f);
     s.sunShadows.unitDrop   = Clamp(GetF(kSunShadows, L"unitDrop",   s.sunShadows.unitDrop,   ini), 0.0f, 100.0f);
@@ -717,6 +720,7 @@ void LoadSettings(const wchar_t* ini)
     s.lamps.through      = Clamp(GetF(kLamps, L"through",      s.lamps.through,      ini), 0.0f, 10.0f);
     s.lamps.terrainLights = GetB(kLamps, L"terrainLights", s.lamps.terrainLights, ini);
     s.lamps.sprites      = GetB(kLamps, L"sprites", s.lamps.sprites, ini);
+    s.lamps.walls        = GetB(kLamps, L"walls",   s.lamps.walls,   ini);
     s.lamps.files        = GetB(kLamps, L"files", s.lamps.files, ini);
     s.lamps.fogReach     = Clamp(GetF(kLamps, L"fogReach", s.lamps.fogReach, ini), 0.5f, 4.0f);
     s.lamps.spriteReach  = Clamp(GetF(kLamps, L"spriteReach",  s.lamps.spriteReach,  ini), 1.0f, 60.0f);
@@ -905,6 +909,98 @@ void LoadSettings(const wchar_t* ini)
     s.chainWaitMs = GetI(kGeneral, L"chainWaitMs", s.chainWaitMs, ini);
     s.spellsOnTop = GetB(kGeneral, L"spellsOnTop", s.spellsOnTop, ini);
     s.minWorldDraws = GetI(kGeneral, L"minWorldDraws", s.minWorldDraws, ini);
+
+    // Load redux nature/zone/wind/climate/foliage/land/daylight/water/clouds/fog settings via macros.
+    auto wideOf = [](const char* a) {
+        std::wstring w;
+        if (!a) return w;
+        for (const char* p = a; *p; ++p) w.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*p)));
+        return w;
+    };
+#define READ_NSW(key, field, sec, iniKey, label) \
+    s.field = GetB(wideOf(sec).c_str(), wideOf(iniKey).c_str(), s.field, ini);
+    NATURE_SWITCHES(READ_NSW)
+#undef READ_NSW
+#define READ_NPCT(key, field, sec, iniKey, label, lo, hi) \
+    s.field = Clamp(GetF(wideOf(sec).c_str(), wideOf(iniKey).c_str(), s.field, ini), lo, hi);
+    NATURE_PERCENTS(READ_NPCT)
+#undef READ_NPCT
+    s.zones.water         = GetB(L"zones", L"water", s.zones.water, ini);
+    s.zones.waterStrength = Clamp(GetF(L"zones", L"waterStrength", s.zones.waterStrength, ini), 0.0f, 1.0f);
+    s.zones.waves         = GetB(L"zones", L"waves", s.zones.waves, ini);
+    s.zones.clouds        = GetB(L"zones", L"clouds", s.zones.clouds, ini);
+    s.wind.enabled        = GetB(L"wind", L"enabled", s.wind.enabled, ini);
+    s.wind.strength       = Clamp(GetF(L"wind", L"strength", s.wind.strength, ini), 0.0f, 3.0f);
+    s.wind.gusts          = Clamp(GetF(L"wind", L"gusts", s.wind.gusts, ini), 0.0f, 1.0f);
+    s.wind.storms         = Clamp(GetF(L"wind", L"storms", s.wind.storms, ini), 0.0f, 2.0f);
+    s.land.hazeDistance   = Clamp(GetF(L"land", L"hazeDistance", s.land.hazeDistance, ini), 50.0f, 4000.0f);
+    s.land.testWet        = Clamp(GetF(L"land", L"testWet", s.land.testWet, ini), 0.0f, 1.0f);
+    s.land.debug          = GetI(L"land", L"debug", s.land.debug, ini);
+    s.daylight.reach      = Clamp(GetF(L"daylight", L"reach", s.daylight.reach, ini), 0.5f, 2.0f);
+    s.daylight.debug      = GetI(L"daylight", L"debug", s.daylight.debug, ini);
+
+    // Mutually-exclusive safeguards: only one spell-fog/layer system active at a time.
+    if (s.fog.spells && s.spellabove.enabled)
+        s.spellabove.enabled = false;
+    if (s.water.splitColour && s.zones.water)
+        s.zones.water = false;
+
+    // Optional per-zone [Zone:id] INI overrides (zones.cpp).
+    {
+        std::vector<wchar_t> secNames(16384, L'\0');
+        if (GetPrivateProfileSectionNamesW(secNames.data(), static_cast<DWORD>(secNames.size()), ini) > 0)
+        {
+            auto readHex = [&](const wchar_t* sec, const wchar_t* key) -> int {
+                wchar_t buf[32] = {};
+                if (GetPrivateProfileStringW(sec, key, L"", buf, 32, ini) == 0 || !buf[0])
+                    return -1;
+                const wchar_t* p = buf;
+                if (p[0] == L'#') ++p;
+                else if (p[0] == L'0' && (p[1] == L'x' || p[1] == L'X')) p += 2;
+                wchar_t* end = nullptr;
+                const unsigned long v = wcstoul(p, &end, 16);
+                return (end && end != p) ? static_cast<int>(v & 0xFFFFFFu) : -1;
+            };
+            auto readF = [&](const wchar_t* sec, const wchar_t* key, float lo, float hi) -> float {
+                const float v = GetF(sec, key, -1.0f, ini);
+                return v < 0.0f ? -1.0f : Clamp(v, lo, hi);
+            };
+            for (const wchar_t* sec = secNames.data(); *sec; sec += wcslen(sec) + 1)
+            {
+                if (_wcsnicmp(sec, L"Zone:", 5) != 0)
+                    continue;
+                ZoneOverride o;
+                o.id = _wtoi(sec + 5);
+                if (o.id <= 0)
+                    continue;
+                wchar_t zname[64] = {};
+                GetPrivateProfileStringW(sec, L"Name", L"", zname, 64, ini);
+                char nb[64] = {};
+                WideCharToMultiByte(CP_UTF8, 0, zname, -1, nb, 63, nullptr, nullptr);
+                o.name            = nb;
+                o.deep            = readHex(sec, L"Deep");
+                o.tint            = readHex(sec, L"Tint");
+                o.absorb          = readHex(sec, L"Absorb");
+                o.gradeDay        = readHex(sec, L"DayTint");
+                o.gradeNight      = readHex(sec, L"NightTint");
+                o.clarity         = readF(sec, L"Clarity", 0.1f, 4.0f);
+                o.waves           = readF(sec, L"Waves", 0.0f, 3.0f);
+                o.cloudCover      = readF(sec, L"CloudCover", 0.0f, 3.0f);
+                o.cloudThickness  = readF(sec, L"CloudThickness", 0.0f, 3.0f);
+                o.cloudBrightness = readF(sec, L"CloudBrightness", 0.0f, 4.0f);
+                o.cloudSpeed      = readF(sec, L"CloudSpeed", 0.0f, 10.0f);
+                o.cloudSkyTint    = readF(sec, L"CloudSkyTint", 0.0f, 2.0f);
+                o.cloudWeather    = readF(sec, L"CloudWeather", 0.05f, 10.0f);
+                o.warmth          = readF(sec, L"Warmth", 0.0f, 1.0f);
+                o.humidity        = readF(sec, L"Humidity", 0.0f, 1.0f);
+                o.fog             = readF(sec, L"Fog", 0.0f, 4.0f);
+                o.haze            = readF(sec, L"Haze", 0.0f, 4.0f);
+                o.saturation      = readF(sec, L"Saturation", 0.0f, 2.0f);
+                o.wind            = readF(sec, L"Wind", 0.0f, 3.0f);
+                s.zones.overrides.push_back(std::move(o));
+            }
+        }
+    }
 
     g_cfg = s;
 }
