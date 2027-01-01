@@ -3997,6 +3997,127 @@ local function GreyButton(button)
 end
 
 local zoneEditor = { fields = {} };
+local zoneLookEditor = { fields = {}, colours = {} };
+
+local ZONE_LOOK_COLOURS = { "Deep", "Tint", "Absorb", "Day Tint", "Night Tint" };
+local ZONE_LOOK_NUMBERS = {
+	"Clarity", "Waves", "Cloud Cover", "Cloud Thickness", "Cloud Brightness",
+	"Cloud Speed", "Cloud Sky Tint", "Cloud Weather", "Warmth", "Humidity",
+	"Fog", "Haze", "Saturation", "Wind",
+};
+
+local function ZoneLookBuild(parent, y)
+	y = y - 10;
+	local header = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall");
+	header:SetPoint("TOPLEFT", parent, "TOPLEFT", 6, y);
+	header:SetWidth(CONTENT_WIDTH - 12);
+	header:SetJustifyH("LEFT");
+	header:SetText("Current Zone Look Editor ([Zone:id])");
+	y = y - 20;
+
+	local function AddButton(label, callback)
+		local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate");
+		button:SetWidth(CONTENT_WIDTH - 12);
+		button:SetHeight(22);
+		button:SetPoint("TOPLEFT", parent, "TOPLEFT", 6, y);
+		button:SetText(label);
+		button:SetScript("OnClick", callback);
+		y = y - 26;
+		return button;
+	end
+
+	AddButton("Load Current Zone Look", function()
+		zoneLookEditor.id = nil;
+		zoneLookEditor.save:Disable();
+		zoneLookEditor.reset:Disable();
+		zoneLookEditor.title:SetText("Loading current zone...");
+		for i = 1, table.getn(zoneLookEditor.colours) do
+			zoneLookEditor.colours[i]:SetText("");
+		end
+		for i = 1, table.getn(zoneLookEditor.fields) do
+			zoneLookEditor.fields[i]:SetText("");
+		end
+		SlashCmdList["COMFYATMOS"]("zonelook");
+	end);
+
+	zoneLookEditor.title = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+	zoneLookEditor.title:SetPoint("TOPLEFT", parent, "TOPLEFT", 6, y - 2);
+	zoneLookEditor.title:SetWidth(CONTENT_WIDTH - 12);
+	zoneLookEditor.title:SetJustifyH("LEFT");
+	zoneLookEditor.title:SetText("Select Load Current Zone Look");
+	y = y - 22;
+
+	for i, label in ipairs(ZONE_LOOK_COLOURS) do
+		local text = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+		text:SetPoint("TOPLEFT", parent, "TOPLEFT", 6, y - 4);
+		text:SetText(label .. " (hex/none)");
+		local field = CreateFrame("EditBox", "ComfyAtmosphereZoneLookColour" .. i, parent, "InputBoxTemplate");
+		field:SetWidth(68);
+		field:SetHeight(20);
+		field:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -8, y);
+		field:SetAutoFocus(false);
+		field:SetMaxLetters(8);
+		field:SetScript("OnEnterPressed", function() this:ClearFocus(); end);
+		field:SetScript("OnEscapePressed", function() this:ClearFocus(); end);
+		zoneLookEditor.colours[i] = field;
+		y = y - 24;
+	end
+
+	for i, label in ipairs(ZONE_LOOK_NUMBERS) do
+		local text = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
+		text:SetPoint("TOPLEFT", parent, "TOPLEFT", 6, y - 4);
+		text:SetText(label .. " (%)");
+		local field = CreateFrame("EditBox", "ComfyAtmosphereZoneLookValue" .. i, parent, "InputBoxTemplate");
+		field:SetWidth(52);
+		field:SetHeight(20);
+		field:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -8, y);
+		field:SetAutoFocus(false);
+		field:SetMaxLetters(10);
+		field:SetScript("OnEnterPressed", function() this:ClearFocus(); end);
+		field:SetScript("OnEscapePressed", function() this:ClearFocus(); end);
+		zoneLookEditor.fields[i] = field;
+		y = y - 24;
+	end
+
+	zoneLookEditor.save = AddButton("Save Zone Look to INI", function()
+		if not zoneLookEditor.id then
+			return;
+		end
+		local values = { zoneLookEditor.id };
+		for i = 1, table.getn(zoneLookEditor.colours) do
+			local c = string.gsub(zoneLookEditor.colours[i]:GetText() or "", "%s+", "");
+			if c == "" then
+				c = "none";
+			end
+			local isSix = string.len(c) == 6 and string.find(c, "^[0-9a-fA-F]+$");
+			if not isSix and string.lower(c) ~= "none" then
+				Say("A colour is six hex digits (e.g. 0D2F4A) or none.");
+				return;
+			end
+			table.insert(values, c);
+		end
+		for i = 1, table.getn(zoneLookEditor.fields) do
+			local v = tonumber(zoneLookEditor.fields[i]:GetText());
+			if not v or v < 0 then
+				Say("Enter a non-negative number in every zone field.");
+				return;
+			end
+			table.insert(values, string.format("%.6g", v));
+		end
+		SlashCmdList["COMFYATMOS"]("zonelook " .. table.concat(values, " "));
+	end);
+	zoneLookEditor.save:Disable();
+
+	zoneLookEditor.reset = AddButton("Reset Zone Look to Defaults", function()
+		if not zoneLookEditor.id then
+			return;
+		end
+		SlashCmdList["COMFYATMOS"]("zonelook reset " .. zoneLookEditor.id);
+	end);
+	zoneLookEditor.reset:Disable();
+
+	return y - 8;
+end
 
 local function CloudZoneBuild(parent, y)
 	local status = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall");
@@ -4620,6 +4741,8 @@ local function WindowBuild()
 		local section = WINDOW_SECTIONS[t];
 		if section[1] == "Clouds" then
 			refreshCloudLayout = CloudSectionBuild(contents[t], scroll, Add, entryByCvar, t);
+		elseif section[1] == "Nature" then
+			heights[t] = ZoneLookBuild(contents[t], heights[t]);
 		elseif section[1] == "Presets" then
 			local parent = contents[t];
 			local py = heights[t];
@@ -5198,9 +5321,37 @@ tuneFrame:SetScript("OnUpdate", function()
 				local reply = GetCVar(name);
 				local _, _, cvar, value = string.find(reply, "^cloud%-cvar (comfyCloud%w*) ([%d.e+%-]+)$");
 				local _, _, area, revision, fields, name = string.find(reply, "^cloud%-zone (%d+) (%d+) ([%d.e+%-]+ [%d.e+%-]+ [%d.e+%-]+ [%d.e+%-]+ [%d.e+%-]+) (.+)$");
+				local _, _, zlId, zlRest = string.find(reply, "^zone%-look (%d+) (.+)$");
 				if reply == "cloud-zone-saved" and zoneEditor.save then
 					zoneEditor.save:Disable();
 					table.insert(tuneQueue, "zone");
+				elseif reply == "zone-look-saved" and zoneLookEditor.save then
+					zoneLookEditor.save:Disable();
+					zoneLookEditor.reset:Disable();
+					table.insert(tuneQueue, "zonelook");
+				elseif zlId and zoneLookEditor.save then
+					local tokens = {};
+					for tok in string.gfind(zlRest, "%S+") do
+						table.insert(tokens, tok);
+					end
+					if table.getn(tokens) >= 19 then
+						zoneLookEditor.id = zlId;
+						local zname = {};
+						for ti = 20, table.getn(tokens) do
+							table.insert(zname, tokens[ti]);
+						end
+						zoneLookEditor.title:SetText("Editing " .. table.concat(zname, " ") .. " (Zone " .. zlId .. ")");
+						for ci = 1, 5 do
+							zoneLookEditor.colours[ci]:SetText(tokens[ci]);
+						end
+						for ni = 1, 14 do
+							zoneLookEditor.fields[ni]:SetText(tokens[5 + ni]);
+						end
+						zoneLookEditor.save:Enable();
+						zoneLookEditor.reset:Enable();
+					else
+						Say(reply);
+					end
 				elseif area and zoneEditor.save then
 					zoneEditor.area = area;
 					zoneEditor.revision = revision;

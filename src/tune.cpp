@@ -111,8 +111,21 @@ namespace
         { "water.wetSand",       "Wet Sand" },
         { "water.wetSandReach",  "Wet Sand Distance" },
         { "water.zoneSaturation", "Water Saturation" },
+        { "zones.water",         "Zone Water" },
+        { "zones.waterStrength", "Zone Water Strength" },
+        { "zones.waves",         "Zone Waves" },
+        { "zones.clouds",        "Zone Clouds" },
+        { "wind.enabled",        "Shared Wind" },
+        { "wind.strength",       "Wind Strength" },
+        { "wind.gusts",          "Wind Gusts" },
+        { "wind.storms",         "Wind in Storms" },
+#define NATURE_TUNE(key, field, sec, name, label, ...) { sec "." name, label },
+        NATURE_SWITCHES(NATURE_TUNE)
+        NATURE_PERCENTS(NATURE_TUNE)
+#undef NATURE_TUNE
         { "sunshadows.riseFrom", "Low Sun From" },
         { "sunshadows.highest",  "Highest Sun" },
+        { "sunshadows.lowest",   "Lowest Sun" },
         { "lighthouse.enabled",  "Lighthouses" },
         { "lighthouse.beam",     "Lighthouse Beam" },
         { "lighthouse.beacon",   "Lighthouse Beacon" },
@@ -183,6 +196,7 @@ namespace
         { "lamps.campfireLight", "Campfire Light" },
         { "lamps.carriedLight",  "Carried Torch Light" },
         { "lamps.terrainLights", "Game Terrain Lights" },
+        { "lamps.walls",         "Walls Hide Glow" },
         { "lamps.indoors",       "Indoor Lamps" },
         { "lamps.day",           "Lamps by Day" },
         { "sunshadows.strength", "Sun Shadow Strength" },
@@ -444,7 +458,13 @@ namespace
             return s;
         };
 
-        for (const auto& kv : values)
+        // The switch Zone Clouds took over must not turn it back on (config.cpp).
+        std::map<std::string, std::string> all = values;
+        const auto clouds = all.find("zones.clouds");
+        if (clouds != all.end() && GetPrivateProfileIntW(L"clouds", L"zonePresets", -1, ConfigIniPath()) != static_cast<UINT>(-1))
+            all["clouds.zonePresets"] = std::string(clouds->second);
+
+        for (const auto& kv : all)
         {
             const size_t dot = kv.first.rfind('.');
             const std::string sec = kv.first.substr(0, dot), key = kv.first.substr(dot + 1);

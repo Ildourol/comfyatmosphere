@@ -56,6 +56,7 @@
 #include "client.h"
 #include "clouds.h"
 #include "config.h"
+#include "zones.h"
 #include "timeofday.h"
 #include "tune.h"
 
@@ -1406,6 +1407,97 @@ namespace
         return { "cloud-zone-saved", "Saved cloud preset " + preset->name + " to comfyatmos.ini." };
     }
 
+    // The addon's zone editor (2026-12-26). "zonelook": the zone you are in, as
+    // "zone-look id deep tint absorb daytint nighttint clarity waves cover thickness brightness speed skytint weather warmth
+    // humidity fog haze saturation wind name", colours in
+    // hex or none, the rest in percent. "zonelook reset id" goes back to the built-in values, "zonelook id deep ... wind" writes what differs to [Zone:id].
+    std::vector<std::string> ZoneLookTune(const char* args, bool& reloaded)
+    {
+        const int zone = ZoneCurrent();
+        if (zone <= 0)
+            return { "The zone is not known yet." };
+        const auto hex = [](int c) {
+            char t[16];
+            snprintf(t, sizeof(t), "%06X", static_cast<unsigned>(c));
+            return c < 0 ? std::string("none") : std::string(t);
+        };
+        constexpr int kNumbers = 14, kHues = 5;
+        const struct { const char* key; float lo, hi; } kFields[kNumbers] = {
+            { "Clarity", 0.1f, 4.0f }, { "Waves", 0.0f, 3.0f }, { "CloudCover", 0.0f, 3.0f },
+            { "CloudThickness", 0.0f, 3.0f }, { "CloudBrightness", 0.0f, 4.0f }, { "CloudSpeed", 0.0f, 10.0f },
+            { "CloudSkyTint", 0.0f, 2.0f }, { "CloudWeather", 0.05f, 10.0f },
+            { "Warmth", 0.0f, 1.0f }, { "Humidity", 0.0f, 1.0f }, { "Fog", 0.0f, 4.0f }, { "Haze", 0.0f, 4.0f },
+            { "Saturation", 0.0f, 2.0f }, { "Wind", 0.0f, 3.0f } };
+        const char* const kColours[kHues] = { "Deep", "Tint", "Absorb", "DayTint", "NightTint" };
+        const ZoneLook z = ZoneLookOf(zone, true);
+        const float shown[kNumbers] = { z.clarity, z.waves, z.cloudCover, z.cloudThickness, z.cloudBrightness, z.cloudSpeed,
+            z.cloudSkyTint < 0.0f ? g_cfg.clouds.tintMix : z.cloudSkyTint, z.cloudWeather,
+            z.warmth, z.humidity, z.fog, z.haze, z.saturation, z.wind };
+        const std::string shownColour[kHues] = { hex(z.deep), hex(z.tint), hex(z.absorb), hex(z.gradeDay), hex(z.gradeNight) };
+        const auto percent = [](float x) { return static_cast<int>(x * 100.0f + 0.5f); };
+        if (!*args)
+        {
+            std::string reply = "zone-look " + std::to_string(zone);
+            for (const std::string& c : shownColour)
+                reply += " " + c;
+            for (float x : shown)
+                reply += " " + std::to_string(percent(x));
+            return { reply + " " + z.name };
+        }
+        int id = 0;
+        float v[kNumbers] = {};
+        std::string colour[kHues];
+        const bool reset = sscanf_s(args, "reset %d", &id) == 1;
+        if (!reset)
+        {
+            char c[kHues][8] = {};
+            if (sscanf_s(args, "%d %7s %7s %7s %7s %7s %f %f %f %f %f %f %f %f %f %f %f %f %f %f", &id, c[0], 8u, c[1], 8u,
+                         c[2], 8u, c[3], 8u, c[4], 8u, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8],
+                         &v[9], &v[10], &v[11], &v[12], &v[13]) != 1 + kHues + kNumbers)
+                return { "Enter a number in every zone field." };
+            for (int i = 0; i < kHues; ++i)
+            {
+                const bool six = strlen(c[i]) == 6 && strspn(c[i], "0123456789abcdefABCDEF") == 6;
+                if (!six && _stricmp(c[i], "none") != 0)
+                    return { "A colour is six hex digits, as 0D2F4A, or empty for the sky's colour." };
+                colour[i] = c[i];
+            }
+        }
+        if (id != zone)
+            return { "The zone changed. Load the zone again first." };
+        for (float x : v)
+            if (!std::isfinite(x) || x < 0.0f)
+                return { "Enter a number in every zone field." };
+        WIN32_FILE_ATTRIBUTE_DATA current = {};
+        if (GetFileAttributesExW(ConfigIniPath(), GetFileExInfoStandard, &current) && ConfigIniChanged(current))
+            return { "The INI changed. Reload it and load the zone again before saving." };
+        const std::string prefix = "Zone:" + std::to_string(id) + ".";
+        // Only what was changed: the rest keeps following its [Preset:...] and the sliders. An empty value is an unset one.
+        std::map<std::string, std::string> values;
+        if (reset && std::none_of(g_cfg.zones.overrides.begin(), g_cfg.zones.overrides.end(),
+                                  [id](const ZoneOverride& o) { return o.id == id; }))
+            return { "zone-look-saved", "Nothing was changed." };
+        for (int i = 0; i < kHues; ++i)
+            if (reset || _stricmp(colour[i].c_str(), shownColour[i].c_str()) != 0)
+                values[prefix + kColours[i]] = colour[i];
+        for (int i = 0; i < kNumbers; ++i)
+            if (reset || fabsf(v[i] - percent(shown[i])) > 0.01f)
+            {
+                char t[16] = "";
+                if (!reset)
+                    snprintf(t, sizeof(t), "%.4g", Clamp(v[i] * 0.01f, kFields[i].lo, kFields[i].hi));
+                values[prefix + kFields[i].key] = t;
+            }
+        if (values.empty())
+            return { "zone-look-saved", "Nothing was changed." };
+        std::string error;
+        if (!TuneWriteIni(values, error))
+            return { error };
+        LoadSettings(ConfigIniPath());
+        reloaded = true;
+        return { "zone-look-saved", (reset ? "Reset " : "Saved ") + z.name + " in comfyatmos.ini." };
+    }
+
     // False when this is not the WoW.exe the addresses were found in, or [general] sliders = 0.
     bool Check()
     {
@@ -1707,6 +1799,8 @@ bool CVarsPoll()
                 lines = CloudTune(false, reloaded);
             else if (strcmp(command, "zone") == 0 || strncmp(command, "zone ", 5) == 0)
                 lines = ZoneTune(strlen(command) > 4 ? command + 5 : "", reloaded);
+            else if (strcmp(command, "zonelook") == 0 || strncmp(command, "zonelook ", 9) == 0)
+                lines = ZoneLookTune(strlen(command) > 8 ? command + 9 : "", reloaded);
             else
                 lines = TuneRun(command, reloaded);
             if (reloaded)

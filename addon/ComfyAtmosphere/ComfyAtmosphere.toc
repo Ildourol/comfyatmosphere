@@ -1,6 +1,7 @@
 ## Interface: 11200
-## Title: comfyatmosphere
-## Notes: Fog, light, shadow, water, grass and spell effects controls on Video > Atmosphere, and in /atmos options. Needs comfyatmos.dll.
+## Title: ComfyAtmosphere
+## Version: 0.22.1
+## Notes: Fog, light, shadow, water, grass, nature and spell effects controls on Video > Atmosphere, and in /atmos options. Needs comfyatmos.dll.
 ## Author: comfy-wow
 ## SavedVariables: ComfyAtmosphereDB
 
