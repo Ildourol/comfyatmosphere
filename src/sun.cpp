@@ -110,6 +110,22 @@ namespace
         for (int q = 0; q < n; ++q)
             if (ViewToWorld(g_quads[q], g_lastQuads[g_nLast]))
                 g_lastTex[g_nLast++] = g_quadTex[q];
+        // The sky's own sprite is the truth (2026-12-27): the light, the shadows, the rays and the glint on the water come
+        // from where the moon or the sun is seen.
+        float hourNow = 0.0f;
+        if (ClientHour(hourNow))
+            for (int q = 0; q < g_nLast; ++q)
+            {
+                const SkyBody b = g_lastTex[q] == 128 ? kBodySun : g_lastTex[q] == 512 ? kBodyMoon1 : g_lastTex[q] == 256 ? kBodyMoon2 : kBodies;
+                float az = 0.0f, el = 0.0f;
+                static int logs = 0;
+                if (b != kBodies && SunPathSeen(hourNow, b, g_lastQuads[q], az, el) && logs < 20)
+                {
+                    ++logs;
+                    Log("sun: the sky draws %s at azimuth %.1f, height %.1f; the table had %.1f, %.1f: moved to the sky's", BodyName(b),
+                        Azimuth(g_lastQuads[q]), Elevation(g_lastQuads[q]), az, el);
+                }
+            }
         if (!g_cfg.sun.measure)
             return;
         static double next = 0.0;

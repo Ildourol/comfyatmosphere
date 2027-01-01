@@ -68,6 +68,7 @@ add_library(comfyatmos SHARED
     src/leafart.cpp
     src/foliage.cpp
     src/airfog.cpp
+    src/eyewater.cpp
 )
 
 # version.h: comfyatmos's version from git, for the client report (cmake/version.cmake).

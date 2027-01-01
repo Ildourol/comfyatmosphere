@@ -914,9 +914,16 @@ bool GrassDraw(IDirect3DDevice9* dev, const GrassDrawArgs& d, HRESULT& hr)
         return false;
     }
     BodyMarkGrass(dev);   // the sun shadows shade it as the ground round it (2026-10-08)
+    // Our vertex shader in place of none: the client's clip planes, meant for the world, would cut the screen (2026-12-28).
+    DWORD clip = 0;
+    dev->lpVtbl->GetRenderState(dev, D3DRS_CLIPPLANEENABLE, &clip);
+    if (clip)
+        dev->lpVtbl->SetRenderState(dev, D3DRS_CLIPPLANEENABLE, 0);
     hr = d.indexed ? g_calls.drawIdxPrim(dev, d.prim, d.bvi, d.mvi, d.nv, d.si, d.pc)
                    : g_calls.drawPrim(dev, d.prim, d.sv, d.pc);
     // The fixed-function pipeline back, and the client's constants.
+    if (clip)
+        dev->lpVtbl->SetRenderState(dev, D3DRS_CLIPPLANEENABLE, clip);
     g_calls.setVS(dev, nullptr);
     g_calls.setVSConstF(dev, 0, &g_vsConst[0][0], kWindConsts);
     ++g_draws;

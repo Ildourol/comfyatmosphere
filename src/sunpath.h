@@ -11,3 +11,7 @@ bool SunPathBody(float hour, SkyBody body, float dir[3]);
 // moon, else the highest body. second: the other moon at night while the sky draws it (the rays and the water's
 // glint). Returns the body followed.
 SkyBody SunPathLight(float hour, bool night, float dir[3], float second[3], bool& haveSecond);
+
+// Where the sky drew the body this frame (its own sprite, seen by the camera). If the table puts it elsewhere, the table
+// is moved by the difference from then on, also while the body is out of view. True when that moved it by over a degree.
+bool SunPathSeen(float hour, SkyBody body, const float dir[3], float& tableAz, float& tableEl);

@@ -72,6 +72,7 @@
 #include <d3d9.h>
 
 #include "client.h"
+#include "climate.h"
 #include "common.h"
 #include "config.h"
 #include "cover.h"
@@ -1736,7 +1737,7 @@ bool VolumeDraw(IDirect3DDevice9* dev)
     float cam[3] = {};
     const bool camRead = ClientCamera(cam);
     const float groundRel = camRead ? FogGround(cam) : -2.0f;
-    const float morning = fogOn ? MorningScale() : 1.0f;
+    const float morning = fogOn ? MorningScale() * ClimateFog() : 1.0f;
     g_fogMorning = morning;
     g_fogCamOk   = camRead;
     memcpy(g_fogCam, cam, sizeof(g_fogCam));

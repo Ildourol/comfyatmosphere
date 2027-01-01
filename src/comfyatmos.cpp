@@ -59,6 +59,7 @@
 #include "airfog.h"
 #include "cloudvolume.h"
 #include "daylight.h"
+#include "eyewater.h"
 #include "foliage.h"
 #include "land.h"
 #include "underwater.h"
@@ -663,7 +664,10 @@ namespace
     SetRTFn         g_oSetRT         = nullptr;
 
     StretchRectFn          g_oStretchRect   = nullptr;
+    DWORD                  g_clipHeld       = 0;       // the client's clip planes, while they are off for us (ClipPlanesFor)
+    UINT                   g_drawFirst      = 0;       // the draw's first vertex in the buffer (hkDrawIndexedPrimitive)
     bool                   g_inPass         = false;   // our own passes: their calls stay out of the mirrors and the probe
+    void FlushWater(IDirect3DDevice9* dev);
     std::atomic<bool>      g_detached{false};          // set during HotDetach so any chained hook forwards straight through
     IDirect3DPixelShader9* g_psClient       = nullptr;   // the client's last pixel shader, before any swap (owned COM ref)
 
@@ -981,7 +985,7 @@ namespace
         }
         BenchSectionBegin(dev, kBenchMask);
         BodyMarkWorldEnded(dev);               // the body mask, from the stencil, before anything is rebound
-        DepthWorldEnded(dev, VolumeActive() || SpellsRenderable() || NightOrAoWanted());   // a multisampled depth buffer is resolved only for the pass
+        DepthWorldEnded(dev, VolumeActive() || SpellsRenderable() || NightOrAoWanted() || LandActive() || DaylightActive() || UnderwaterActive());   // a multisampled depth buffer is resolved only for the pass
         BenchSectionEnd(dev, kBenchMask, true);
         if (VolumeLightActive())     // the map costs more than the light does; it is only for the light
         {
@@ -992,7 +996,7 @@ namespace
         }
         else
         {
-            if (VolumeActive() || SpellsRenderable() || NightOrAoWanted())      // the fog, spells, night, or AO alone: the world camera, and no map
+            if (VolumeActive() || SpellsRenderable() || NightOrAoWanted() || LandActive() || DaylightActive() || UnderwaterActive())      // the fog, spells, night, AO, land, daylight, or underwater alone: the world camera, and no map
             {
                 ShadowVotesEnded();
                 g_volumePending = true;
@@ -1561,6 +1565,7 @@ namespace
                 g_haveWorldFog = g_haveWorldFogColor = g_haveLastFogColor = false;
                 g_raysArmed = g_volumePending = false;
                 CloudsLeaveWorld();
+                ZonesLeaveWorld();
             }
             g_inWorld = inWorld;
             // [depth] seeThroughNear: the camera this near your character means the client may be fading it.
@@ -1579,7 +1584,7 @@ namespace
             DepthBeginScene(dev);
             if (!g_worldEnded)
             {
-                ShadowSetPhase(g_inWorld && VolumeLightActive(), g_inWorld && (VolumeActive() || SpellsRenderable() || NightOrAoWanted()));
+                ShadowSetPhase(g_inWorld && VolumeLightActive(), g_inWorld && (VolumeActive() || SpellsRenderable() || NightOrAoWanted() || LandActive() || DaylightActive() || UnderwaterActive()));
                 LampsSetTracking(g_inWorld && LampGlowWantsLights());
             }
         }
@@ -1693,6 +1698,7 @@ namespace
         WaterFieldDetach();
         FoliageReset();
         FoliageDetach();
+        EyeWaterDetach();
         AirFogReset();
         LandReset();
         DaylightReset();
@@ -1757,6 +1763,13 @@ namespace
         {
             ClientFrameEnd();
             return PresentFrame(dev, src, dst, wnd, dirty);
+        }
+        // The client sets it once, as it makes the device, which can be before our hook is in (hkSetRenderState).
+        DWORD localViewer = TRUE;
+        if (!g_inPass && SUCCEEDED(dev->lpVtbl->GetRenderState(dev, D3DRS_LOCALVIEWER, &localViewer)) && !localViewer)
+        {
+            Log("shine: the local viewer was off; turned on");
+            g_oSetRS(dev, D3DRS_LOCALVIEWER, TRUE);
         }
         TimeScanTick();
         TimeApply("Present");
@@ -1867,6 +1880,7 @@ namespace
         AirFogFrameEnd();
         ZonesFrameEnd();
         FoliageFrameEnd(dev);
+        EyeWaterFrameEnd();
         WeatherFrameEnd();
         if (g_inWorld)
             CloudsFrameEnd();
@@ -1985,6 +1999,11 @@ namespace
             LightsProbe();
             WeatherProbe();
             TimeProbe();
+            FoliageProbe();
+            LandProbe();
+            DaylightProbe();
+            UnderwaterProbe();
+            AirFogProbe();
             IDirect3DSurface9* bb = nullptr;
             if (SUCCEEDED(dev->lpVtbl->GetBackBuffer(dev, 0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb)
             {
@@ -2027,6 +2046,11 @@ namespace
         SpellAboveShadowRS(st, value);
         switch (st)
         {
+        case D3DRS_CLIPPLANEENABLE:   // the client's new word on them, over what we hold (ClipPlanesFor)
+            if (!g_inPass)
+                g_clipHeld = 0;
+            break;
+
         case D3DRS_FOGSTART:
             g_fog.start = value; g_fog.haveStart = true;
             break;
@@ -2216,7 +2240,7 @@ namespace
         if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
             return g_oSetVS(dev, sh);
         if (!g_inPass && WaterPending())
-            WaterFlush(dev);
+            FlushWater(dev);
         g_vshader = sh;
         DumpShader(sh);
         SpellAboveShadowVS(sh);
@@ -2579,6 +2603,31 @@ namespace
         if (rt)  rt->lpVtbl->Release(rt);
         if (tex) tex->lpVtbl->Release(tex);
         if (ps)  ps->lpVtbl->Release(ps);
+    }
+
+    // The client's clip planes off for a pass of ours, and on again for its own next draw (2026-12-28).
+    // Through a vertex shader they are read in clip space, cutting full-screen passes through the middle of the screen.
+    void ClipPlanesFor(IDirect3DDevice9* dev, bool ours)
+    {
+        if (ours)
+        {
+            DWORD on = 0;
+            dev->lpVtbl->GetRenderState(dev, D3DRS_CLIPPLANEENABLE, &on);
+            if (on)
+            {
+                static bool said = false;
+                if (!said)
+                    Log("clip planes: the client leaves 0x%X on under a pass of ours (draw %u); off for ours", on, g_frameDraws);
+                said = true;
+                g_clipHeld = on;
+                g_oSetRS(dev, D3DRS_CLIPPLANEENABLE, 0);
+            }
+        }
+        else if (g_clipHeld)
+        {
+            g_oSetRS(dev, D3DRS_CLIPPLANEENABLE, g_clipHeld);
+            g_clipHeld = 0;
+        }
     }
 
     // The water's held chunks (water.cpp): drawn now, as a pass of ours, if any are held and this is not a pass.
@@ -3389,6 +3438,7 @@ namespace
     {
         if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
             return g_oDrawPrim(dev, prim, sv, pc);
+        ClipPlanesFor(dev, g_inPass);
         HookTimer timer;
         FlushWater(dev);
         if (HiddenTexture(dev, pc))
@@ -3579,6 +3629,88 @@ namespace
         return ok;
     }
 
+    bool IsLiquidShape(IDirect3DDevice9* dev, UINT nv)
+    {
+        if (nv < 4 || nv > 16384)
+            return false;
+        IDirect3DVertexBuffer9* vb = nullptr;
+        UINT off = 0, stride = 0;
+        if (FAILED(dev->lpVtbl->GetStreamSource(dev, 0, &vb, &off, &stride)) || !vb)
+            return false;
+        struct Seen { UINT nv; bool grid; double until; };
+        static std::unordered_map<unsigned long long, Seen> seen;
+        const UINT start = off + g_drawFirst * stride;
+        const unsigned long long key = (static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(vb)) << 32) | start;
+        const double now = Now();
+        const auto it = seen.find(key);
+        if (it != seen.end() && it->second.nv == nv && now < it->second.until)
+        {
+            vb->lpVtbl->Release(vb);
+            return it->second.grid;
+        }
+        bool grid = false, read = false;
+        D3DVERTEXBUFFER_DESC vd = {};
+        void* p = nullptr;
+        if (stride >= 12 && SUCCEEDED(vb->lpVtbl->GetDesc(vb, &vd)) &&
+            start + static_cast<unsigned long long>(nv) * stride <= vd.Size &&
+            SUCCEEDED(vb->lpVtbl->Lock(vb, start, nv * stride, &p, D3DLOCK_READONLY)) && p)
+        {
+            read = true;
+            constexpr float kTile = 100.0f / 24.0f, kSlack = 0.02f;
+            const auto at = [&](UINT i) { return reinterpret_cast<const float*>(static_cast<const uint8_t*>(p) + i * stride); };
+            const float* a = at(0);
+            const float* b = at(1);
+            const float ex = b[0] - a[0], ey = b[1] - a[1];
+            if (fabsf(sqrtf(ex * ex + ey * ey) - kTile) < kSlack)
+            {
+                UINT row = 2;
+                while (row < nv && fabsf(at(row)[0] - a[0] - ex * row) < kSlack && fabsf(at(row)[1] - a[1] - ey * row) < kSlack)
+                    ++row;
+                if (row < nv && nv % row == 0)
+                {
+                    const float fx = at(row)[0] - a[0], fy = at(row)[1] - a[1];
+                    grid = fabsf(sqrtf(fx * fx + fy * fy) - kTile) < kSlack && fabsf(ex * fx + ey * fy) < kSlack * kTile;
+                    for (UINT i = row; grid && i < nv; i += nv > 256 ? 7 : 1)
+                    {
+                        const float r = static_cast<float>(i / row), c = static_cast<float>(i % row);
+                        grid = fabsf(at(i)[0] - a[0] - ex * c - fx * r) < kSlack && fabsf(at(i)[1] - a[1] - ey * c - fy * r) < kSlack;
+                    }
+                }
+            }
+            vb->lpVtbl->Unlock(vb);
+        }
+        vb->lpVtbl->Release(vb);
+        static int logs = 0;
+        if (!grid && logs < 12 && it == seen.end())
+        {
+            ++logs;
+            Log("water: %u points of something the map does not know (a ship) have water's colour, but not its shape%s: left alone",
+                nv, read ? "" : " (their buffer could not be read)");
+        }
+        if (seen.size() > 2048)
+            seen.clear();
+        seen[key] = { nv, grid, now + (read ? 5.0 : 0.5) };
+        return grid;
+    }
+
+    // A building's water: the building's own files must have a liquid of this many points. Where no building is read
+    // (a ship, a tile still loading) its texture and its shape tell.
+    bool IsBuildingWater(IDirect3DDevice9* dev, UINT nv)
+    {
+        if (!WaterTextureIsWater(dev, false, true))
+            return false;
+        float cam[3];
+        int files = -1;
+        if (ClientCamera(cam))
+        {
+            const float o[3] = { g_world.m[3][0] + cam[0], g_world.m[3][1] + cam[1], g_world.m[3][2] + cam[2] };
+            files = MapBuildingLiquid(o, nv);
+        }
+        if (files >= 0)
+            return files == 1;
+        return WaterTextureIsWater(dev) && IsLiquidShape(dev, nv);
+    }
+
     // The client's liquid by its form alone (see WaterKind): never part of the sky.
     bool IsLiquidForm(IDirect3DDevice9* dev, UINT nv)
     {
@@ -3589,7 +3721,7 @@ namespace
         if (!blend)
             return false;
         DrawFvf(dev, &fvf);
-        return (fvf == 0x212 && nv == 81) || (fvf == 0x152 && WaterTextureIsWater(dev));
+        return (fvf == 0x212 && nv == 81) || (fvf == 0x152 && IsBuildingWater(dev, nv));
     }
 
     bool IsGroundDraw(IDirect3DDevice9* dev)
@@ -3964,7 +4096,7 @@ namespace
         }
         if (g_waterPs.count(ps) != 0 && fvf == 0x212)
             return kWater;
-        if (fvf == 0x152 && WaterTextureIsWater(dev))
+        if (fvf == 0x152 && IsBuildingWater(dev, nv))
             return kCityWater;
         return kLiquidOther;
     }
@@ -4081,6 +4213,16 @@ namespace
     {
         if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
             return g_oDrawIdxPrim(dev, prim, bvi, mvi, nv, si, pc);
+        ClipPlanesFor(dev, g_inPass);
+        const long long drawFirst = static_cast<long long>(bvi) + static_cast<long long>(mvi);
+        g_drawFirst = drawFirst > 0 ? static_cast<UINT>(drawFirst) : 0;
+        if (!g_inPass && g_inWorld && !g_worldEnded && WaterUnderTaken())
+        {
+            DWORD zwrite = 0;
+            dev->lpVtbl->GetRenderState(dev, D3DRS_ZWRITEENABLE, &zwrite);
+            if (zwrite)
+                WaterNoteUnder(dev, pc, IsGroundDraw(dev));
+        }
         HookTimer timer;
         SyncAtWater(dev, nv);
         // The water's held chunks (water.cpp, WaterFlush): drawn before the first draw after them that is not water.
@@ -4343,6 +4485,7 @@ namespace
     {
         if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
             return g_oDrawPrimUP(dev, prim, pc, data, stride);
+        ClipPlanesFor(dev, g_inPass);
         FlushWater(dev);
         NoteOrder(dev, "UP", pc, VertsForPrims(prim, pc));
         if (WaterProbing() && !g_inPass && !g_worldEnded && !g_skyPhase)
@@ -4370,6 +4513,7 @@ namespace
     {
         if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
             return g_oDrawIdxPrimUP(dev, prim, mvi, nv, pc, idx, fmt, data, stride);
+        ClipPlanesFor(dev, g_inPass);
         FlushWater(dev);
         NoteOrder(dev, "IndexedUP", pc, nv);
         if (WaterProbing() && !g_inPass && !g_worldEnded && !g_skyPhase)

@@ -146,6 +146,8 @@ namespace
         return best < 1e8f;
     }
 
+    float g_offAz[kBodies] = {}, g_offEl[kBodies] = {};   // SunPathSeen
+
     void ToDir(float az, float el, float dir[3])
     {
         const float a = az * 0.01745329f, e = el * 0.01745329f;
@@ -174,6 +176,8 @@ bool SunPathBody(float hour, SkyBody body, float dir[3])
         return false;
     }
     OnLine(li, lj, body, hour, az, el);
+    az += g_offAz[body];
+    el += g_offEl[body];
     ToDir(az, el, dir);
     return el > kDrawnDown;
 }
@@ -220,4 +224,24 @@ SkyBody SunPathLight(float hour, bool night, float dir[3], float second[3], bool
         }
     }
     return static_cast<SkyBody>(pick);
+}
+
+bool SunPathSeen(float hour, SkyBody body, const float dir[3], float& tableAz, float& tableEl)
+{
+    float at[3];
+    if (!SunPathBody(hour, body, at))
+        return false;
+    const auto az = [](const float d[3]) { return atan2f(d[1], d[0]) * 57.29578f; };
+    const auto el = [](const float d[3]) { return asinf(d[2] < -1.0f ? -1.0f : d[2] > 1.0f ? 1.0f : d[2]) * 57.29578f; };
+    const float da = Turn(az(dir) - az(at)), de = el(dir) - el(at);
+    const float dot = dir[0] * at[0] + dir[1] * at[1] + dir[2] * at[2];
+    const float apart = acosf((std::fmax)(-1.0f, (std::fmin)(1.0f, dot))) * 57.29578f;
+    // Under half a degree is the table's own error; high up the azimuth says little.
+    if (!(apart > 0.5f) || fabsf(dir[2]) > 0.985f)
+        return false;
+    tableAz = az(at) - g_offAz[body];
+    tableEl = el(at) - g_offEl[body];
+    g_offAz[body] = Turn(g_offAz[body] + da);
+    g_offEl[body] += de;
+    return apart > 1.0f;
 }
