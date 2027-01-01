@@ -63,12 +63,14 @@
 #include "mpq.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -152,6 +154,8 @@ namespace
         float                  dMinZ = 0.0f, dMaxZ = 0.0f;
         float                  dLo[2] = { 1e9f, 1e9f }, dHi[2] = { -1e9f, -1e9f };   // the doodads' x and y: what they cover
         std::vector<float>     dPos;            // each doodad's place, x y z: to know the client's own draws
+        std::vector<float>     fPos;            // a tile held for its ground: where its trees and bushes stand, x y z,
+        std::vector<uint8_t>   fKind;           // ...and FoliageKind's answer, so that they are known as far as they are drawn
         std::vector<float>     dAnim;           // the places of the animated ones, left out: the client's
         std::vector<std::string> dAnimName;     // draws of them cast instead (a gryphon roost)
         std::vector<std::string> dAnimFull;     // ...their models' full names, for the object table (shadow.cpp)
@@ -202,6 +206,7 @@ namespace
         std::vector<std::vector<float>> indoorTris;        // and their triangles, for the ceiling test
         std::vector<WmoLight>   lights;                    // its lights, own space: kept too
         WmoFloors               floors;                    // its floors, own space: kept too (MapFloorHeight)
+        std::vector<WmoOpening> openings;                  // its doors and windows, own space: kept too
         std::vector<WmoLiquid>  liquids;                   // its liquids, own space: kept too (MapBuildingWaterAt)
         std::vector<WmoSpan>    spans;                     // each group's triangles and box: kept too (Buried)
         bool                    used = true;
@@ -342,6 +347,8 @@ namespace
     constexpr float kBigReach = 60.0f;
     unsigned g_m2Gen = 0;
 
+    int FoliageKind(const std::string& name);
+
     // The tile's MDDF into its two doodad buffers.
     // bigOnly: a tile held for its ground. Its doodads that reach kBigReach, and nothing else.
     void Doodads(const std::vector<uint8_t>& d, Mesh& m, unsigned gen, bool bigOnly)
@@ -466,8 +473,19 @@ namespace
             const size_t dot = name.find_last_of('.');
             if (dot != std::string::npos)
                 name.erase(dot);   // X.MDX and X.M2 are one model
+            const int kind = FoliageKind(name);
+            if (kind == 5 && !bigOnly)   // a full tile lists what casts, and the fountain is not in it
+            {
+                m.fPos.insert(m.fPos.end(), pos, pos + 3);
+                m.fKind.push_back(5);
+            }
             if (bigOnly)
             {
+                if (kind)
+                {
+                    m.fPos.insert(m.fPos.end(), pos, pos + 3);
+                    m.fKind.push_back(static_cast<uint8_t>(kind));
+                }
                 // Its reach, measured once: the model is kept only if it is big, or a full tile has it.
                 auto rr = g_m2Reach.find(name);
                 if (rr == g_m2Reach.end())
@@ -1231,6 +1249,8 @@ namespace
     std::unordered_map<unsigned, ObjectLight> g_objectLights;   // by display id
     std::vector<MapLight>                  g_objLights;
     uint32_t                               g_objLightsGen = 0; // bumped whenever g_objLights is rebuilt or cleared
+    struct FoliageSpot { float p[3]; int kind; };
+    std::unordered_map<long long, std::vector<FoliageSpot>> g_foliageGrid;   // every doodad, the animated too (MapFoliageAt)
     std::unordered_map<long long, std::vector<float>> g_doodadGrid;   // doodads drawn from the files, 4-yard cells
     unsigned                               g_dDrawnLast[2] = {};    // solid, leaf batches drawn into the last map
     unsigned                               g_dTrisLast[2] = {};     // ...and their triangles (2026-10-06)
@@ -1409,8 +1429,65 @@ namespace
         return true;
     }
 
+    // By the model's file name: 1 a tree, 2 a bush or a plant, 3 a palm, 4 a fern, 5 fountain, 0 none.
+    int FoliageKind(const std::string& name)
+    {
+        const size_t slash = name.find_last_of('\\');
+        std::string n = slash == std::string::npos ? name : name.substr(slash + 1);
+        for (char& c : n)
+            c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+        const auto has = [&](std::initializer_list<const char*> words) {
+            for (const char* w : words)
+                if (n.find(w) != std::string::npos)
+                    return true;
+            return false;
+        };
+        if (has({ "STUMP", "LOG", "HUT", "ROOT", "VINE", "LILY", "HOUSE", "SPINE", "PLANTER", "PLANTATION", "FALLEN",
+                  "STREET", "POTTED", "BURNT", "XMAS" }))
+            return 0;
+        if (has({ "BE_FOUNTAIN01" }))
+            return 5;   // not foliage: its pool is drawn as water (FountainPool, comfyatmos.cpp)
+        if (has({ "PALM" }))
+            return 3;
+        if (has({ "FERN" }))
+            return 4;
+        if (has({ "TREE", "PALM", "PINE", "CANOPY", "WILLOW" }))
+            return 1;
+        return has({ "BUSH", "SHRUB", "FERN", "PLANT", "CATTAIL", "REED", "CORNSTALK" }) ? 2 : 0;
+    }
+
+    void RebuildFoliage()
+    {
+        g_foliageGrid.clear();
+        std::unordered_map<std::string, int> known;
+        const auto add = [&](const std::vector<float>& p, const std::vector<std::string>& names) {
+            for (size_t i = 0; i < names.size() && i * 3 + 2 < p.size(); ++i)
+            {
+                auto it = known.find(names[i]);
+                if (it == known.end())
+                    it = known.emplace(names[i], FoliageKind(names[i])).first;
+                const float* q = &p[i * 3];
+                g_foliageGrid[CellKey(static_cast<long long>(floorf(q[0] * 0.25f)), static_cast<long long>(floorf(q[1] * 0.25f)))]
+                    .push_back({ { q[0], q[1], q[2] }, it->second });
+            }
+        };
+        for (const auto& kv : g_tiles)
+        {
+            add(kv.second.mesh.dPos, kv.second.mesh.dName);
+            add(kv.second.mesh.dAnim, kv.second.mesh.dAnimName);
+            const Mesh& m = kv.second.mesh;
+            for (size_t i = 0; i < m.fKind.size() && i * 3 + 2 < m.fPos.size(); ++i)
+            {
+                const float* q = &m.fPos[i * 3];
+                g_foliageGrid[CellKey(static_cast<long long>(floorf(q[0] * 0.25f)), static_cast<long long>(floorf(q[1] * 0.25f)))]
+                    .push_back({ { q[0], q[1], q[2] }, m.fKind[i] });
+            }
+        }
+    }
+
     void RebuildDoodadCover()
     {
+        RebuildFoliage();
         g_doodadGrid.clear();
         for (const auto& kv : g_tiles)
         {
@@ -1951,6 +2028,7 @@ void MapTerrainUpdate(IDirect3DDevice9* dev, const float player[3], float reach,
             m.indoor = m.mesh.indoor;
             m.indoorTris = std::move(m.mesh.indoorTris);
             m.lights = m.mesh.lights;
+            m.openings = m.mesh.openings;
             m.floors = std::move(m.mesh.floors);
             m.liquids = std::move(m.mesh.liquids);
             m.spans = std::move(m.mesh.spans);
@@ -2124,6 +2202,66 @@ int MapLightsNear(const float at[3], float radius, MapLight* out, int max)
     s_cache.at[1] = at[1];
     s_cache.at[2] = at[2];
     s_cache.count = n;
+    return n;
+}
+
+int MapOpeningsNear(const float at[3], float radius, MapOpening* out, int max)
+{
+    if (!out || max <= 0 || !at || !(radius >= 0.0f))
+        return 0;
+    int n = 0;
+    for (const Inst& i : g_insts)
+    {
+        if (i.m->state != Model::kReady || i.m->openings.empty() || i.p->rot[2][2] < 0.999f)
+            continue;
+        bool off = false;
+        for (int j = 0; j < 3; ++j)
+            off = off || at[j] < i.lo[j] - radius || at[j] > i.hi[j] + radius;
+        if (off)
+            continue;
+        const auto turn = [&](const float o[3], float w[3]) {
+            for (int j = 0; j < 3; ++j)
+                w[j] = o[0] * i.p->rot[0][j] + o[1] * i.p->rot[1][j] + o[2] * i.p->rot[2][j];
+        };
+        for (const WmoOpening& o : i.m->openings)
+        {
+            MapOpening m;
+            turn(o.c, m.c);
+            float d2 = 0.0f;
+            for (int j = 0; j < 3; ++j)
+            {
+                m.c[j] += i.p->pos[j];
+                d2 += (m.c[j] - at[j]) * (m.c[j] - at[j]);
+            }
+            m.dist = sqrtf(d2);
+            if (!(m.dist <= radius))
+                continue;
+            int p = n < max ? n++ : max;
+            while (p > 0 && out[p - 1].dist > m.dist)
+            {
+                if (p < max) out[p] = out[p - 1];
+                --p;
+            }
+            if (p >= max)
+                continue;
+            turn(o.n, m.n);
+            turn(o.u, m.u);
+            turn(o.v, m.v);
+            m.hu = o.hu;
+            m.hv = o.hv;
+            m.window = o.window;
+            const float mid[3] = { (o.lo[0] + o.hi[0]) * 0.5f, (o.lo[1] + o.hi[1]) * 0.5f, (o.lo[2] + o.hi[2]) * 0.5f };
+            turn(mid, m.room);
+            for (int j = 0; j < 3; ++j)
+            {
+                m.room[j] += i.p->pos[j];
+                m.half[j] = (o.hi[j] - o.lo[j]) * 0.5f;
+            }
+            m.turn[0] = i.p->rot[0][0];
+            m.turn[1] = i.p->rot[0][1];
+            out[p] = m;
+        }
+    }
     return n;
 }
 
@@ -2391,6 +2529,53 @@ bool MapFloorHeight(float x, float y, float below, float& z)
         }
     }
     return found;
+}
+
+int MapBuildingLiquid(const float origin[3], unsigned vertices)
+{
+    if (!origin)
+        return -1;
+    int found = -1;
+    for (const Inst& i : g_insts)
+    {
+        if (fabsf(i.p->pos[0] - origin[0]) > 1.0f || fabsf(i.p->pos[1] - origin[1]) > 1.0f || fabsf(i.p->pos[2] - origin[2]) > 1.0f)
+            continue;
+        if (i.m->state != Model::kReady)
+            return -1;
+        found = 0;
+        for (const WmoLiquid& l : i.m->liquids)
+            if (l.xv > 0 && l.yv > 0 && static_cast<uint64_t>(l.xv) * static_cast<uint64_t>(l.yv) == static_cast<uint64_t>(vertices))
+                return 1;
+    }
+    return found;
+}
+
+unsigned MapBuildingPool(const float origin[3], unsigned vertices)
+{
+    if (!origin)
+        return 0;
+    for (const Inst& i : g_insts)
+    {
+        if (i.m->state != Model::kReady || i.m->liquids.empty() || fabsf(i.p->pos[0] - origin[0]) > 1.0f ||
+            fabsf(i.p->pos[1] - origin[1]) > 1.0f || fabsf(i.p->pos[2] - origin[2]) > 1.0f)
+            continue;
+        const WmoLiquid* same = nullptr;
+        for (const WmoLiquid& l : i.m->liquids)
+            if (l.xv > 0 && l.yv > 0 && static_cast<uint64_t>(l.xv) * static_cast<uint64_t>(l.yv) == static_cast<uint64_t>(vertices) &&
+                (!same || !l.indoor))
+                same = &l;   // two alike: the one in the open air
+        if (!same || !same->indoor)
+            return 0;
+        unsigned rgb = 0;
+        for (int k = 0; k < 3; ++k)
+        {
+            int c = static_cast<int>(same->colour[k] * 255.0f + 0.5f);
+            c = c < 0 ? 0 : (c > 255 ? 255 : c);
+            rgb = (rgb << 8) | static_cast<unsigned>(c);
+        }
+        return 0x01000000u | (rgb == 0x959595u ? 0u : rgb);   // the editor's grey: no colour was chosen
+    }
+    return 0;
 }
 
 bool MapBuildingWaterAt(const float origin[3], float x, float y, float z, float& wz)
@@ -2894,6 +3079,33 @@ bool MapDoodadAt(const float pos[3], float tol)
                     return true;
         }
     return false;
+}
+
+int MapFoliageAt(const float pos[3], float tol)
+{
+    if (!pos)
+        return -1;
+    const long long cx = static_cast<long long>(floorf(pos[0] * 0.25f)), cy = static_cast<long long>(floorf(pos[1] * 0.25f));
+    float best = tol * tol;
+    int   kind = -1;
+    for (long long ox = -1; ox <= 1; ++ox)
+        for (long long oy = -1; oy <= 1; ++oy)
+        {
+            const auto it = g_foliageGrid.find(CellKey(cx + ox, cy + oy));
+            if (it == g_foliageGrid.end())
+                continue;
+            for (const FoliageSpot& s : it->second)
+            {
+                const float dx = s.p[0] - pos[0], dy = s.p[1] - pos[1], dz = s.p[2] - pos[2];
+                const float d = dx * dx + dy * dy + dz * dz;
+                if (d < best)
+                {
+                    best = d;
+                    kind = s.kind;
+                }
+            }
+        }
+    return kind;
 }
 
 void MapLogTiles(const float from[3])

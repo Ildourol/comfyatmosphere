@@ -5,6 +5,8 @@
 
 bool ClientInWorld();   // the local player exists in the object manager
 bool ClientCamera(float cam[3]);      // camera world position
+bool ClientEyeLiquid(int& kind, float& up);   // liquid camera is in (15=none), height under surface (yd)
+bool ClientInArea(int areaId);        // true if local player is in given AreaId or parent AreaId
 bool ClientPlayer(float pos[3], bool* onShip = nullptr);   // local player world position (feet); on a ship
                                                           // or zeppelin, the camera's (see client.cpp)
 bool ClientPlayerMounted(bool& mounted);   // whether the local player rides a mount

@@ -57,6 +57,25 @@ bool ClientCamera(float cam[3])
         return SaneWorld(cam) && !(cam[0] == 0.0f && cam[1] == 0.0f && cam[2] == 0.0f);
     }
 
+bool ClientEyeLiquid(int& kind, float& up)
+    {
+        const ClientSettings& b = g_cfg.client;
+        return b.eyeLiquidAddr && b.eyeDepthAddr &&
+               SafeCopy(static_cast<uintptr_t>(b.eyeLiquidAddr + Slide()), &kind, 4) &&
+               SafeCopy(static_cast<uintptr_t>(b.eyeDepthAddr + Slide()), &up, 4);
+    }
+
+bool ClientInArea(int id)
+    {
+        for (const uintptr_t at : { 0x00B4E314u, 0x00B4E318u })
+        {
+            DWORD v = 0;
+            if (SafeCopy(at + Slide(), &v, 4) && static_cast<int>(v) == id)
+                return true;
+        }
+        return false;
+    }
+
 static bool ClientPlayerRaw(float pos[3]);
 
 // The local player out of the object manager: the same walk as comfygrass's FindLocalPlayerObject.

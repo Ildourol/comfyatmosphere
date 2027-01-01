@@ -34,10 +34,190 @@ namespace
     constexpr uint32_t kMOPY = 0x4D4F5059, kMOVI = 0x4D4F5649, kMOVT = 0x4D4F5654, kMOTX = 0x4D4F5458;
     constexpr uint32_t kMLIQ = 0x4D4C4951;
 
+    float Dot3(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+    // The sides of a rectangle that faces along n: u level, v up; for one in a roof, along x and y.
+    void Sides(const float n[3], float u[3], float v[3])
+    {
+        const float flat = sqrtf(n[0] * n[0] + n[1] * n[1]);
+        if (flat > 0.3f) { u[0] = -n[1] / flat; u[1] = n[0] / flat; u[2] = 0.0f; }
+        else             { u[0] = 1.0f; u[1] = 0.0f; u[2] = -n[0] / (fabsf(n[2]) > 0.1f ? n[2] : 1.0f); }
+        const float l = sqrtf(Dot3(u, u));
+        if (l > 1e-6f)
+            for (int j = 0; j < 3; ++j) u[j] /= l;
+        v[0] = n[1] * u[2] - n[2] * u[1];
+        v[1] = n[2] * u[0] - n[0] * u[2];
+        v[2] = n[0] * u[1] - n[1] * u[0];
+    }
+
+    // A rectangle facing along o.n round the points: its middle and half sides.
+    void Around(const std::vector<float>& p, WmoOpening& o)
+    {
+        Sides(o.n, o.u, o.v);
+        const float* axis[3] = { o.u, o.v, o.n };
+        float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+        for (size_t i = 0; i + 3 <= p.size(); i += 3)
+            for (int a = 0; a < 3; ++a)
+            {
+                const float x = Dot3(&p[i], axis[a]);
+                lo[a] = (std::min)(lo[a], x);
+                hi[a] = (std::max)(hi[a], x);
+            }
+        for (int j = 0; j < 3; ++j)
+            o.c[j] = o.u[j] * (lo[0] + hi[0]) * 0.5f + o.v[j] * (lo[1] + hi[1]) * 0.5f + o.n[j] * (lo[2] + hi[2]) * 0.5f;
+        o.hu = (hi[0] - lo[0]) * 0.5f;
+        o.hv = (hi[1] - lo[1]) * 0.5f;
+    }
+
+    // A room's window panes, 9 floats a triangle, into openings: triangles that touch are a window, and
+    // windows of one wall less than a yard apart are one.
+    void Panes(const std::vector<float>& tri, const float box[6], std::vector<WmoOpening>& out)
+    {
+        const size_t n = tri.size() / 9;
+        if (n == 0 || n > 4000)
+            return;
+        struct Pane { std::vector<float> pts; float sum[3] = {}; float lo[3], hi[3]; bool gone = false; };
+        std::vector<Pane> panes;
+        for (size_t t = 0; t < n; ++t)
+        {
+            const float* a = &tri[t * 9];
+            float e[3], f[3], c[3];
+            for (int j = 0; j < 3; ++j) { e[j] = a[3 + j] - a[j]; f[j] = a[6 + j] - a[j]; }
+            c[0] = (e[1] * f[2] - e[2] * f[1]) * 0.5f;
+            c[1] = (e[2] * f[0] - e[0] * f[2]) * 0.5f;
+            c[2] = (e[0] * f[1] - e[1] * f[0]) * 0.5f;
+            if (!(Dot3(c, c) > 1e-8f))
+                continue;
+            Pane p;
+            p.pts.assign(a, a + 9);
+            memcpy(p.sum, c, sizeof(c));
+            for (int j = 0; j < 3; ++j)
+            {
+                p.lo[j] = (std::min)({ a[j], a[3 + j], a[6 + j] });
+                p.hi[j] = (std::max)({ a[j], a[3 + j], a[6 + j] });
+            }
+            panes.push_back(std::move(p));
+        }
+        for (const float gap : { 0.05f, 0.9f })
+            for (bool again = true; again;)
+            {
+                again = false;
+                for (size_t i = 0; i < panes.size(); ++i)
+                    for (size_t k = i + 1; !panes[i].gone && k < panes.size(); ++k)
+                    {
+                        Pane &a = panes[i], &b = panes[k];
+                        if (b.gone)
+                            continue;
+                        bool near_ = true;
+                        for (int j = 0; j < 3 && near_; ++j)
+                            near_ = a.lo[j] <= b.hi[j] + gap && b.lo[j] <= a.hi[j] + gap;
+                        if (!near_)
+                            continue;
+                        // Touching panes are one window whichever way they face: the slanted sides of a deep frame
+                        // cancel out in the sum. Apart, only what faces the same way is.
+                        const float denom = sqrtf(Dot3(a.sum, a.sum) * Dot3(b.sum, b.sum));
+                        if (gap > 0.1f && (!(denom > 0.0f) || Dot3(a.sum, b.sum) < 0.9f * denom))
+                            continue;
+                        a.pts.insert(a.pts.end(), b.pts.begin(), b.pts.end());
+                        for (int j = 0; j < 3; ++j)
+                        {
+                            a.sum[j] += b.sum[j];
+                            a.lo[j] = (std::min)(a.lo[j], b.lo[j]);
+                            a.hi[j] = (std::max)(a.hi[j], b.hi[j]);
+                        }
+                        b = Pane();
+                        b.gone = again = true;
+                    }
+            }
+        for (const Pane& p : panes)
+        {
+            const float area = sqrtf(Dot3(p.sum, p.sum));
+            if (p.gone || !(area >= 0.35f))
+                continue;
+            WmoOpening o = {};
+            for (int j = 0; j < 3; ++j) o.n[j] = p.sum[j] / area;
+            Around(p.pts, o);
+            if ((std::min)(o.hu, o.hv) < 0.2f)
+                continue;   // a sill
+            // Panes set apart in one frame give less light than the frame's size.
+            const float full = 4.0f * o.hu * o.hv;
+            if (full > area) { const float k = sqrtf(area / full); o.hu *= k; o.hv *= k; }
+            memcpy(o.lo, box, 12);
+            memcpy(o.hi, box + 3, 12);
+            o.window = true;
+            out.push_back(o);
+        }
+    }
+
+    // The root's portals between a room and the open air. MOPR gives, for each group's side of a portal, the group on
+    // the other side and which side of the plane the first group is on.
+    void Doors(const std::vector<uint8_t>& d, std::vector<WmoOpening>& out)
+    {
+        size_t at[4] = {}, size[4] = {};
+        const uint32_t want[4] = { 0x4D4F4749, 0x4D4F5056, 0x4D4F5054, 0x4D4F5052 };   // MOGI, MOPV, MOPT, MOPR
+        for (size_t o = 0; o + 8 <= d.size();)
+        {
+            const uint32_t tag = U32(d, o), n = U32(d, o + 4);
+            if (!RangeOk(d.size(), o + 8, n))
+                break;
+            for (int k = 0; k < 4; ++k)
+                if (tag == want[k]) { at[k] = o + 8; size[k] = n; }
+            o += 8 + static_cast<size_t>(n);
+        }
+        const size_t groups = size[0] / 32, portals = size[2] / 20, refs = size[3] / 8;
+        if (!groups || !portals || !refs || !size[1])
+            return;
+        const auto ref = [&](size_t i, uint16_t r[3]) { memcpy(r, &d[at[3] + i * 8], 6); };
+        const auto flags = [&](size_t g) { return U32(d, at[0] + g * 32); };
+        const auto room = [&](size_t g) { const uint32_t f = flags(g); return (f & 0x2000) && !(f & 0x48) && !(f & 0x80); };
+        std::vector<std::vector<size_t>> of(portals);
+        for (size_t i = 0; i < refs; ++i)
+        {
+            uint16_t r[3];
+            ref(i, r);
+            if (r[0] < portals && r[1] < groups)
+                of[r[0]].push_back(i);
+        }
+        for (size_t p = 0; p < portals; ++p)
+        {
+            if (of[p].size() != 2)
+                continue;
+            uint16_t a[3], b[3];
+            ref(of[p][0], a);
+            ref(of[p][1], b);
+            const bool ra = room(a[1]), rb = room(b[1]);
+            if (ra == rb || (flags(ra ? b[1] : a[1]) & 0x88) == 0x80)
+                continue;
+            // The room's own side of it is the one that names the outdoors.
+            const uint16_t* own = ra ? b : a;
+            const size_t g = ra ? a[1] : b[1];
+            uint16_t first, count;
+            memcpy(&first, &d[at[2] + p * 20], 2);
+            memcpy(&count, &d[at[2] + p * 20 + 2], 2);
+            if (count < 3 || !RangeOk(size[1], static_cast<size_t>(first) * 12, static_cast<size_t>(count) * 12))
+                continue;
+            WmoOpening o = {};
+            memcpy(o.n, &d[at[2] + p * 20 + 4], 12);
+            const float l = sqrtf(Dot3(o.n, o.n));
+            if (!(l > 0.5f && l < 2.0f))
+                continue;
+            for (float& x : o.n)
+                x *= (static_cast<int16_t>(own[2]) > 0 ? 1.0f : -1.0f) / l;
+            std::vector<float> pts(static_cast<size_t>(count) * 3u);
+            memcpy(pts.data(), &d[at[1] + static_cast<size_t>(first) * 12u], pts.size() * 4);
+            Around(pts, o);
+            if (o.hu * o.hv < 0.3f)
+                continue;
+            memcpy(o.lo, &d[at[0] + g * 32 + 4], 12);
+            memcpy(o.hi, &d[at[0] + g * 32 + 16], 12);
+            out.push_back(o);
+        }
+    }
+
     // glass: the materials whose texture is a lamp's glass; the centre of each triangle drawn with one goes into
     // glassPts (see LampsInGeometry).
     bool Group(const std::vector<uint8_t>& d, const std::vector<uint32_t>& blend, const std::vector<bool>& glass,
-               std::vector<float>& glassPts, WmoMesh& out)
+               const std::vector<bool>& pane, std::vector<float>& glassPts, WmoMesh& out)
     {
         for (size_t o = 0; o + 8 <= d.size();)
         {
@@ -103,6 +283,12 @@ namespace
                         for (size_t i = 0; i < verts; ++i)
                             memcpy(&l.height[i], &d[s + 8 + 30 + i * 8 + 4], 4);
                         l.flags.assign(&d[s + 8 + 30 + verts * 8], &d[s + 8 + 30 + verts * 8] + tiles);
+                        l.indoor = indoor;
+                        uint16_t mat;
+                        memcpy(&mat, &d[s + 8 + 28], 2);
+                        l.mat = mat;
+                        for (const uint8_t t8 : l.flags)
+                            l.wet += (t8 & 0x0F) != 0x0F ? 1 : 0;
                         out.liquids.push_back(std::move(l));
                     }
                 }
@@ -134,6 +320,7 @@ namespace
             out.v.resize(vFirst + nVert * 3);
             memcpy(&out.v[vFirst], movt, nVert * 12);
             const size_t idxFirst = out.idx.size();
+            std::vector<float> panes;
             for (size_t i = 0; i < nTri; ++i)
             {
                 const uint8_t mat = mopy[i * 2 + 1];
@@ -156,6 +343,18 @@ namespace
                         glassPts.insert(glassPts.end(), c, c + 3);
                     }
                 }
+                if (indoor && mat < pane.size() && pane[mat])
+                {
+                    uint16_t tri[3];
+                    memcpy(tri, movi + i * 6, 6);
+                    if (tri[0] < nVert && tri[1] < nVert && tri[2] < nVert)
+                        for (uint16_t k : tri)
+                        {
+                            float p[3];
+                            memcpy(p, movt + k * 12, 12);
+                            panes.insert(panes.end(), p, p + 3);
+                        }
+                }
                 if (mat >= blend.size() || blend[mat] != 0)
                 {
                     ++out.other;
@@ -169,6 +368,8 @@ namespace
                     out.idx.push_back(base + k);
                 ++out.opaque;
             }
+            if (!panes.empty())
+                Panes(panes, &out.indoor[out.indoor.size() - 6], out.openings);
             // The group's span, with the box of the triangles kept.
             if (out.idx.size() > idxFirst)
             {
@@ -671,7 +872,7 @@ bool WmoLoad(const std::string& rootName, WmoMesh& out)
     std::vector<uint8_t> d;
     if (!MpqRead(rootName.c_str(), d))
         return false;
-    std::vector<uint32_t> blend, texOff;
+    std::vector<uint32_t> blend, texOff, matDiff;
     std::string motx;
     for (size_t o = 0; o + 8 <= d.size();)
     {
@@ -689,12 +890,13 @@ bool WmoLoad(const std::string& rootName, WmoMesh& out)
             {
                 blend.push_back(U32(d, o + 8 + m + 8));
                 texOff.push_back(U32(d, o + 8 + m + 12));   // its first texture, an offset into MOTX
+                matDiff.push_back(U32(d, o + 8 + m + 28));
             }
         if (tag == kMOTX)
             motx.assign(reinterpret_cast<const char*>(&d[o + 8]), size);
         o += 8 + static_cast<size_t>(size);
     }
-    std::vector<bool> glass(texOff.size(), false);
+    std::vector<bool> glass(texOff.size(), false), pane(texOff.size(), false);
     for (size_t m = 0; m < texOff.size(); ++m)
         if (texOff[m] < motx.size())
         {
@@ -702,11 +904,15 @@ bool WmoLoad(const std::string& rootName, WmoMesh& out)
             for (char& ch : t)
                 ch = ch >= 'a' && ch <= 'z' ? static_cast<char>(ch - 32) : ch;
             glass[m] = t.find("LAMPGLASS") != std::string::npos;
+            // Not Ironforge's or Blackrock's: their windows look into the mountain.
+            pane[m] = (t.find("_WND_") != std::string::npos || t.find("WINDOW") != std::string::npos) &&
+                      t.find("IRNFG") == std::string::npos && t.find("BRSPIRE") == std::string::npos;
         }
     std::vector<float> glassPts;
     if (out.groups == 0 || out.groups > 1024)
         return false;
     Lights(d, out);
+    Doors(d, out.openings);
     // "<root>_000.wmo": the root's name without its ".wmo".
     const size_t dot = rootName.size() >= 4 ? rootName.size() - 4 : rootName.size();
     const std::string stem = rootName.substr(0, dot);
@@ -714,9 +920,13 @@ bool WmoLoad(const std::string& rootName, WmoMesh& out)
     {
         char name[16];
         _snprintf_s(name, sizeof(name), _TRUNCATE, "_%03u.wmo", g);
-        if (MpqRead((stem + name).c_str(), d) && Group(d, blend, glass, glassPts, out))
+        if (MpqRead((stem + name).c_str(), d) && Group(d, blend, glass, pane, glassPts, out))
             ++out.groupsRead;
     }
+    for (WmoLiquid& l : out.liquids)
+        if (l.mat >= 0 && static_cast<size_t>(l.mat) < matDiff.size())
+            for (int k = 0; k < 3; ++k)
+                l.colour[k] = ((matDiff[l.mat] >> (16 - 8 * k)) & 0xFF) / 255.0f;
     LampsInGeometry(glassPts, out);
     Floors(out);
     return out.groupsRead > 0 && !out.idx.empty();

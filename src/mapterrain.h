@@ -38,6 +38,8 @@ unsigned MapDoodadsDraw(IDirect3DDevice9* dev, const D3DMATRIX& absToClip, const
 bool MapDoodadCovers(const float pos[3], float tol = 0.5f);
 // The same test for the probe, without marking the doodad as drawn by the client.
 bool MapDoodadAt(const float pos[3], float tol = 0.5f);
+// What stands where a model draw is placed: 1 a tree, 2 a bush or a plant, 3 a palm, 4 a fern, 5 fountain, 0 another doodad, -1 none known there.
+int MapFoliageAt(const float pos[3], float tol);
 // The probe: one line for each tile held, with its doodads (2026-10-03).
 void MapLogTiles(const float from[3]);
 bool MapAnimatedDoodadAt(const float pos[3], float tol);
@@ -71,6 +73,18 @@ struct MapLight
 // The lights within radius yards of `at`, up to max; and how many are held.
 int MapLightsNear(const float at[3], float radius, MapLight* out, int max);
 unsigned MapLightCount();
+// A doorway or window of a building from the files, in the world (WmoOpening). The room: its middle, half its sides, and the
+// turn: a world offset q is (q.x * turn[0] + q.y * turn[1], q.y * turn[0] - q.x * turn[1], q.z) in the room.
+struct MapOpening
+{
+    float c[3], n[3], u[3], v[3];
+    float hu, hv;
+    float room[3], half[3], turn[2];
+    float dist;      // yards from `at`
+    bool  window;
+};
+// Those within radius yards of `at`, nearest first, up to max. Upright buildings only.
+int MapOpeningsNear(const float at[3], float radius, MapOpening* out, int max);
 // The probe: every game object within radius yards, with its display id, model and the light it gives.
 void MapObjectsLog(const float at[3], float radius);
 // Whether a point stands in one of the indoor groups (rooms, cellars) of a building from the files: the group of
@@ -85,6 +99,12 @@ bool MapFloorHeight(float x, float y, float below, float& z);
 // at (x, y), from its liquid in the files (2026-10-12), for a point `z` from 3 yards under it to 1 yard over it. False where the
 // building is not held (the map tiles in full: the shadows read them) or has no water there.
 bool MapBuildingWaterAt(const float origin[3], float x, float y, float z, float& wz);
+// The water of the building placed at `origin`: 0 when it lies in the open air or is not held, else a pool in a room, as
+// 0x01rrggbb with the colour the building's file gives it (0x01000000: none). The pool with this many vertices decides.
+unsigned MapBuildingPool(const float origin[3], unsigned vertices);
+// Whether the building that stands at a draw's origin has a liquid of so many vertices in its files: 1 yes, 0 no, -1 no
+// building read there (a ship, a tile still loading).
+int MapBuildingLiquid(const float origin[3], unsigned vertices);
 void MapBuildingWaterLog(const float origin[3], float x, float y);   // for the probe: why MapBuildingWaterAt says no
 // The ground's height from the tiles loaded, at a point; false where no tile is held.
 bool MapGroundHeight(float x, float y, float& z);
