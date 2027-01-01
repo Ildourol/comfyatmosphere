@@ -179,6 +179,7 @@ namespace
                 kSpellCasting, kSpellProjectiles, kSpellAuras, kSpellTotems, kSpellAirGlow, kSpellSurface,
                 kSpellIncludeBuffs, kSpellWeaponEnchants, kSpellGroundAoe,
                 kWaterObjects, kWaterObjectsReach,
+                kWaterSplit, kWaterSeaR, kWaterSeaG, kWaterSeaB, kWaterLakeR, kWaterLakeG, kWaterLakeB,
                 kHeadlights, kHeadlightStrength, kHeadlightAir, kHeadlightLength, kHeadlightAngle,
                 kTyndall,
 #define CLOUD_ENUM(key, field, ini, lo, hi) kCloudExtra##key,
@@ -423,6 +424,8 @@ namespace
         "comfySpellCasting", "comfySpellProjectiles", "comfySpellAuras", "comfySpellTotems", "comfySpellAirGlow", "comfySpellSurface",
         "comfySpellIncludeBuffs", "comfySpellWeaponEnchants", "comfySpellGroundAoe",
         "comfyWaterObjects", "comfyWaterObjectsReach",
+        "comfyWaterSplit", "comfyWaterSeaR", "comfyWaterSeaG", "comfyWaterSeaB",
+        "comfyWaterLakeR", "comfyWaterLakeG", "comfyWaterLakeB",
         "comfyHeadlights", "comfyHeadlightStrength", "comfyHeadlightAir", "comfyHeadlightLength", "comfyHeadlightAngle",
         "comfyTyndall",
 #define CLOUD_NAME(key, field, ini, lo, hi) "comfyCloud" #key,
@@ -721,6 +724,13 @@ namespace
         case kSpellGroundAoe:      snprintf(out, cap, "%d", s.spells.groundAoe ? 1 : 0); break;
         case kWaterObjects:        snprintf(out, cap, "%.0f", s.water.objects * 100.0f); break;
         case kWaterObjectsReach:   snprintf(out, cap, "%.0f", s.water.objectsReach); break;
+        case kWaterSplit:          snprintf(out, cap, "%d", s.water.splitColour ? 1 : 0); break;
+        case kWaterSeaR:           snprintf(out, cap, "%d", static_cast<int>((s.water.seaColour >> 16) & 0xFF)); break;
+        case kWaterSeaG:           snprintf(out, cap, "%d", static_cast<int>((s.water.seaColour >> 8) & 0xFF)); break;
+        case kWaterSeaB:           snprintf(out, cap, "%d", static_cast<int>(s.water.seaColour & 0xFF)); break;
+        case kWaterLakeR:          snprintf(out, cap, "%d", static_cast<int>((s.water.lakeColour >> 16) & 0xFF)); break;
+        case kWaterLakeG:          snprintf(out, cap, "%d", static_cast<int>((s.water.lakeColour >> 8) & 0xFF)); break;
+        case kWaterLakeB:          snprintf(out, cap, "%d", static_cast<int>(s.water.lakeColour & 0xFF)); break;
         case kHeadlights:          snprintf(out, cap, "%d", s.headlight.enabled ? 1 : 0); break;
         case kHeadlightStrength:   snprintf(out, cap, "%.0f", s.headlight.strength * 100.0f); break;
         case kHeadlightAir:        snprintf(out, cap, "%.0f", s.headlight.air * 100.0f); break;
@@ -998,6 +1008,21 @@ namespace
         if (c[kSpellGroundAoe].seen)      s.spells.groundAoe      = c[kSpellGroundAoe].value != 0.0f;
         if (c[kWaterObjects].seen)        s.water.objects         = Clamp(c[kWaterObjects].value * 0.01f, 0.0f, 1.0f);
         if (c[kWaterObjectsReach].seen)   s.water.objectsReach    = Clamp(c[kWaterObjectsReach].value, 50.0f, 2000.0f);
+        if (c[kWaterSplit].seen)          s.water.splitColour     = c[kWaterSplit].value != 0.0f;
+        if (c[kWaterSeaR].seen || c[kWaterSeaG].seen || c[kWaterSeaB].seen)
+        {
+            const DWORD r = static_cast<DWORD>(Clamp(c[kWaterSeaR].seen ? c[kWaterSeaR].value : static_cast<float>((s.water.seaColour >> 16) & 0xFF), 0.0f, 255.0f) + 0.5f);
+            const DWORD g = static_cast<DWORD>(Clamp(c[kWaterSeaG].seen ? c[kWaterSeaG].value : static_cast<float>((s.water.seaColour >> 8) & 0xFF), 0.0f, 255.0f) + 0.5f);
+            const DWORD b = static_cast<DWORD>(Clamp(c[kWaterSeaB].seen ? c[kWaterSeaB].value : static_cast<float>(s.water.seaColour & 0xFF), 0.0f, 255.0f) + 0.5f);
+            s.water.seaColour = (r << 16) | (g << 8) | b;
+        }
+        if (c[kWaterLakeR].seen || c[kWaterLakeG].seen || c[kWaterLakeB].seen)
+        {
+            const DWORD r = static_cast<DWORD>(Clamp(c[kWaterLakeR].seen ? c[kWaterLakeR].value : static_cast<float>((s.water.lakeColour >> 16) & 0xFF), 0.0f, 255.0f) + 0.5f);
+            const DWORD g = static_cast<DWORD>(Clamp(c[kWaterLakeG].seen ? c[kWaterLakeG].value : static_cast<float>((s.water.lakeColour >> 8) & 0xFF), 0.0f, 255.0f) + 0.5f);
+            const DWORD b = static_cast<DWORD>(Clamp(c[kWaterLakeB].seen ? c[kWaterLakeB].value : static_cast<float>(s.water.lakeColour & 0xFF), 0.0f, 255.0f) + 0.5f);
+            s.water.lakeColour = (r << 16) | (g << 8) | b;
+        }
         if (c[kHeadlights].seen)          s.headlight.enabled     = c[kHeadlights].value != 0.0f;
         if (c[kHeadlightStrength].seen)   s.headlight.strength    = Clamp(c[kHeadlightStrength].value * 0.01f, 0.0f, 3.0f);
         if (c[kHeadlightAir].seen)        s.headlight.air         = Clamp(c[kHeadlightAir].value * 0.01f, 0.0f, 3.0f);

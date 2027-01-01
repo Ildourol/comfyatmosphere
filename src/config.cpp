@@ -539,6 +539,9 @@ void LoadSettings(const wchar_t* ini)
     s.water.sunset      = Clamp(GetF(kWater, L"sunset",    s.water.sunset,    ini), 0.0f, 3.0f);
     s.water.skyColor    = GetX(kWater, L"skyColor",  s.water.skyColor,  ini) & 0xFFFFFF;
     s.water.skyFromGame = GetB(kWater, L"skyFromGame", s.water.skyFromGame, ini);
+    s.water.splitColour = GetB(kWater, L"splitColour", s.water.splitColour, ini);
+    s.water.seaColour   = GetX(kWater, L"seaColour",   s.water.seaColour,   ini) & 0xFFFFFF;
+    s.water.lakeColour  = GetX(kWater, L"lakeColour",  s.water.lakeColour,  ini) & 0xFFFFFF;
     s.water.brightness  = Clamp(GetF(kWater, L"brightness", s.water.brightness, ini), 0.25f, 2.0f);
     s.water.glint       = Clamp(GetF(kWater, L"glint",     s.water.glint,     ini), 0.0f, 3.0f);
     s.water.moonGlint   = Clamp(GetF(kWater, L"moonGlint", s.water.moonGlint, ini), 0.0f, 3.0f);

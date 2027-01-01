@@ -728,6 +728,9 @@ struct WaterSettings
     DWORD skyColor  = 0x6E95B0;  // the sky high up, as the water reflects it; the horizon is the game's fog colour
     bool  skyFromGame = true;    // the sky the water reflects is the game's own sky for the zone and the hour, read
                                  // from its sky dome; skyColor until the dome is read
+    bool  splitColour = false;   // true = sea uses seaColour, lakes/ponds/rivers use lakeColour
+    DWORD seaColour   = 0x206890; // RGB deep sea colour when splitColour is on
+    DWORD lakeColour  = 0x1E6C60; // RGB deep lake/pond/river colour when splitColour is on
     float brightness = 0.7f;     // 0.25..2: the water's own colour, lighter or darker (Water Brightness)
     float glint     = 1.0f;      // 0..3: the sun's glint on the waves (Sun Glint)
     float moonGlint = 0.6f;      // 0..3: the moons' glint on the waves by night (Moon Glint)
