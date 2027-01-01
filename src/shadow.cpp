@@ -4540,6 +4540,15 @@ void ShadowWorldEnded(IDirect3DDevice9* dev)
         }
         if (unitPass && !(r.vs && e.unit))
             return false;
+        if (e.unit && (pass < 2 || midPass) && r.primCount < static_cast<UINT>(s.unitMinTriangles))
+            return false;
+        const float unitReach = pass < 2 ? s.farUnitReach : midPass ? s.midUnitReach : 0.0f;
+        if (e.unit && unitReach > 0.0f)
+        {
+            const float ux = e.pos[0] - pl[0], uy = e.pos[1] - pl[1];
+            if (ux * ux + uy * uy > unitReach * unitReach)
+                return false;
+        }
         if (e.unit && r.vs && DeadSelfPart(r, e.pos))
             return false;
         // Only the models are culled. Terrain and buildings are fixed-function, there are a couple of

@@ -173,6 +173,9 @@ struct ShadowSettings
                                // map's texel, a quarter of a yard, was too coarse for a trunk or a post
     bool  keepStill = true;    // 1 = the leaves' maps and the hills' map are not drawn again while nothing in them
                                // changes (2026-10-07, perf-1)
+    float farUnitReach = 30.0f; // players and creatures go into the far maps only within this many yards of you; 0 = all
+    float midUnitReach = 0.0f;  // and into the middle map only within this many yards; 0 = all
+    int   unitMinTriangles = 50; // a unit's parts with fewer triangles stay out of the far and middle maps; 0 = all
     int   midEvery  = 3;       // of the rebuilds, redraw the middle map on every Nth, on those the far map skips
                                // (2026-10-07, perf-1), 1..8
     float midRange  = 60.0f;   // the middle map, for the sun shadows past the near one: yards either side
