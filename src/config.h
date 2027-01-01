@@ -221,6 +221,7 @@ struct VolumeSettings
     bool  enabled      = true;
     float strength     = 20.0f;     // the dial, 0..100
     float maxIntensity = 3.0f;      // gain at 100
+    float tyndall      = 0.0f;      // 0..300%: Tyndall shaft boost where line of sight crosses shade (0 = plain march)
     float density      = 0.012f;     // how much the air scatters, per yard (Light Density, in thousandths)
     float maxDistance  = 190.0f;     // yards along each line of sight (the shadow map's reach)
     int   steps        = 32;        // samples along each line of sight: more holds up over a long

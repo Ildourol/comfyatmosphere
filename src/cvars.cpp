@@ -180,6 +180,7 @@ namespace
                 kSpellIncludeBuffs, kSpellWeaponEnchants, kSpellGroundAoe,
                 kWaterObjects, kWaterObjectsReach,
                 kHeadlights, kHeadlightStrength, kHeadlightAir, kHeadlightLength, kHeadlightAngle,
+                kTyndall,
 #define CLOUD_ENUM(key, field, ini, lo, hi) kCloudExtra##key,
                 CLOUD_FLOAT_CONTROLS(CLOUD_ENUM)
 #undef CLOUD_ENUM
@@ -423,6 +424,7 @@ namespace
         "comfySpellIncludeBuffs", "comfySpellWeaponEnchants", "comfySpellGroundAoe",
         "comfyWaterObjects", "comfyWaterObjectsReach",
         "comfyHeadlights", "comfyHeadlightStrength", "comfyHeadlightAir", "comfyHeadlightLength", "comfyHeadlightAngle",
+        "comfyTyndall",
 #define CLOUD_NAME(key, field, ini, lo, hi) "comfyCloud" #key,
         CLOUD_FLOAT_CONTROLS(CLOUD_NAME)
 #undef CLOUD_NAME
@@ -724,6 +726,7 @@ namespace
         case kHeadlightAir:        snprintf(out, cap, "%.0f", s.headlight.air * 100.0f); break;
         case kHeadlightLength:     snprintf(out, cap, "%.0f", s.headlight.length); break;
         case kHeadlightAngle:      snprintf(out, cap, "%.0f", s.headlight.angle); break;
+        case kTyndall:             snprintf(out, cap, "%.0f", s.volume.tyndall); break;
         case kShadowsUnits:   snprintf(out, cap, "%d", s.sunShadows.units ? 1 : 0); break;
         case kShadowsLock:    snprintf(out, cap, "%d", s.sunShadows.lock ? 1 : 0); break;
         case kShadowsTilt:    snprintf(out, cap, "%.0f", s.sunShadows.lockTilt); break;
@@ -1000,6 +1003,7 @@ namespace
         if (c[kHeadlightAir].seen)        s.headlight.air         = Clamp(c[kHeadlightAir].value * 0.01f, 0.0f, 3.0f);
         if (c[kHeadlightLength].seen)     s.headlight.length      = Clamp(c[kHeadlightLength].value, 5.0f, 200.0f);
         if (c[kHeadlightAngle].seen)      s.headlight.angle       = Clamp(c[kHeadlightAngle].value, 3.0f, 45.0f);
+        if (c[kTyndall].seen)             s.volume.tyndall        = Clamp(c[kTyndall].value, 0.0f, 300.0f);
         if (c[kShadowsUnits].seen)   s.sunShadows.units = c[kShadowsUnits].value != 0.0f;
         if (c[kShadowsLock].seen)    s.sunShadows.lock  = c[kShadowsLock].value != 0.0f;
         if (c[kShadowsTilt].seen)    s.sunShadows.lockTilt = Clamp(c[kShadowsTilt].value, 0.0f, 80.0f);

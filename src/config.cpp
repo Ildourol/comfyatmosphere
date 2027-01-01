@@ -615,6 +615,7 @@ void LoadSettings(const wchar_t* ini)
     s.volume.enabled      = GetB(kVolume, L"enabled", s.volume.enabled, ini);
     s.volume.strength     = Clamp(GetF(kVolume, L"strength",     s.volume.strength,     ini), 0.0f, 100.0f);
     s.volume.maxIntensity = Clamp(GetF(kVolume, L"maxIntensity", s.volume.maxIntensity, ini), 0.0f, 20.0f);
+    s.volume.tyndall      = Clamp(GetF(kVolume, L"tyndall",      s.volume.tyndall,      ini), 0.0f, 300.0f);
     s.volume.density      = Clamp(GetF(kVolume, L"density",      s.volume.density,      ini), 0.0f, 1.0f);
     s.volume.smooth       = Clamp(GetF(kVolume, L"smooth", s.volume.smooth, ini), 0.0f, 0.95f);
     s.volume.steps        = GetI(kVolume, L"steps", s.volume.steps, ini);
