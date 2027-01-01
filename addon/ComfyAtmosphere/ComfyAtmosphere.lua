@@ -1073,10 +1073,15 @@ local ENTRIES = {
 	},
 	{
 		name = "COMFYATMOSPHERE_WATER_SPLIT",
-		desc = "Give the sea and inland water (lakes, ponds, rivers) independent deep colours instead of the zone sky colour.",
+		desc = "Give the sea and inland water (lakes, ponds, rivers) independent deep colours instead of the zone sky colour. Mutually exclusive with Zone Water.",
 		type = "checkbutton",
 		cvar = "comfyWaterSplit",
 		dependency = { "comfyWater", "1" },
+		isEnabled = function()
+			local ok, v = pcall(GetCVar, "comfyZoneWater");
+			return not (ok and v == "1");
+		end,
+		disabledText = "Disabled: turn off Zone Water to use Split Sea / Lake Colours.",
 	},
 	{
 		name = "COMFYATMOSPHERE_WATER_SEA_R",
@@ -2263,9 +2268,14 @@ local ENTRIES = {
 	},
 	{
 		name = "COMFYATMOSPHERE_NIGHT_KEEP_SPELLS",
-		desc = "Share of daytime spell brightness kept at night (0 keeps the old order; higher draws spell glows over shadows, fog shade, and Night Darkness).",
+		desc = "Share of daytime spell brightness kept at night (0 keeps the old order; higher draws spell glows over shadows, fog shade, and Night Darkness). Mutually exclusive with Fog on Spells.",
 		type = "slider",
 		cvar = "comfyNightKeepSpells",
+		isEnabled = function()
+			local ok, v = pcall(GetCVar, "comfySpellFog");
+			return not (ok and v == "1");
+		end,
+		disabledText = "Disabled: turn off Fog on Spells to use Spell Brightness at Night.",
 		minval = 0,
 		maxval = 100,
 		step = 5,
@@ -2630,12 +2640,12 @@ local ENTRIES = {
 	},
 	{
 		name = "COMFYATMOSPHERE_CLOUD_STYLE",
-		desc = "Choose textured Cumulus clouds or procedurally generated Stylized (3-Tone) clouds.",
+		desc = "Choose textured Cumulus clouds (0), Stylized 3-Tone clouds (1), or Volumetric clouds (2).",
 		type = "slider",
 		cvar = "comfyCloudStyle",
 		dependency = { "comfyClouds", "1" },
 		minval = 0,
-		maxval = 1,
+		maxval = 2,
 		step = 1,
 	},
 	{
@@ -3268,6 +3278,95 @@ end
 -- depends on; buttons along the top and then down the left made the window too wide). Atmosphere Effects, the
 -- box for all of them, sits above the sections. A control no section names goes to the last section, so a new
 -- one is never lost. Debug View is left out: the debug window has it.
+-- Nature, Wind, Zones, Foliage, Land, Daylight, Volumetric Clouds & Natural Water controls (redux port).
+-- All use pure Lua 5.0 and gate mutually exclusive systems via isEnabled + disabledText.
+do
+	local function addOpt(o)
+		setglobal(o.name, o.label);
+		if o.desc then
+			setglobal(o.name .. "_DESC", o.desc);
+		end
+		table.insert(ENTRIES, {
+			name = o.name,
+			desc = o.desc,
+			type = o.type,
+			cvar = o.cvar,
+			dependency = o.dependency,
+			isEnabled = o.isEnabled,
+			disabledText = o.disabledText,
+			minval = o.minval,
+			maxval = o.maxval,
+			step = o.step,
+			numberLabels = o.numberLabels,
+		});
+	end
+	local reduxControls = {
+		-- Fog / Lamps / Shadows additions
+		{ name = "COMFYATMOSPHERE_SPELL_FOG", label = "Fog on Spells", desc = "Apply ground fog to additive spells, flames and smoke. Mutually exclusive with Spell Brightness at Night.", type = "checkbutton", cvar = "comfySpellFog", dependency = { "comfyMist", "1" },
+		  isEnabled = function() local ok, v = pcall(GetCVar, "comfyNightKeepSpells"); return not (ok and (tonumber(v) or 0) > 0); end,
+		  disabledText = "Disabled: set Spell Brightness at Night to 0 to use Fog on Spells." },
+		{ name = "COMFYATMOSPHERE_LAMP_WALLS", label = "Lamp Wall Occlusion", desc = "Block lamp glow through solid walls using the 1-row occlusion pass.", type = "checkbutton", cvar = "comfyLampWalls", dependency = { "comfyLamps", "1" } },
+		{ name = "COMFYATMOSPHERE_SHADOW_LOWEST", label = "Lowest Sun Angle", desc = "Minimum sun elevation floor for shadow projection (degrees).", type = "slider", cvar = "comfyShadowLowest", dependency = { "comfySunShadows", "1" }, minval = 0, maxval = 45, step = 1, numberLabels = 1 },
+		-- Water additions
+		{ name = "COMFYATMOSPHERE_NATURAL_WATER", label = "Natural Sea Waves", desc = "Physically-based animated ocean waves using a 3D wave texture.", type = "checkbutton", cvar = "comfyNaturalWater", dependency = { "comfyWater", "1" } },
+		{ name = "COMFYATMOSPHERE_REAL_RIPPLES", label = "Real Wave Ripples", desc = "Live wave-equation ripples and wakes for moving bodies and ships.", type = "checkbutton", cvar = "comfyRealRipples", dependency = { "comfyWater", "1" } },
+		{ name = "COMFYATMOSPHERE_UNDERWATER", label = "Underwater Look", desc = "Depth absorption haze and sunlight caustics when the camera is submerged.", type = "checkbutton", cvar = "comfyUnderwater", dependency = { "comfyWater", "1" } },
+		{ name = "COMFYATMOSPHERE_UNDERWATER_STRENGTH", label = "Underwater Haze", desc = "Strength of the underwater tint and haze.", type = "slider", cvar = "comfyUnderwaterStrength", dependency = { "comfyWater", "1", "comfyUnderwater", "1" }, minval = 0, maxval = 200, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_UNDERWATER_CAUSTICS", label = "Underwater Sunlight", desc = "Strength of shimmering underwater caustic light.", type = "slider", cvar = "comfyUnderwaterCaustics", dependency = { "comfyWater", "1", "comfyUnderwater", "1" }, minval = 0, maxval = 200, step = 5, numberLabels = 1 },
+		-- Volumetric Clouds (style == 2)
+		{ name = "COMFYATMOSPHERE_VOL_CLOUD_HEIGHT", label = "Cloud Height", desc = "Volumetric cloud layer thickness.", type = "slider", cvar = "comfyCloudHeight", dependency = { "comfyClouds", "1", "comfyCloudStyle", "2" }, minval = 30, maxval = 300, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_VOL_CLOUD_SOLID", label = "Cloud Opacity", desc = "Volumetric cloud opacity.", type = "slider", cvar = "comfyCloudSolid", dependency = { "comfyClouds", "1", "comfyCloudStyle", "2" }, minval = 0, maxval = 100, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_VOL_CLOUD_BRIGHT", label = "Cloud Brightness", desc = "Volumetric cloud brightness.", type = "slider", cvar = "comfyCloudBright", dependency = { "comfyClouds", "1", "comfyCloudStyle", "2" }, minval = 30, maxval = 200, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_VOL_CLOUD_SHADING", label = "Cloud Shading", desc = "Volumetric cloud self-shading contrast.", type = "slider", cvar = "comfyCloudShading", dependency = { "comfyClouds", "1", "comfyCloudStyle", "2" }, minval = 20, maxval = 250, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_VOL_CLOUD_SKYTINT", label = "Cloud Sky Tint", desc = "How strongly the sky tints volumetric clouds.", type = "slider", cvar = "comfyCloudSkyTint", dependency = { "comfyClouds", "1", "comfyCloudStyle", "2" }, minval = 0, maxval = 100, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_VOL_CLOUD_GLOW", label = "Sun Glow", desc = "Forward-scattering sun glow through volumetric clouds.", type = "slider", cvar = "comfyCloudGlow", dependency = { "comfyClouds", "1", "comfyCloudStyle", "2" }, minval = 0, maxval = 300, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_VOL_CLOUD_FINE", label = "Cloud Fine Detail", desc = "Fine wispy detail strength on volumetric clouds.", type = "slider", cvar = "comfyCloudFine", dependency = { "comfyClouds", "1", "comfyCloudStyle", "2" }, minval = 0, maxval = 200, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_VOL_CLOUD_FADE", label = "Cloud Horizon Fade", desc = "Distance fade toward the horizon for volumetric clouds.", type = "slider", cvar = "comfyCloudFade", dependency = { "comfyClouds", "1", "comfyCloudStyle", "2" }, minval = 0, maxval = 400, step = 10, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_VOL_CLOUD_DAYCLEAR", label = "Cloud Day Transparency", desc = "Extra transparency on bright clear days.", type = "slider", cvar = "comfyCloudDayClear", dependency = { "comfyClouds", "1", "comfyCloudStyle", "2" }, minval = 0, maxval = 100, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_VOL_CLOUD_STORM", label = "Cloud Storm Darkness", desc = "Darkening of volumetric clouds during storms.", type = "slider", cvar = "comfyCloudStorm", dependency = { "comfyClouds", "1", "comfyCloudStyle", "2" }, minval = 0, maxval = 200, step = 5, numberLabels = 1 },
+		-- Climate & Wind
+		{ name = "COMFYATMOSPHERE_CLIMATE", label = "Climate", desc = "Regional climate modulation across zones.", type = "checkbutton", cvar = "comfyClimate" },
+		{ name = "COMFYATMOSPHERE_CLIMATE_STRENGTH", label = "Climate Strength", desc = "How strongly regional climate shifts effects.", type = "slider", cvar = "comfyClimateStrength", dependency = { "comfyClimate", "1" }, minval = 0, maxval = 200, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_CLIMATE_COAST", label = "Land and Sea Wind", desc = "Shift coastal wind onshore by day and offshore by night.", type = "checkbutton", cvar = "comfyClimateCoast", dependency = { "comfyClimate", "1" } },
+		{ name = "COMFYATMOSPHERE_WIND", label = "Shared Wind", desc = "Unified wind system driving foliage, clouds and climate.", type = "checkbutton", cvar = "comfyWind" },
+		{ name = "COMFYATMOSPHERE_WIND_STRENGTH", label = "Wind Strength", desc = "Base wind speed percentage.", type = "slider", cvar = "comfyWindStrength", dependency = { "comfyWind", "1" }, minval = 0, maxval = 300, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_WIND_GUSTS", label = "Wind Gusts", desc = "Gust variability strength.", type = "slider", cvar = "comfyWindGusts", dependency = { "comfyWind", "1" }, minval = 0, maxval = 100, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_WIND_STORMS", label = "Storm Wind", desc = "Extra wind strength during rain and storms.", type = "checkbutton", cvar = "comfyWindStorms", dependency = { "comfyWind", "1" } },
+		-- Zones
+		{ name = "COMFYATMOSPHERE_ZONE_WATER", label = "Zone Water", desc = "Use per-zone water colour and clarity. Mutually exclusive with Split Sea / Lake Colours.", type = "checkbutton", cvar = "comfyZoneWater", dependency = { "comfyWater", "1" },
+		  isEnabled = function() local ok, v = pcall(GetCVar, "comfyWaterSplit"); return not (ok and v == "1"); end,
+		  disabledText = "Disabled: turn off Split Sea / Lake Colours to use Zone Water." },
+		{ name = "COMFYATMOSPHERE_ZONE_WATER_STRENGTH", label = "Zone Water Strength", desc = "Blend strength of per-zone water colours.", type = "slider", cvar = "comfyZoneWaterStrength", dependency = { "comfyWater", "1", "comfyZoneWater", "1" }, minval = 0, maxval = 100, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_ZONE_WAVES", label = "Zone Waves", desc = "Scale wave height per zone (calm ponds, rough coasts).", type = "checkbutton", cvar = "comfyZoneWaves", dependency = { "comfyWater", "1" } },
+		{ name = "COMFYATMOSPHERE_ZONE_CLOUDS", label = "Zone Clouds", desc = "Adjust cloud cover, opacity and tint per zone.", type = "checkbutton", cvar = "comfyZoneClouds", dependency = { "comfyClouds", "1" } },
+		{ name = "COMFYATMOSPHERE_ZONE_WIND", label = "Zone Wind", desc = "Scale shared wind per zone.", type = "checkbutton", cvar = "comfyZoneWind", dependency = { "comfyWind", "1" } },
+		{ name = "COMFYATMOSPHERE_ZONE_GRADE", label = "Zone Colors", desc = "Subtle per-zone day/night colour tint and saturation.", type = "checkbutton", cvar = "comfyZoneGrade" },
+		{ name = "COMFYATMOSPHERE_ZONE_GRADE_STRENGTH", label = "Zone Colors Strength", desc = "Strength of per-zone colour grading.", type = "slider", cvar = "comfyZoneGradeStrength", dependency = { "comfyZoneGrade", "1" }, minval = 0, maxval = 150, step = 5, numberLabels = 1 },
+		-- Foliage
+		{ name = "COMFYATMOSPHERE_TREES", label = "Swaying Trees", desc = "Animate trees, bushes and leaves with the shared wind.", type = "checkbutton", cvar = "comfyTrees" },
+		{ name = "COMFYATMOSPHERE_TREE_SWAY", label = "Tree Sway", desc = "Tree bending strength.", type = "slider", cvar = "comfyTreeSway", dependency = { "comfyTrees", "1" }, minval = 0, maxval = 300, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_BUSH_SWAY", label = "Bush Sway", desc = "Bush bending strength.", type = "slider", cvar = "comfyBushSway", dependency = { "comfyTrees", "1" }, minval = 0, maxval = 300, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_LEAF_FLUTTER", label = "Leaf Flutter", desc = "Fine leaf flutter motion.", type = "slider", cvar = "comfyLeafFlutter", dependency = { "comfyTrees", "1" }, minval = 0, maxval = 300, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_LEAF_CONTACT", label = "Leaves Give Way", desc = "Bushes and low leaves push aside as you walk through.", type = "slider", cvar = "comfyLeafContact", dependency = { "comfyTrees", "1" }, minval = 0, maxval = 200, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_LEAVES", label = "Leafier Trees", desc = "Paint finer leaves filling gaps between branches.", type = "checkbutton", cvar = "comfyLeaves", dependency = { "comfyTrees", "1" } },
+		{ name = "COMFYATMOSPHERE_LEAF_FILL", label = "Leaf Fill", desc = "How much of the leaf gaps are filled.", type = "slider", cvar = "comfyLeafFill", dependency = { "comfyTrees", "1", "comfyLeaves", "1" }, minval = 0, maxval = 100, step = 5, numberLabels = 1 },
+		-- Land & Daylight
+		{ name = "COMFYATMOSPHERE_CLOUD_SHADE", label = "Cloud Shadows", desc = "Project moving cloud shadows onto the terrain.", type = "checkbutton", cvar = "comfyCloudShade" },
+		{ name = "COMFYATMOSPHERE_CLOUD_SHADE_STRENGTH", label = "Cloud Shadow Strength", desc = "Darkness of cloud shadows on land.", type = "slider", cvar = "comfyCloudShadeStrength", dependency = { "comfyCloudShade", "1" }, minval = 0, maxval = 80, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_FAR_HAZE", label = "Far Haze", desc = "Aerial perspective haze blending distant low terrain into the horizon.", type = "checkbutton", cvar = "comfyFarHaze" },
+		{ name = "COMFYATMOSPHERE_FAR_HAZE_STRENGTH", label = "Far Haze Strength", desc = "Density of distant terrain haze.", type = "slider", cvar = "comfyFarHazeStrength", dependency = { "comfyFarHaze", "1" }, minval = 0, maxval = 100, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_WET_GROUND", label = "Wet Ground", desc = "Rain wets terrain with puddles and lamp reflections.", type = "checkbutton", cvar = "comfyWetGround" },
+		{ name = "COMFYATMOSPHERE_WETNESS", label = "Wetness", desc = "How wet the ground gets in rain.", type = "slider", cvar = "comfyWetness", dependency = { "comfyWetGround", "1" }, minval = 0, maxval = 150, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_PUDDLES", label = "Puddles", desc = "Coverage of rain puddles.", type = "slider", cvar = "comfyPuddles", dependency = { "comfyWetGround", "1" }, minval = 0, maxval = 100, step = 5, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_WET_LIGHTS", label = "Wet Reflections", desc = "Strength of lamp reflections in wet ground.", type = "slider", cvar = "comfyWetLights", dependency = { "comfyWetGround", "1" }, minval = 0, maxval = 300, step = 10, numberLabels = 1 },
+		{ name = "COMFYATMOSPHERE_DAYLIGHT", label = "Daylight Indoors", desc = "Soft sky light entering rooms through doors and windows by day.", type = "checkbutton", cvar = "comfyDaylight" },
+		{ name = "COMFYATMOSPHERE_DAYLIGHT_STRENGTH", label = "Daylight Strength", desc = "Brightness of indoor daylight.", type = "slider", cvar = "comfyDaylightStrength", dependency = { "comfyDaylight", "1" }, minval = 0, maxval = 200, step = 5, numberLabels = 1 },
+	};
+	for _, o in ipairs(reduxControls) do
+		addOpt(o);
+	end
+end
+
 local WINDOW_VALUE_TEXT = {
 	comfyVolumeQuality = { "Low", "Medium", "High" },
 	comfySpellQuality = { "Low", "Medium", "High" },
@@ -3275,7 +3374,7 @@ local WINDOW_VALUE_TEXT = {
 	comfyVolumeDownscale = { "Full", "Half", "Third", "Quarter" },
 	comfyAA = { "Off", "FXAA", "SMAA" },
 	comfyAAQuality = { "Low", "Medium", "High" },
-	comfyCloudStyle = { "Cumulus", "Stylized (3-Tone)" },
+	comfyCloudStyle = { "Cumulus", "Stylized (3-Tone)", "Volumetric" },
 	gxMultisample = { "Off (1x)", "2x", "4x", "8x" },
 	anisotropic = { "Off (1x)", "2x", "4x", "8x", "16x" },
 	weatherDensity = { "Off", "Low", "Medium", "High" },
@@ -3388,6 +3487,10 @@ local CLOUD_GROUPS = {
 	{ title = "Shaped Clouds", controls = { "comfyCloudShapesOn", "comfyCloudShapes", "comfyCloudShapeSize", "comfyCloudShapeBillows",
 	  "comfyCloudClearing", "comfyCloudCutoutWidth" } },
 	{ title = "Zone Presets", controls = { "comfyCloudZonePresets" } },
+	{ title = "Volumetric", style = "2", controls = {
+	  "comfyCloudHeight", "comfyCloudSolid", "comfyCloudBright", "comfyCloudShading",
+	  "comfyCloudSkyTint", "comfyCloudGlow", "comfyCloudFine", "comfyCloudFade",
+	  "comfyCloudDayClear", "comfyCloudStorm" } },
 };
 local CLOUD_LAYERS = {
 	{ "comfyCloudLayer2", "comfyCloudL2Scale", "comfyCloudLayer2Cover", "comfyCloudL2Opacity",
@@ -3407,14 +3510,14 @@ local WINDOW_SECTIONS = {
 	{ "Light", { "comfyVolume", "comfyVolumeStrength", "comfyTyndall", "comfyVolumeQuality", "comfyVolumeSteps", "comfyVolumeDownscale",
 	             "comfyVolumeBlur", "comfyVolumeOcclusion", "comfyVolumeSmooth", "comfyVolumeLeafShade",
 	             "comfyVolumeDensity", "comfyVolumeDistance", "comfyVolumeDirection" } },
-	{ "Fog", { "comfyMist", "comfyMistDensity", "comfyMistHeight", "comfyMistBrightness", "comfyMistSun", "comfyMistToward", "comfyMistHorizon",
+	{ "Fog", { "comfyMist", "comfySpellFog", "comfyMistDensity", "comfyMistHeight", "comfyMistBrightness", "comfyMistSun", "comfyMistToward", "comfyMistHorizon",
 	           "comfyMistReach", "comfyMistSky", "comfyMistPatches", "comfyMistLow", "comfyMistWater",
 	           "comfyMistMorning", "comfyMistLamps", "comfyMistWind", "comfyMistWindDir" } },
-	{ "Lamps", { "comfyLamps", "comfyLampGlow", "comfyLampDistance", "comfyLampMaxLights", "comfyLampMaxDistance", "comfyLanternLight", "comfyTorchLight", "comfyBrazierLight", "comfyCampfireLight", "comfyCarriedLight", "comfyTerrainLights",
+	{ "Lamps", { "comfyLamps", "comfyLampWalls", "comfyLampGlow", "comfyLampDistance", "comfyLampMaxLights", "comfyLampMaxDistance", "comfyLanternLight", "comfyTorchLight", "comfyBrazierLight", "comfyCampfireLight", "comfyCarriedLight", "comfyTerrainLights",
 	             "comfyIndoorLamps", "comfyLampsDay", "comfyHeadlights", "comfyHeadlightStrength", "comfyHeadlightAir", "comfyHeadlightLength", "comfyHeadlightAngle", "comfyLighthouses", "comfyLighthouseBeam", "comfyLighthouseBeacon", "comfyLighthouseLength", "comfyLighthouseDistance", "comfyLighthouseWidth", "comfyLighthouseSpread", "comfyLighthouseSpeed", "comfyLighthouseTwoBeams", "comfyLighthouseGlint", "comfyLighthouseFace", "comfyLighthouseFaceTilt", "comfyLighthouseFaceSoft", "comfyLighthouseWaterWidth" } },
 	{ "Spells", { "comfySpells", "comfySpellQuality", "comfySpellIntensity", "comfySpellRadius", "comfySpellMaxLights", "comfySpellCasting", "comfySpellProjectiles", "comfySpellTotems", "comfySpellAuras", "comfySpellIncludeBuffs", "comfySpellAirGlow", "comfySpellSurface", "comfySpellWeaponEnchants", "comfySpellGroundAoe" } },
 	{ "Shadows", { "comfySunShadows", "comfySunShadowsWorld", "comfySunShadowsTerrain", "comfySunShadowsBuildings", "comfySunShadowsTrees", "comfySunShadowsDoodads", "comfySunShadowsUnits", "comfyShadowLock",
-	               "comfyShadowTilt", "comfyShadowRiseFrom", "comfyShadowHighest", "comfySunShadowStrength", "comfySunShadowsNight",
+	               "comfyShadowTilt", "comfyShadowRiseFrom", "comfyShadowHighest", "comfyShadowLowest", "comfySunShadowStrength", "comfySunShadowsNight",
 	               "comfySunShadowsUnitStrength", "comfyGameTerrainShadows", "comfySunShadowsBody", "comfyShadowOnWater", "comfySunGlide", "comfyTreeShade", "comfyFoliageShadeSize", "comfyFoliageShadeEdge", "comfyFoliageSelfShade", "comfyFoliageCreatureShadow", "comfySunlight", "comfyShadeTint",
 	               "comfySunTint", "comfyShadowResolution", "comfyShadowSoftness", "comfyShadowEvery",
 	               "comfyShadowNear", "comfyShadowRange", "comfyShadowMidRange", "comfyShadowMinTriangles", "comfyShadowFarEvery",
@@ -3425,10 +3528,18 @@ local WINDOW_SECTIONS = {
 	             "comfyRainDarkness", "comfyNightWeatherCompat", "comfyNightIndoors", "comfyNightKeepSpells",
 	             "comfyNightStrength", "comfyNightDusk", "comfyNightDawn", "comfyNightFade" } },
 	{ "Clouds", {} },
+	{ "Nature", { "comfyClimate", "comfyClimateStrength", "comfyClimateCoast",
+	              "comfyWind", "comfyWindStrength", "comfyWindGusts", "comfyWindStorms",
+	              "comfyZoneWater", "comfyZoneWaterStrength", "comfyZoneWaves", "comfyZoneClouds", "comfyZoneWind", "comfyZoneGrade", "comfyZoneGradeStrength",
+	              "comfyTrees", "comfyTreeSway", "comfyBushSway", "comfyLeafFlutter", "comfyLeafContact", "comfyLeaves", "comfyLeafFill",
+	              "comfyCloudShade", "comfyCloudShadeStrength", "comfyFarHaze", "comfyFarHazeStrength",
+	              "comfyWetGround", "comfyWetness", "comfyPuddles", "comfyWetLights",
+	              "comfyDaylight", "comfyDaylightStrength" } },
 	{ "Color", { "comfyColor", "comfyDaySaturation", "comfyNightSaturation", "comfyGameGlow" } },
 	{ "Grass", { "comfyGrass", "comfyGrassWind", "comfyGrassSpeed", "comfyGrassWaveLength", "comfyGrassWindDir",
 	             "comfyGrassLean", "comfyGrassParting", "comfyGrassPartingRadius", "frillDensity" } },
-	{ "Water", { "comfyWater", "comfyWaterZoneSaturation", "comfyWaterSplit", "comfyWaterSeaR", "comfyWaterSeaG", "comfyWaterSeaB", "comfyWaterLakeR", "comfyWaterLakeG", "comfyWaterLakeB", "comfyWaterSunset", "comfyWaterBright", "comfyWaterClarity", "comfyWaterReflect", "comfyWaterObjects", "comfyWaterObjectsReach", "comfyWaterBend", "comfyWaterCover", "comfyWaterFoam", "comfyWaterFoamDrawn", "comfyWaterFoamSize", "comfyWaterFoamReach", "comfyWaterFoamEdge", "comfyWaterWakeFoam", "comfyWaterShipWake", "comfyWaterShipForward", "comfyWaterShipDepth", "comfyWaterLakeSwash", "comfyWaterLakeFoam", "comfyWaterLakeWaves", "comfyWaterRain", "comfyWaterObjectFoam", "comfyWaterObjectFoamWidth", "comfyWaterOpenFoam", "comfyWaterOpenFoamAmount", "comfyWaterSwash", "comfyWaterSwashHeight", "comfyWaterSwashLength", "comfyWaterSwashSpeed", "comfyWaterWetSand", "comfyWaterWetSandDistance", "comfyWaterWake", "comfyWaterRippleDepth", "comfyWaterRippleMoving", "comfyWaterRippleSpread", "comfyWaterRippleSpreadMoving", "comfyWaterJumpRipple",
+	{ "Water", { "comfyWater", "comfyNaturalWater", "comfyRealRipples", "comfyUnderwater", "comfyUnderwaterStrength", "comfyUnderwaterCaustics",
+	             "comfyWaterZoneSaturation", "comfyWaterSplit", "comfyWaterSeaR", "comfyWaterSeaG", "comfyWaterSeaB", "comfyWaterLakeR", "comfyWaterLakeG", "comfyWaterLakeB", "comfyWaterSunset", "comfyWaterBright", "comfyWaterClarity", "comfyWaterReflect", "comfyWaterObjects", "comfyWaterObjectsReach", "comfyWaterBend", "comfyWaterCover", "comfyWaterFoam", "comfyWaterFoamDrawn", "comfyWaterFoamSize", "comfyWaterFoamReach", "comfyWaterFoamEdge", "comfyWaterWakeFoam", "comfyWaterShipWake", "comfyWaterShipForward", "comfyWaterShipDepth", "comfyWaterLakeSwash", "comfyWaterLakeFoam", "comfyWaterLakeWaves", "comfyWaterRain", "comfyWaterObjectFoam", "comfyWaterObjectFoamWidth", "comfyWaterOpenFoam", "comfyWaterOpenFoamAmount", "comfyWaterSwash", "comfyWaterSwashHeight", "comfyWaterSwashLength", "comfyWaterSwashSpeed", "comfyWaterWetSand", "comfyWaterWetSandDistance", "comfyWaterWake", "comfyWaterRippleDepth", "comfyWaterRippleMoving", "comfyWaterRippleSpread", "comfyWaterRippleSpreadMoving", "comfyWaterJumpRipple",
 	             "comfyWaterEdge", "comfyWaterEdgeWidth",
 	             "comfyWaterGlint", "comfyWaterMoonGlint", "comfyWaterGlintSize",
 	             "comfyWaveHeight",
