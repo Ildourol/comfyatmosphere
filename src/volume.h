@@ -6,6 +6,8 @@
 #include <string>
 
 bool VolumeDraw(IDirect3DDevice9* dev);   // at the end of the world, after the shadow map; true if drawn
+bool VolumeDrawShade(IDirect3DDevice9* dev); // part 1: fog shade + sky light alone (spells drawn after)
+bool VolumeDrawLight(IDirect3DDevice9* dev); // part 2: sun's light in the fog alone (added after spells)
 void VolumeReset();                       // before Reset
 void VolumeDetach();                      // the hot reload: VolumeReset, and the noise array freed
 bool VolumeToggle();                         // true: now on

@@ -13,6 +13,7 @@ void               DepthWorldEnded(IDirect3DDevice9* dev, bool resolve);  // rem
                                                                           // resolve = resolve a multisampled one now
 IDirect3DTexture9* DepthSurfaceTexture(IDirect3DSurface9* surface);       // borrowed, single-sample only
 IDirect3DTexture9* DepthWorldTexture();                                   // the world's depth, readable; or null
+IDirect3DSurface9* DepthWorldSurface();                                   // the world's depth surface (AddRef'd); or null
 // A single-sample depth surface holding the bound depth as it stands: the bound one itself, or for a multisampled one
 // its texture, resolved now. Borrowed; null when the depth is not ours or the resolve failed.
 IDirect3DSurface9* DepthSingleSample(IDirect3DDevice9* dev);

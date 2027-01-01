@@ -169,7 +169,7 @@ namespace
                 kCloudEvolve, kCloudDetail,
                 kCloudLayer2, kCloudLayer2Cover, kCloudLayer3, kCloudLayer3Cover,
                 kCloudHideOriginal, kCloudDynamicSun, kCloudDayEnabled, kCloudColorSource,
-                kNightDarknessOn, kNightSky, kNightWeatherCompat, kNightIndoors,
+                kNightDarknessOn, kNightSky, kNightWeatherCompat, kNightIndoors, kNightKeepSpells,
                 kNightDusk, kNightDawn, kNightFade,
                 kShadowsTerrain, kShadowsBuildings, kShadowsTrees, kShadowsDoodads,
                 kBrazierLight, kCampfireLight, kCarriedLight,
@@ -407,6 +407,7 @@ namespace
         "comfyNightSky",
         "comfyNightWeatherCompat",
         "comfyNightIndoors",
+        "comfyNightKeepSpells",
         "comfyNightDusk",
         "comfyNightDawn",
         "comfyNightFade",
@@ -825,6 +826,7 @@ namespace
         case kNightSky:           snprintf(out, cap, "%.0f", s.night.sky * 100.0f); break;          // percent
         case kNightWeatherCompat: snprintf(out, cap, "%d", s.night.weatherCompat ? 1 : 0); break;
         case kNightIndoors:       snprintf(out, cap, "%d", s.night.indoors ? 1 : 0); break;
+        case kNightKeepSpells:    snprintf(out, cap, "%.0f", s.night.keepSpells); break;
         case kNightDusk:          snprintf(out, cap, "%.0f", s.night.dusk); break;                  // hour
         case kNightDawn:          snprintf(out, cap, "%.0f", s.night.dawn); break;                  // hour
         case kNightFade:          snprintf(out, cap, "%.0f", s.night.fade * 60.0f); break;          // minutes
@@ -1041,6 +1043,11 @@ namespace
         if (c[kNightSky].seen)       s.night.sky      = Clamp(c[kNightSky].value * 0.01f, 0.0f, 1.0f);
         if (c[kNightWeatherCompat].seen) s.night.weatherCompat = c[kNightWeatherCompat].value != 0.0f;
         if (c[kNightIndoors].seen)   s.night.indoors  = c[kNightIndoors].value != 0.0f;
+        if (c[kNightKeepSpells].seen)
+        {
+            s.night.keepSpells = Clamp(c[kNightKeepSpells].value, 0.0f, 100.0f);
+            s.spellabove.enabled = s.night.keepSpells > 0.0f;
+        }
         if (c[kNightDusk].seen)      s.night.dusk     = Clamp(c[kNightDusk].value, 0.0f, 24.0f);
         if (c[kNightDawn].seen)      s.night.dawn     = Clamp(c[kNightDawn].value, 0.0f, 24.0f);
         if (c[kNightFade].seen)      s.night.fade     = Clamp(c[kNightFade].value / 60.0f, 0.0f, 6.0f);

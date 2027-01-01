@@ -68,6 +68,7 @@ namespace
     bool  g_preferVk  = false;
     bool  g_logNext   = false;
     IDirect3DTexture9* g_worldTex = nullptr;   // not referenced separately: owned by g_swaps
+    IDirect3DSurface9* g_worldSurf = nullptr;  // AddRef'd world depth surface for spell layer (spells.cpp)
     Swap* g_scratchFrom = nullptr;              // the swap whose scratch is bound (DepthScratchBegin)
 
     // A client surface that could not be swapped, so it is not tried (and logged) again at every
@@ -109,6 +110,8 @@ namespace
                 }
                 if (g_worldTex == s.tex)
                     g_worldTex = nullptr;
+                if (g_worldSurf == s.Bound())
+                    SafeRelease(g_worldSurf);
                 SafeRelease(s.scratch);
                 SafeRelease(s.scratchTex);
                 SafeRelease(s.msaa);
@@ -191,6 +194,8 @@ namespace
             }
             if (g_worldTex == s->tex)
                 g_worldTex = nullptr;
+            if (g_worldSurf == s->Bound())
+                SafeRelease(g_worldSurf);
             SafeRelease(s->scratch);
             SafeRelease(s->scratchTex);
             SafeRelease(s->msaa);
@@ -408,6 +413,7 @@ IDirect3DSurface9* DepthSingleSample(IDirect3DDevice9* dev)
 void DepthWorldEnded(IDirect3DDevice9* dev, bool resolve)
 {
     g_worldTex = nullptr;
+    SafeRelease(g_worldSurf);
     IDirect3DSurface9* cur = nullptr;
     if (FAILED(dev->lpVtbl->GetDepthStencilSurface(dev, &cur)) || !cur)
     {
@@ -418,6 +424,11 @@ void DepthWorldEnded(IDirect3DDevice9* dev, bool resolve)
     for (int i = 0; i < g_swapCount; ++i)
         if (g_swaps[i].Bound() == cur)
             s = &g_swaps[i];
+    if (s)
+    {
+        g_worldSurf = s->Bound();
+        g_worldSurf->lpVtbl->AddRef(g_worldSurf);
+    }
     if (s && !s->msaa && !s->direct)
     {
         g_worldTex = s->tex;
@@ -572,6 +583,14 @@ IDirect3DTexture9* DepthWorldTexture()
     return g_cfg.depth.enabled ? g_worldTex : nullptr;
 }
 
+IDirect3DSurface9* DepthWorldSurface()
+{
+    if (!g_cfg.depth.enabled || !g_worldSurf)
+        return nullptr;
+    g_worldSurf->lpVtbl->AddRef(g_worldSurf);
+    return g_worldSurf;
+}
+
 void DepthReset(IDirect3DDevice9* dev)
 {
     VkResolveReset();
@@ -598,6 +617,7 @@ void DepthReset(IDirect3DDevice9* dev)
     g_checked = g_supported = false;
     g_swapCount = 0;
     g_worldTex  = nullptr;
+    SafeRelease(g_worldSurf);
     g_refused = nullptr;
     g_refusedW = g_refusedH = 0;
     g_refusedMs = D3DMULTISAMPLE_NONE;

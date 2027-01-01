@@ -40,6 +40,8 @@
 #include "lights.h"
 #include "lampglow.h"
 #include "lamps.h"
+#include "spellabove.h"
+#include "spells.h"
 #include "spells_light.h"
 #include "rays.h"
 #include "shadercache.h"
@@ -623,6 +625,30 @@ namespace
     SetLightFn      g_oSetLight      = nullptr;
     LightEnableFn   g_oLightEnable   = nullptr;
 
+    // State hooks mirrored into the spell layer shadow (spellabove.cpp).
+    using SetTexFn       = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, IDirect3DBaseTexture9*);
+    using SetTSSFn       = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, D3DTEXTURESTAGESTATETYPE, DWORD);
+    using SetSampFn      = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, D3DSAMPLERSTATETYPE, DWORD);
+    using SetFVFFn       = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD);
+    using SetDeclFn      = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, IDirect3DVertexDeclaration9*);
+    using SetPSConstFFn  = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, const float*, UINT);
+    using SetStreamFn    = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, IDirect3DVertexBuffer9*, UINT, UINT);
+    using SetIndicesFn   = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, IDirect3DIndexBuffer9*);
+    using SetVpFn        = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, const D3DVIEWPORT9*);
+    using MulTransformFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DTRANSFORMSTATETYPE, const D3DMATRIX*);
+    using SBApplyFn      = HRESULT(STDMETHODCALLTYPE*)(IDirect3DStateBlock9*);
+    SetTexFn        g_oSetTex        = nullptr;
+    SetTSSFn        g_oSetTSS        = nullptr;
+    SetSampFn       g_oSetSamp       = nullptr;
+    SetFVFFn        g_oSetFVF        = nullptr;
+    SetDeclFn       g_oSetDecl       = nullptr;
+    SetPSConstFFn   g_oSetPSConstF   = nullptr;
+    SetStreamFn     g_oSetStream     = nullptr;
+    SetIndicesFn    g_oSetIndices    = nullptr;
+    SetVpFn         g_oSetVp         = nullptr;
+    MulTransformFn  g_oMulTransform  = nullptr;
+    SBApplyFn       g_oSBApply       = nullptr;
+
     using SetRTFn       = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, IDirect3DSurface9*);
     using StretchRectFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, IDirect3DSurface9*, const RECT*,
                                                       IDirect3DSurface9*, const RECT*, D3DTEXTUREFILTERTYPE);
@@ -688,8 +714,12 @@ namespace
     HRESULT STDMETHODCALLTYPE hkSetVertexShaderConstantF(IDirect3DDevice9* dev, UINT reg, const float* data,
                                                          UINT count)
     {
-        if (g_detached.load(std::memory_order_acquire) || g_inPass || g_waitForPresent)
-            return g_oSetVSConstF(dev, reg, data, count);   // our own passes, detached, or restarting: no fog remap, no recording
+        if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
+            return g_oSetVSConstF(dev, reg, data, count);
+        SpellAboveShadowVSConst(reg, data, count);
+        if (g_inPass)
+            return g_oSetVSConstF(dev, reg, data, count);
+        SpellsNoteConstants(reg + count);   // our own passes, detached, or restarting: no fog remap, no recording
         RecordConstants(reg, data, count);
         GrassConstants(reg, data, count);   // the client's values, put back after each grass draw
         LampsConstants(reg, data, count);
@@ -853,6 +883,30 @@ namespace
     // drawn here, it went through the client's Full Screen Glow, which blooms a small copy of the screen,
     // and the light through the leaves was too fine for it. The bloom came out different at every step, and
     // the pattern of light through a tree re-formed as you walked.
+    bool g_earlyDone = false;   // true when shade/night ran at world end and light waits for FireRays
+    bool EarlyPasses()
+    {
+        return g_cfg.master && g_cfg.spellsOnTop && g_cfg.spellabove.enabled && VolumeActive() &&
+               !g_cfg.sunShadows.debug && !g_cfg.volume.debug &&
+               !(g_cfg.fog.enabled && g_cfg.fog.debug) && !g_cfg.lamps.debug;
+    }
+    void FlushSpells(IDirect3DDevice9* dev, SpellFlush why)
+    {
+        if (!SpellsPending())
+            return;
+        if (g_probe.active)
+            Log("  [draw %4u] SPELLS FLUSH  %u held draws drawn, cause %d", g_probe.draws, SpellsPendingCount(),
+                static_cast<int>(why));
+        const bool was = g_inPass;
+        g_inPass = true;
+        SpellsFlush(dev, why);
+        g_inPass = was;
+    }
+    bool HoldsSpells(IDirect3DDevice9* dev)
+    {
+        return !g_inPass && !g_skyPhase && !g_worldEnded && g_lastPersp && EarlyPasses() && SpellsIsAdditive(dev);
+    }
+
     void WorldEnded(IDirect3DDevice9* dev, const char* why)
     {
         if (g_worldEnded)
@@ -937,6 +991,42 @@ namespace
             ShadowNoReplay();        // so the cost report does not keep showing the last one
         }
         LampsWorldEnded();
+        g_earlyDone = false;
+        if (g_volumePending && EarlyPasses())
+        {
+            D3DVIEWPORT9 oldVp = {};
+            const bool haveVp = SUCCEEDED(dev->lpVtbl->GetViewport(dev, &oldVp));
+            IDirect3DSurface9* rt = nullptr;
+            dev->lpVtbl->GetRenderTarget(dev, 0, &rt);
+            if (rt)
+            {
+                D3DSURFACE_DESC rd = {};
+                rt->lpVtbl->GetDesc(rt, &rd);
+                const D3DVIEWPORT9 full = { 0, 0, rd.Width, rd.Height, 0.0f, 1.0f };
+                dev->lpVtbl->SetViewport(dev, &full);
+                rt->lpVtbl->Release(rt);
+            }
+            BenchSectionBegin(dev, kBenchSunShadows);
+            const bool shaded = SunShadowsDraw(dev);
+            BenchSectionEnd(dev, kBenchSunShadows, shaded);
+            BenchSectionBegin(dev, kBenchVolume);
+            const bool fogged = VolumeDrawShade(dev);
+            BenchSectionEnd(dev, kBenchVolume, fogged);
+            BenchSectionBegin(dev, kBenchLamps);
+            const bool lamps = LampGlowDraw(dev);
+            BenchSectionEnd(dev, kBenchLamps, lamps);
+            if (haveVp)
+                dev->lpVtbl->SetViewport(dev, &oldVp);
+            g_earlyDone = true;
+            static unsigned earlyLogged = 0;
+            if (earlyLogged < 3)
+            {
+                ++earlyLogged;
+                Log("spells: early passes at world end (%s): sun shadows %d, fog shade %d, lamps/darkness %d",
+                    why, shaded ? 1 : 0, fogged ? 1 : 0, lamps ? 1 : 0);
+            }
+        }
+        FlushSpells(dev, kSpellsAtWorldEnd);
         g_inPass = false;
         if (g_probe.active)
         {
@@ -994,20 +1084,29 @@ namespace
             // The light first: the rays streak what is bright on screen, and the light was part of that
             // when it was drawn with the world.
             g_volumePending = false;
-            // The shade first: it darkens surfaces, and the light in the air goes over it.
-            BenchSectionBegin(dev, kBenchSunShadows);
-            const bool shaded = SunShadowsDraw(dev);
-            // A sun shadow debug view is shown alone: fog, light and lamps drawn over it made every
-            // object a grey shape by its depth, which read as part of the view.
-            const bool shadowDebug = shaded && g_cfg.sunShadows.debug != 0;
-            BenchSectionEnd(dev, kBenchSunShadows, shaded);
-            BenchSectionBegin(dev, kBenchVolume);
-            const bool drawn = !shadowDebug && VolumeDraw(dev);
-            BenchSectionEnd(dev, kBenchVolume, drawn);
-            // The fog around lamps, which reads the same depth and camera, and draws at night too.
-            BenchSectionBegin(dev, kBenchLamps);
-            const bool lamps = !shadowDebug && LampGlowDraw(dev);
-            BenchSectionEnd(dev, kBenchLamps, lamps);
+            if (g_earlyDone)
+            {
+                BenchSectionBegin(dev, kBenchVolume);
+                const bool drawn = VolumeDrawLight(dev);
+                BenchSectionEnd(dev, kBenchVolume, drawn);
+            }
+            else
+            {
+                // The shade first: it darkens surfaces, and the light in the air goes over it.
+                BenchSectionBegin(dev, kBenchSunShadows);
+                const bool shaded = SunShadowsDraw(dev);
+                // A sun shadow debug view is shown alone: fog, light and lamps drawn over it made every
+                // object a grey shape by its depth, which read as part of the view.
+                const bool shadowDebug = shaded && g_cfg.sunShadows.debug != 0;
+                BenchSectionEnd(dev, kBenchSunShadows, shaded);
+                BenchSectionBegin(dev, kBenchVolume);
+                const bool drawn = !shadowDebug && VolumeDraw(dev);
+                BenchSectionEnd(dev, kBenchVolume, drawn);
+                // The fog around lamps, which reads the same depth and camera, and draws at night too.
+                BenchSectionBegin(dev, kBenchLamps);
+                const bool lamps = !shadowDebug && LampGlowDraw(dev);
+                BenchSectionEnd(dev, kBenchLamps, lamps);
+            }
         }
         BenchSectionBegin(dev, kBenchRays);
         const bool ran = RaysBeforeUI(dev);
@@ -1336,6 +1435,9 @@ namespace
         BenchReset();
         LampsReset();
         LampGlowReset();
+        SpellAboveReset();
+        SpellsDrop();
+        SpellAboveShadowInvalidate(3);
         SunShadowsReset();
         BodyMaskReset();
         TerrainShadeReset();
@@ -1468,6 +1570,8 @@ namespace
         if (g_detached.load(std::memory_order_acquire))
             return g_oSetDS(dev, s);
         CheckDevice(dev);
+        if (!g_inPass && !g_waitForPresent)
+            FlushSpells(dev, kSpellsTarget);
         return g_oSetDS(dev, (g_inPass || g_waitForPresent) ? s : DepthSubstitute(dev, s));
     }
 
@@ -1550,6 +1654,9 @@ namespace
         BenchReset();
         LampsReset();
         LampGlowReset();
+        SpellAboveReset();
+        SpellsDrop();
+        SpellAboveShadowInvalidate(3);
         SunShadowsReset();
         BodyMaskReset();
         TerrainShadeReset();
@@ -1638,6 +1745,7 @@ namespace
             ++g_placeNoWorld;
         if (g_raysArmed)
             FireRays(dev, "at Present (no UI draw followed)");
+        FlushSpells(dev, kSpellsOther);
         g_inPass = true;
         // Fallback composite if world-space text was captured but FireRays did not run before Present
         // (e.g. [rays] placement == 1 or no world->UI transition armed the rays), before clearing for next frame.
@@ -1739,6 +1847,9 @@ namespace
         g_skySunSeen = false;
         g_skyGradSeen = false;
         g_cloudsDone = false;
+        g_earlyDone = false;
+        SpellAboveFrameBegin();
+        SpellsFrameEnd();
         SunFrameStart();
 
         PollIniChanges();
@@ -1880,6 +1991,7 @@ namespace
     {
         if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
             return g_oSetRS(dev, st, value);
+        SpellAboveShadowRS(st, value);
         switch (st)
         {
         case D3DRS_FOGSTART:
@@ -1964,6 +2076,7 @@ namespace
         CheckDevice(dev);
         if (g_inPass || g_waitForPresent)
             return g_oSetTransform(dev, st, m);   // our passes' own transforms or restarting: not the client's camera
+        SpellAboveShadowTransform(st, m);
         SunSetTransform(st, m);
         if (st == D3DTS_WORLD && m)
             g_world = *m;
@@ -2020,6 +2133,7 @@ namespace
                     sh = GameGlowSwap(dev, sh, GameGlowScale());
             }
         }
+        SpellAboveShadowPS(sh);
         return g_oSetPS(dev, sh);
     }
 
@@ -2058,6 +2172,7 @@ namespace
             return g_oSetVS(dev, sh);
         g_vshader = sh;
         DumpShader(sh);
+        SpellAboveShadowVS(sh);
         return g_oSetVS(dev, sh);
     }
 
@@ -2503,6 +2618,8 @@ namespace
                 WorldEnded(dev, "render target switch");
             if (cur) cur->lpVtbl->Release(cur);
         }
+        if (!g_inPass)
+            FlushSpells(dev, kSpellsTarget);
         if (g_probe.active && !g_inPass)
             Log("  [draw %4u] SetRenderTarget %u -> %p", g_probe.draws, idx, s);
         return g_oSetRT(dev, idx, s);
@@ -2543,6 +2660,8 @@ namespace
                 WorldEnded(dev, "world copied out");
             if (cur) cur->lpVtbl->Release(cur);
         }
+        if (!g_inPass)
+            FlushSpells(dev, kSpellsOther);
         return g_oStretchRect(dev, src, sr, dst, dr, f);
     }
 
@@ -2687,6 +2806,7 @@ namespace
             return g_oSetLight(dev, index, light);
         if (!g_inPass && !g_waitForPresent)
             LampsSetLight(index, light, !g_worldEnded);
+        SpellAboveShadowLight(index, light);
         return g_oSetLight(dev, index, light);
     }
 
@@ -2696,7 +2816,97 @@ namespace
             return g_oLightEnable(dev, index, on);
         if (!g_inPass && !g_waitForPresent)
             LampsLightEnable(index, on);
+        SpellAboveShadowLightEnable(index, on);
         return g_oLightEnable(dev, index, on);
+    }
+
+    HRESULT STDMETHODCALLTYPE hkSetTexture(IDirect3DDevice9* dev, DWORD stage, IDirect3DBaseTexture9* tex)
+    {
+        if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
+            return g_oSetTex(dev, stage, tex);
+        SpellAboveShadowTexture(stage, tex);
+        return g_oSetTex(dev, stage, tex);
+    }
+
+    HRESULT STDMETHODCALLTYPE hkSetTextureStageState(IDirect3DDevice9* dev, DWORD stage, D3DTEXTURESTAGESTATETYPE st,
+                                                     DWORD value)
+    {
+        if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
+            return g_oSetTSS(dev, stage, st, value);
+        SpellAboveShadowTSS(stage, st, value);
+        return g_oSetTSS(dev, stage, st, value);
+    }
+
+    HRESULT STDMETHODCALLTYPE hkSetSamplerState(IDirect3DDevice9* dev, DWORD stage, D3DSAMPLERSTATETYPE st, DWORD value)
+    {
+        if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
+            return g_oSetSamp(dev, stage, st, value);
+        SpellAboveShadowSamp(stage, st, value);
+        return g_oSetSamp(dev, stage, st, value);
+    }
+
+    HRESULT STDMETHODCALLTYPE hkSetFVF(IDirect3DDevice9* dev, DWORD fvf)
+    {
+        if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
+            return g_oSetFVF(dev, fvf);
+        SpellAboveShadowFVF(fvf);
+        return g_oSetFVF(dev, fvf);
+    }
+
+    HRESULT STDMETHODCALLTYPE hkSetVertexDeclaration(IDirect3DDevice9* dev, IDirect3DVertexDeclaration9* decl)
+    {
+        if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
+            return g_oSetDecl(dev, decl);
+        SpellAboveShadowDecl(decl);
+        return g_oSetDecl(dev, decl);
+    }
+
+    HRESULT STDMETHODCALLTYPE hkSetPixelShaderConstantF(IDirect3DDevice9* dev, UINT reg, const float* data, UINT count)
+    {
+        if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
+            return g_oSetPSConstF(dev, reg, data, count);
+        SpellAboveShadowPSConst(reg, data, count);
+        return g_oSetPSConstF(dev, reg, data, count);
+    }
+
+    HRESULT STDMETHODCALLTYPE hkSetStreamSource(IDirect3DDevice9* dev, UINT slot, IDirect3DVertexBuffer9* vb,
+                                                UINT offset, UINT stride)
+    {
+        if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
+            return g_oSetStream(dev, slot, vb, offset, stride);
+        SpellAboveShadowStream(slot, vb, offset, stride);
+        return g_oSetStream(dev, slot, vb, offset, stride);
+    }
+
+    HRESULT STDMETHODCALLTYPE hkSetIndices(IDirect3DDevice9* dev, IDirect3DIndexBuffer9* ib)
+    {
+        if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
+            return g_oSetIndices(dev, ib);
+        SpellAboveShadowIndices(ib);
+        return g_oSetIndices(dev, ib);
+    }
+
+    HRESULT STDMETHODCALLTYPE hkSetViewport(IDirect3DDevice9* dev, const D3DVIEWPORT9* vp)
+    {
+        if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
+            return g_oSetVp(dev, vp);
+        SpellAboveShadowViewport(vp);
+        return g_oSetVp(dev, vp);
+    }
+
+    HRESULT STDMETHODCALLTYPE hkMultiplyTransform(IDirect3DDevice9* dev, D3DTRANSFORMSTATETYPE st, const D3DMATRIX* m)
+    {
+        if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
+            return g_oMulTransform(dev, st, m);
+        SpellAboveShadowResyncTransforms(dev);
+        return g_oMulTransform(dev, st, m);
+    }
+
+    HRESULT STDMETHODCALLTYPE hkStateBlockApply(IDirect3DStateBlock9* sb)
+    {
+        if (!g_detached.load(std::memory_order_acquire))
+            SpellAboveShadowInvalidate(1);
+        return g_oSBApply(sb);
     }
 
     void NoteLampDraw(IDirect3DDevice9* dev, bool indexed, UINT first, UINT nv, const void* up = nullptr,
@@ -3195,6 +3405,18 @@ namespace
                 Log("  [draw %4u] RAIN CLOUDS    left out ([sky] hideRainClouds, %u triangles)", g_probe.draws, pc);
             return S_OK;
         }
+        if (HoldsSpells(dev))
+        {
+            g_inPass = true;
+            const bool held = SpellsHoldDraw(dev, prim, sv, pc);
+            g_inPass = false;
+            if (held)
+            {
+                if (g_probe.active)
+                    Log("  [draw %4u] HELD Draw          prims=%u verts=%u", g_probe.draws, pc, VertsForPrims(prim, pc));
+                return S_OK;
+            }
+        }
         if (!g_hookTiming)
             return g_oDrawPrim(dev, prim, sv, pc);
         const unsigned long long t = __rdtsc();
@@ -3445,7 +3667,7 @@ namespace
     // kCityWater (2026-10-03): water in a building, Stormwind's canals: vertex format 0x152, grids of 192 to 288
     // vertices, through another pixel shader, blended, depth writes off. The same draws carry a building's
     // lava and slime, so its texture has to look like water.
-    enum LiquidKind { kNotLiquid, kLiquidOther, kWater, kCityWater };
+    enum LiquidKind { kNotLiquid, kLiquidOther, kWater, kCityWater, kClientWater };
 
     // The map's water by its form: a blended grid of 81 points, vertex format 0x212.
     bool IsWaterGrid(IDirect3DDevice9* dev, UINT nv)
@@ -3599,6 +3821,14 @@ namespace
                     }
                     return kWater;
                 }
+            }
+            if (fvf == 0x152 && nv >= 64 && blend && !zwrite)
+            {
+                DWORD src = 0, dst = 0;
+                dev->lpVtbl->GetRenderState(dev, D3DRS_SRCBLEND, &src);
+                dev->lpVtbl->GetRenderState(dev, D3DRS_DESTBLEND, &dst);
+                if (dst != D3DBLEND_ONE && dst != D3DBLEND_ZERO)
+                    return kClientWater;
             }
             if (g_probe.active && (fvf == 0x212 || fvf == 0x152))
             {
@@ -3911,6 +4141,8 @@ namespace
                 haveLiquid = true;
                 liquidCounted = true;
             }
+            if (cachedLiquid == kClientWater)
+                FlushSpells(dev, kSpellsWater);
             if (cachedLiquid != kWater && cachedLiquid != kCityWater)
                 RecordDraw(dev, true, prim, bvi, mvi, nv, si, pc);
         }
@@ -3992,6 +4224,8 @@ namespace
             }
             if (isWater)
             {
+                // Flush held additive draws before water so fountain/basin sprays stay underneath it.
+                FlushSpells(dev, kSpellsWater);
                 // The foam (water.cpp): the depth under the water is copied before the first draw, and the foam
                 // drawn over each chunk after the client's.
                 const unsigned long long w0 = g_hookTiming ? __rdtsc() : 0;
@@ -4030,6 +4264,14 @@ namespace
         }
         if (!g_cfg.lamps.terrainLights && g_cfg.master && !g_inPass && !g_skyPhase && !g_worldEnded && !g_vshader)
             return FwdIdxNoLocalLights(dev, prim, bvi, mvi, nv, si, pc);
+        if (HoldsSpells(dev))
+        {
+            g_inPass = true;
+            const bool held = SpellsHoldIdx(dev, prim, bvi, mvi, nv, si, pc);
+            g_inPass = false;
+            if (held)
+                return S_OK;
+        }
         return FwdIdx(dev, prim, bvi, mvi, nv, si, pc);
     }
 
@@ -4048,6 +4290,14 @@ namespace
             CaptureText(dev, true, false, true, prim, 0, 0, 0, 0, pc, data, stride, nullptr, D3DFMT_UNKNOWN))
             return S_OK;
         CountDraw(dev, "DrawPrimitiveUP", prim, pc, false, 0, VertsForPrims(prim, pc), data);
+        if (HoldsSpells(dev))
+        {
+            g_inPass = true;
+            const bool held = SpellsHoldUP(dev, prim, pc, VertsForPrims(prim, pc), data, stride);
+            g_inPass = false;
+            if (held)
+                return S_OK;
+        }
         return g_oDrawPrimUP(dev, prim, pc, data, stride);
     }
 
@@ -4067,6 +4317,14 @@ namespace
             CaptureText(dev, true, true, true, prim, 0, mvi, nv, 0, pc, data, stride, idx, fmt))
             return S_OK;
         CountDraw(dev, "DrawIndexedUP", prim, pc, true, 0, nv, data);
+        if (HoldsSpells(dev))
+        {
+            g_inPass = true;
+            const bool held = SpellsHoldIdxUP(dev, prim, mvi, nv, pc, idx, fmt, data, stride);
+            g_inPass = false;
+            if (held)
+                return S_OK;
+        }
         return g_oDrawIdxPrimUP(dev, prim, mvi, nv, pc, idx, fmt, data, stride);
     }
 
@@ -4128,15 +4386,41 @@ namespace
             HookSlot(reinterpret_cast<void**>(&v->DrawPrimitive),          &hkDrawPrimitive,          reinterpret_cast<void**>(&g_oDrawPrim))      &&
             HookSlot(reinterpret_cast<void**>(&v->DrawIndexedPrimitive),   &hkDrawIndexedPrimitive,   reinterpret_cast<void**>(&g_oDrawIdxPrim))   &&
             HookSlot(reinterpret_cast<void**>(&v->DrawPrimitiveUP),        &hkDrawPrimitiveUP,        reinterpret_cast<void**>(&g_oDrawPrimUP))    &&
-            HookSlot(reinterpret_cast<void**>(&v->DrawIndexedPrimitiveUP), &hkDrawIndexedPrimitiveUP, reinterpret_cast<void**>(&g_oDrawIdxPrimUP));
+            HookSlot(reinterpret_cast<void**>(&v->DrawIndexedPrimitiveUP), &hkDrawIndexedPrimitiveUP, reinterpret_cast<void**>(&g_oDrawIdxPrimUP)) &&
+            HookSlot(reinterpret_cast<void**>(&v->SetTexture),             &hkSetTexture,             reinterpret_cast<void**>(&g_oSetTex))        &&
+            HookSlot(reinterpret_cast<void**>(&v->SetTextureStageState),   &hkSetTextureStageState,   reinterpret_cast<void**>(&g_oSetTSS))        &&
+            HookSlot(reinterpret_cast<void**>(&v->SetSamplerState),        &hkSetSamplerState,        reinterpret_cast<void**>(&g_oSetSamp))       &&
+            HookSlot(reinterpret_cast<void**>(&v->SetFVF),                 &hkSetFVF,                 reinterpret_cast<void**>(&g_oSetFVF))        &&
+            HookSlot(reinterpret_cast<void**>(&v->SetVertexDeclaration),   &hkSetVertexDeclaration,   reinterpret_cast<void**>(&g_oSetDecl))       &&
+            HookSlot(reinterpret_cast<void**>(&v->SetPixelShaderConstantF), &hkSetPixelShaderConstantF, reinterpret_cast<void**>(&g_oSetPSConstF)) &&
+            HookSlot(reinterpret_cast<void**>(&v->SetStreamSource),        &hkSetStreamSource,        reinterpret_cast<void**>(&g_oSetStream))     &&
+            HookSlot(reinterpret_cast<void**>(&v->SetIndices),             &hkSetIndices,             reinterpret_cast<void**>(&g_oSetIndices))    &&
+            HookSlot(reinterpret_cast<void**>(&v->SetViewport),            &hkSetViewport,            reinterpret_cast<void**>(&g_oSetVp))         &&
+            HookSlot(reinterpret_cast<void**>(&v->MultiplyTransform),      &hkMultiplyTransform,      reinterpret_cast<void**>(&g_oMulTransform));
 
         Log("device %s (vtable %p, SetRenderState orig=%p)", ok ? "hooked" : "HOOK FAILED", v, g_oSetRS);
         if (ok)
         {
             GrassAttach({ g_oDrawPrim, g_oDrawIdxPrim, g_oSetVS, g_oSetVSConstF });
+            SpellsAttach({ g_oDrawPrim, g_oDrawIdxPrim, g_oDrawPrimUP, g_oDrawIdxPrimUP });
             TextProtectionAttach({ g_oDrawPrim, g_oDrawIdxPrim, g_oDrawPrimUP, g_oDrawIdxPrimUP });
             TimeAttach();
         }
+    }
+
+    void PatchStateBlockVtable(IDirect3DDevice9* dev)
+    {
+        IDirect3DStateBlock9* sb = nullptr;
+        if (FAILED(dev->lpVtbl->CreateStateBlock(dev, D3DSBT_ALL, &sb)) || !sb)
+        {
+            Log("state block vtable: CreateStateBlock failed, spell shadow will not observe Apply");
+            return;
+        }
+        auto* sv = const_cast<IDirect3DStateBlock9Vtbl*>(sb->lpVtbl);
+        const bool ok = HookSlot(reinterpret_cast<void**>(&sv->Apply), &hkStateBlockApply,
+                                 reinterpret_cast<void**>(&g_oSBApply));
+        Log("state block vtable %s (Apply orig=%p)", ok ? "hooked" : "HOOK FAILED", g_oSBApply);
+        sb->lpVtbl->Release(sb);
     }
 
     using Direct3DCreate9Fn = IDirect3D9*(WINAPI*)(UINT);
@@ -4150,6 +4434,18 @@ namespace
 
     // A write into a buffer a held water chunk reads (water.cpp, WaterPendingUses): the held chunks are drawn first.
     // Turning the camera, the client writes the chunks coming into view into its shared water buffers.
+    template <typename Buffer> void FlushSpellsBefore(Buffer* self, DWORD flags)
+    {
+        if ((flags & (D3DLOCK_READONLY | D3DLOCK_NOOVERWRITE)) || g_inPass || !SpellsPending() || !SpellsPendingUses(self))
+            return;
+        IDirect3DDevice9* dev = nullptr;
+        if (SUCCEEDED(self->lpVtbl->GetDevice(self, &dev)) && dev)
+        {
+            FlushSpells(dev, kSpellsBufferWrite);
+            dev->lpVtbl->Release(dev);
+        }
+    }
+
     template <typename Buffer> void FlushWaterBefore(Buffer* self, DWORD flags)
     {
         if ((flags & D3DLOCK_READONLY) || g_inPass || !WaterPending() || !WaterPendingUses(self))
@@ -4169,6 +4465,7 @@ namespace
         if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
             return g_oLockVB(self, offset, size, data, flags);
         FlushWaterBefore(self, flags);
+        FlushSpellsBefore(self, flags);
         if (!(flags & D3DLOCK_READONLY))
             ShadowNoteBufferWrite(self, offset, size);
         const unsigned long long t = BenchTiming() ? __rdtsc() : 0;
@@ -4183,6 +4480,7 @@ namespace
         if (g_detached.load(std::memory_order_acquire) || g_waitForPresent)
             return g_oLockIB(self, offset, size, data, flags);
         FlushWaterBefore(self, flags);
+        FlushSpellsBefore(self, flags);
         if (!(flags & D3DLOCK_READONLY))
             ShadowNoteBufferWrite(self, offset, size);
         const unsigned long long t = BenchTiming() ? __rdtsc() : 0;
@@ -4376,6 +4674,7 @@ namespace
         auto* v = const_cast<IDirect3DDevice9Vtbl*>(probe->lpVtbl);
         auto* factory = const_cast<IDirect3D9Vtbl*>(d3d->lpVtbl);
         PatchBufferVtables(probe);
+        PatchStateBlockVtable(probe);
 
         WaitForComfygrass(v);
         PatchVtable(v);
@@ -4619,4 +4918,42 @@ BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID)
         }
     }
     return TRUE;
+}
+
+HRESULT SpellAboveRawDrawPrim(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT startVertex, UINT primCount)
+{
+    return g_oDrawPrim(dev, prim, startVertex, primCount);
+}
+
+HRESULT SpellAboveRawDrawIdxPrim(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, INT baseVertex, UINT minIndex,
+                                 UINT numVertices, UINT startIndex, UINT primCount)
+{
+    return g_oDrawIdxPrim(dev, prim, baseVertex, minIndex, numVertices, startIndex, primCount);
+}
+
+HRESULT SpellAboveRawDrawUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT primCount, const void* verts, UINT stride)
+{
+    return g_oDrawPrimUP(dev, prim, primCount, verts, stride);
+}
+
+HRESULT SpellAboveRawDrawIdxUP(IDirect3DDevice9* dev, D3DPRIMITIVETYPE prim, UINT minVertex, UINT numVertices,
+                               UINT primCount, const void* indices, D3DFORMAT indexFmt, const void* verts, UINT stride)
+{
+    return g_oDrawIdxPrimUP(dev, prim, minVertex, numVertices, primCount, indices, indexFmt, verts, stride);
+}
+
+HRESULT SpellAboveRawSetRT(IDirect3DDevice9* dev, DWORD index, IDirect3DSurface9* surface)
+{
+    return g_oSetRT(dev, index, surface);
+}
+
+HRESULT SpellAboveRawSetDS(IDirect3DDevice9* dev, IDirect3DSurface9* surface)
+{
+    return g_oSetDS(dev, surface);
+}
+
+HRESULT SpellAboveRawStretchRect(IDirect3DDevice9* dev, IDirect3DSurface9* src, const RECT* srcRect,
+                                 IDirect3DSurface9* dst, const RECT* dstRect, D3DTEXTUREFILTERTYPE filter)
+{
+    return g_oStretchRect(dev, src, srcRect, dst, dstRect, filter);
 }

@@ -788,6 +788,8 @@ void LoadSettings(const wchar_t* ini)
     s.night.rain     = Clamp(GetF(kNight, L"rain",     s.night.rain,     ini), 0.0f, 1.0f);
     s.night.weatherCompat = GetB(kNight, L"weatherCompat", s.night.weatherCompat, ini);
     s.night.indoors  = GetB(kNight, L"indoors", s.night.indoors, ini);
+    s.night.keepSpells = Clamp(GetF(kNight, L"keepSpells", s.night.keepSpells, ini), 0.0f, 100.0f);
+    s.spellabove.enabled = s.night.keepSpells > 0.0f;
 
     s.colour.enabled = GetB(kColour, L"enabled", s.colour.enabled, ini);
     s.lighthouse.enabled = GetB(kLighthouse, L"enabled", s.lighthouse.enabled, ini);
@@ -901,6 +903,7 @@ void LoadSettings(const wchar_t* ini)
     s.scanKey     = GetI(kGeneral, L"scanKey",     s.scanKey,     ini);
     s.dayNightKey = GetI(kGeneral, L"dayNightKey", s.dayNightKey, ini);
     s.chainWaitMs = GetI(kGeneral, L"chainWaitMs", s.chainWaitMs, ini);
+    s.spellsOnTop = GetB(kGeneral, L"spellsOnTop", s.spellsOnTop, ini);
     s.minWorldDraws = GetI(kGeneral, L"minWorldDraws", s.minWorldDraws, ini);
 
     g_cfg = s;

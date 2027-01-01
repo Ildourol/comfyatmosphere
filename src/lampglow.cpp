@@ -272,6 +272,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR
     bool                    g_shadersTried = false;
     IDirect3DStateBlock9*   g_sb = nullptr;
     bool                    g_failed  = false;
+    bool                    g_drewNight = false;
     bool                    g_logNext = false;
 
     template <typename T> void SafeRelease(T*& p)
@@ -581,6 +582,7 @@ namespace
 
 bool LampGlowDraw(IDirect3DDevice9* dev)
 {
+    g_drewNight = false;
     const bool logThis = g_logNext;
     g_logNext = false;
     if (!LampGlowActive() || (g_cfg.shadow.debugSkip & 16))
@@ -639,6 +641,7 @@ bool LampGlowDraw(IDirect3DDevice9* dev)
     // alone, over black. Decoupled from VolumeLightActive(): uses depth and room-box, not the shadow map.
     float darkWorld[3] = { 1.0f, 1.0f, 1.0f }, darkSky[3] = { 1.0f, 1.0f, 1.0f }, darkRoom[12] = {};
     const bool dark = allowNight && !l.debug && NightDark(darkWorld, darkSky, cam, darkRoom);
+    g_drewNight = dark;
 
     const float scale = DayScale();
     // debug shows the same glow, over black, so its shape can be seen as it is drawn.
@@ -1247,6 +1250,11 @@ void LampGlowReset()
 void LampGlowProbe()
 {
     g_logNext = true;
+}
+
+bool LampGlowDrewNight()
+{
+    return g_drewNight;
 }
 
 // The shaders this pass compiles, as it compiles them, for the cache's worker (shadercache.cpp, 2026-10-06):

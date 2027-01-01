@@ -95,6 +95,21 @@ struct NightSettings
     float rain     = 0.3f;      // 0..1.0: how much darker again while it rains at night (Rain Darkness)
     bool  weatherCompat = true; // true = also use WeatherEffective() (rain/snow/sand) for night weather darkening
     bool  indoors  = false;     // true = darker inside buildings too
+    // Spell effects over night (spellabove.cpp): share of daytime spell brightness kept at night (0..100%).
+    float keepSpells = 0.0f;    // default 0 (off) keeps v0.21.0 baseline overhead; Medium/High/Ultra enable it
+};
+
+// Internal switches for the spell layer over night (spellabove.cpp).
+struct SpellAboveSettings
+{
+    bool enabled   = false;
+    bool ff        = true;    // fixed-function particles, ground fields, ribbons
+    bool models    = true;    // shader-drawn spell models
+    bool single    = true;    // client's draw held back so replay draws once
+    bool log       = false;
+    int  maxDraws  = 256;
+    int  maxModels = 256;
+    int  probe     = 0;
 };
 
 // Colour saturation by day and by night (grade.cpp, 2026-10-05). Between the two by [night] dusk, dawn and
@@ -911,6 +926,7 @@ struct Settings
     FogSettings  fog;
     SunSettings  sun;
     NightSettings night;
+    SpellAboveSettings spellabove;
     ColourSettings colour;
     AaSettings aa;
     LighthouseSettings lighthouse;
@@ -934,6 +950,7 @@ struct Settings
     int   scanKey     = VK_F12;     // with Ctrl: search memory for the game clock (read-only)
     int   dayNightKey = VK_END;     // with Ctrl: switch between [time] dayHour and nightHour
     int   chainWaitMs = 10000;      // how long to wait for an old comfygrass.dll to finish patching first
+    bool  spellsOnTop = true;       // hold additive draws over shadows/fog/night (spells.cpp)
     int   minWorldDraws = 16;       // world draws needed before a switch to 2D counts as the end of the
                                     // world (depth, shadows and volumetric light run there)
 };
