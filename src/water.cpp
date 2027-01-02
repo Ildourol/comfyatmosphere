@@ -3397,7 +3397,7 @@ float4 main(float2 uv : TEXCOORD0) : COLOR { return tex2D(z, uv).rrrr; }
         // The glow no longer tints the body, nor is the body mixed toward it at sunset: an orange glow mixed into teal
         // gave a muddy olive (the owner, 05:15 in Stormwind). The dusk's colour is the reflection's, which grows with
         // the sunset below; the body keeps its hue and darkens with the hour.
-        if (g_easedSkySet && luma(g_easedSky) > 0.005f)
+        if (w.skyFromGame && g_easedSkySet && luma(g_easedSky) > 0.005f)
         {
             static const float kRef[3] = { (kPalette[0][0] + kPalette[1][0]) * 0.5f, (kPalette[0][1] + kPalette[1][1]) * 0.5f,
                                            (kPalette[0][2] + kPalette[1][2]) * 0.5f };

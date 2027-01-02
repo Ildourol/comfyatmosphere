@@ -1102,11 +1102,21 @@ namespace
             s.night.keepSpells = Clamp(c[kNightKeepSpells].value, 0.0f, 100.0f);
             s.spellabove.enabled = s.night.keepSpells > 0.0f;
         }
-        // Enforce mutual exclusivity AFTER all overrides including kNightKeepSpells.
+        // Enforce mutual exclusivity AFTER all overrides including kNightKeepSpells (last writer wins via changeSeq).
         if (s.fog.spells && s.spellabove.enabled)
-            s.spellabove.enabled = false;
+        {
+            if (c[kNightKeepSpells].changeSeq > c[kNatSwSpellFog].changeSeq)
+                s.fog.spells = false;
+            else
+                s.spellabove.enabled = false;
+        }
         if (s.water.splitColour && s.zones.water)
-            s.zones.water = false;
+        {
+            if (c[kZoneWater].changeSeq > c[kWaterSplit].changeSeq)
+                s.water.splitColour = false;
+            else
+                s.zones.water = false;
+        }
         if (c[kNightDusk].seen)      s.night.dusk     = Clamp(c[kNightDusk].value, 0.0f, 24.0f);
         if (c[kNightDawn].seen)      s.night.dawn     = Clamp(c[kNightDawn].value, 0.0f, 24.0f);
         if (c[kNightFade].seen)      s.night.fade     = Clamp(c[kNightFade].value / 60.0f, 0.0f, 6.0f);
@@ -1211,7 +1221,7 @@ namespace
         if (c[kAaMode].seen)              s.aa.mode = static_cast<int>(Clamp(c[kAaMode].value, 0.0f, 2.0f) + 0.5f);
         if (c[kAaQuality].seen)           s.aa.quality = static_cast<int>(Clamp(c[kAaQuality].value, 1.0f, 3.0f) + 0.5f);
         if (c[kAaSharpen].seen)           s.aa.sharpen = Clamp(c[kAaSharpen].value * 0.01f, 0.0f, 1.0f);
-        if (c[kCloudStyle].seen)          s.clouds.style = static_cast<int>(Clamp(c[kCloudStyle].value, 0.0f, 1.0f) + 0.5f);
+        if (c[kCloudStyle].seen)          s.clouds.style = static_cast<int>(Clamp(c[kCloudStyle].value, 0.0f, 2.0f) + 0.5f);
         if (c[kCloudDome].seen)
         {
             s.clouds.dome = Clamp(c[kCloudDome].value * 0.01f, 0.0f, 2.0f);
@@ -1241,7 +1251,7 @@ namespace
             s.clouds.colorSource = static_cast<int>(Clamp(c[kCloudColorSource].value, 0.0f, 6.0f) + 0.5f);
         if (c[kCloudHideOriginal].seen) s.sky.hideOriginalClouds = (c[kCloudHideOriginal].value != 0.0f);
         if (c[kCloudDynamicSun].seen)   s.clouds.useDynamicSun = (c[kCloudDynamicSun].value != 0.0f);
-        if (s.clouds.style == 1 && c[kCloudDayEnabled].seen)
+        if (c[kCloudDayEnabled].seen)
         {
             const bool effectiveDayTrans = s.clouds.dayTransparency < 0
                 ? (s.clouds.style == 1)
@@ -1263,6 +1273,14 @@ namespace
             s.water.enabled = s.grass.enabled = s.sky.clouds = s.lighthouse.enabled = false;
             s.headlight.enabled = false;
             s.spells.enabled = false;
+            s.fog.spells = s.spellabove.enabled = false;
+            s.climate.enabled = false;
+            s.foliage.enabled = s.foliage.leaves = false;
+            s.land.shade = s.land.haze = s.land.wet = false;
+            s.daylight.enabled = false;
+            s.wind.enabled = false;
+            s.zones.water = s.zones.waves = s.zones.clouds = s.zones.grade = s.zones.wind = false;
+            s.water.natural = s.water.realRipples = s.water.underwater = false;
             s.aa.mode = 0; s.aa.sharpen = 0.0f;
         }
     }
@@ -1653,7 +1671,8 @@ void CVarsAfterLoad(bool externalEdit)
             slot.seen = false;
             slot.changeSeq = 0;
             strcpy_s(slot.sync, after);
-            g_notices.emplace_back(std::string("ini-cvar ") + kNames[k] + " " + slot.last + " " + after);
+            if (g_notices.size() < 16)
+                g_notices.emplace_back(std::string("ini-cvar ") + kNames[k] + " " + slot.last + " " + after);
         }
     }
     g_base = g_cfg;

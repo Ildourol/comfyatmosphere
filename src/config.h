@@ -689,13 +689,13 @@ struct CloudSettings
     bool  zonePresets    = true;
     // Style 2 volumetric clouds (cloudvolume.cpp) tuning knobs (opt-in when style == 2).
     float volThickness   = 1.0f;
-    float volOpacity     = 0.95f;
+    float volOpacity     = 0.65f;
     float volBrightness  = 1.0f;
     float volShading     = 1.0f;
-    float volSkyTint     = 0.75f;
+    float volSkyTint     = 0.4f;
     float volGlow        = 1.0f;
-    float volDetail      = 1.0f;
-    float volHorizon     = 1.0f;
+    float volDetail      = 0.5f;
+    float volHorizon     = 1.5f;
     float volDayClear    = 0.0f;
     float volStorm       = 1.0f;
     float zoneBlendSpeed = 0.6f; // Fallback default for per-property zone*BlendSpeed keys during INI load only.

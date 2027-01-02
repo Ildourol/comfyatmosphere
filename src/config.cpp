@@ -368,7 +368,7 @@ void LoadSettings(const wchar_t* ini)
 
     s.sun.fixed        = GetB(kSun, L"fixed",     s.sun.fixed,     ini);
     s.sun.azimuth      = GetF(kSun, L"azimuth",   s.sun.azimuth,   ini);
-    s.sun.elevation    = GetF(kSun, L"elevation", s.sun.elevation, ini);
+    s.sun.elevation    = Clamp(GetF(kSun, L"elevation", s.sun.elevation, ini), -90.0f, 90.0f);
     s.sun.glide        = Clamp(GetF(kSun, L"glide", s.sun.glide, ini), 0.0f, 60.0f);
     s.sun.measure      = GetB(kSun, L"measure",   s.sun.measure,   ini);
     s.sun.debug        = GetI(kSun, L"debug",     s.sun.debug,     ini);
@@ -418,7 +418,7 @@ void LoadSettings(const wchar_t* ini)
 
     cl.style        = GetI(kClouds, L"style", cl.style, ini);
     if (cl.style < 0) cl.style = 0;
-    if (cl.style > 1) cl.style = 1;
+    if (cl.style > 2) cl.style = 2;
     cl.dome         = Clamp(GetF(kClouds, L"dome", cl.dome, ini), 0.0f, 2.0f);
     cl.celShading   = GetB(kClouds, L"celShading", cl.celShading, ini);
     cl.bandSoftness = Clamp(GetF(kClouds, L"bandSoftness", cl.bandSoftness, ini), 0.005f, 0.5f);
@@ -473,7 +473,7 @@ void LoadSettings(const wchar_t* ini)
     cl.zoneBlendSpeed = Clamp(GetF(kClouds, L"zoneBlendSpeed", cl.zoneBlendSpeed, ini), 0.005f, 5.0f);
     cl.zoneDarkenBlendSpeed   = Clamp(GetF(kClouds, L"zoneDarkenBlendSpeed",   cl.zoneBlendSpeed, ini), 0.005f, 5.0f);
     cl.zoneSpeedBlendSpeed    = Clamp(GetF(kClouds, L"zoneSpeedBlendSpeed",    cl.zoneBlendSpeed, ini), 0.005f, 5.0f);
-    cl.zoneCoverageBlendSpeed = Clamp(GetF(kClouds, L"zoneCoverageBlendSpeed", cl.zoneBlendSpeed, ini), 0.005f, 5.0f);
+    cl.zoneCoverageBlendSpeed = Clamp(GetF(kClouds, L"zoneCoverageBlendSpeed", cl.zoneCoverageBlendSpeed, ini), 0.005f, 5.0f);
     cl.zoneTintMixBlendSpeed  = Clamp(GetF(kClouds, L"zoneTintMixBlendSpeed",  cl.zoneBlendSpeed, ini), 0.005f, 5.0f);
     cl.zoneWeatherBlendSpeedMultBlendSpeed = Clamp(GetF(kClouds, L"zoneWeatherBlendSpeedMultBlendSpeed", cl.zoneBlendSpeed, ini), 0.005f, 5.0f);
     cl.areaLog        = GetB(kClouds, L"areaLog",   cl.areaLog,   ini);
@@ -579,11 +579,11 @@ void LoadSettings(const wchar_t* ini)
     s.depth.waterDepth  = GetB(kDepth, L"waterDepth", s.depth.waterDepth, ini);
     s.shadow.enabled    = GetB(kShadow, L"enabled", s.shadow.enabled, ini);
     s.shadow.size       = GetI(kShadow, L"size", s.shadow.size, ini);
-    s.shadow.nearMinSize = GetI(kShadow, L"nearMinSize", s.shadow.nearMinSize, ini);
+    s.shadow.nearMinSize = static_cast<int>(Clamp(static_cast<float>(GetI(kShadow, L"nearMinSize", s.shadow.nearMinSize, ini)), 256.0f, 4096.0f));
     s.shadow.range      = Clamp(GetF(kShadow, L"range", s.shadow.range, ini), 5.0f, 1000.0f);
     s.shadow.nearRange  = Clamp(GetF(kShadow, L"nearRange", s.shadow.nearRange, ini), 0.0f, 200.0f);
     s.shadow.midRange   = Clamp(GetF(kShadow, L"midRange", s.shadow.midRange, ini), 0.0f, 250.0f);
-    s.shadow.keepStill  = GetI(kShadow, L"keepStill", s.shadow.keepStill ? 1 : 0, ini) != 0;
+    s.shadow.keepStill  = GetB(kShadow, L"keepStill", s.shadow.keepStill, ini);
     s.shadow.farUnitReach = Clamp(GetF(kShadow, L"farUnitReach", s.shadow.farUnitReach, ini), 0.0f, 1000.0f);
     s.shadow.midUnitReach = Clamp(GetF(kShadow, L"midUnitReach", s.shadow.midUnitReach, ini), 0.0f, 1000.0f);
     s.shadow.unitMinTriangles = (std::max)(0, (std::min)(1000, GetI(kShadow, L"unitMinTriangles", s.shadow.unitMinTriangles, ini)));
@@ -692,7 +692,7 @@ void LoadSettings(const wchar_t* ini)
     s.sunShadows.water        = Clamp(GetF(kSunShadows, L"water",        s.sunShadows.water,        ini), 0.0f, 1.0f);
     s.sunShadows.sunlight   = Clamp(GetF(kSunShadows, L"sunlight",   s.sunShadows.sunlight,   ini), 0.0f, 0.5f);
     s.sunShadows.softness   = Clamp(GetF(kSunShadows, L"softness",   s.sunShadows.softness,   ini), 0.0f, 8.0f);
-    s.sunShadows.fetch4     = GetI(kSunShadows, L"fetch4", s.sunShadows.fetch4 ? 1 : 0, ini) != 0;
+    s.sunShadows.fetch4     = GetB(kSunShadows, L"fetch4", s.sunShadows.fetch4, ini);
     s.sunShadows.debug      = GetI(kSunShadows, L"debug", s.sunShadows.debug, ini);
     s.sunShadows.foliageSlack = Clamp(GetF(kSunShadows, L"foliageSlack", s.sunShadows.foliageSlack, ini), 0.0f, 10.0f);
     s.sunShadows.foliageRadius = Clamp(GetF(kSunShadows, L"foliageRadius", s.sunShadows.foliageRadius, ini), 0.0f, 10.0f);
@@ -772,7 +772,7 @@ void LoadSettings(const wchar_t* ini)
     s.rays.debugView    = GetI(kRays, L"debugView", s.rays.debugView, ini);
     s.rays.placement    = GetI(kRays, L"placement", s.rays.placement, ini);
     s.rays.skyOnly      = GetB(kRays, L"skyOnly",   s.rays.skyOnly,   ini);
-    s.rays.mask         = static_cast<int>(Clamp(GetF(kRays, L"mask", static_cast<float>(s.rays.mask), ini), 0.0f, 1.0f));
+    s.rays.mask         = GetB(kRays, L"mask", s.rays.mask != 0, ini) ? 1 : 0;
     s.rays.secondMoon   = GetB(kRays, L"secondMoon", s.rays.secondMoon, ini);
     s.rays.occlusion       = GetB(kRays, L"occlusion", s.rays.occlusion, ini);
     s.rays.occlusionRadius = Clamp(GetF(kRays, L"occlusionRadius", s.rays.occlusionRadius, ini), 0.01f, 0.5f);
@@ -877,10 +877,10 @@ void LoadSettings(const wchar_t* ini)
     g.rigidHeight     = Clamp(GetF(kGrass, L"rigidHeight", g.rigidHeight, ini), 0.0f, 5.0f);
     GetS(kGrass, L"rigidNames", g.rigidNames, sizeof(g.rigidNames), ini);
     g.fillAddr        = GetX(kGrass, L"fillAddr", g.fillAddr, ini);
-    g.stride          = static_cast<UINT>(GetI(kGrass, L"stride", static_cast<int>(g.stride), ini));
-    g.minVerts        = static_cast<UINT>(GetI(kGrass, L"minVerts", static_cast<int>(g.minVerts), ini));
-    g.maxVerts        = static_cast<UINT>(GetI(kGrass, L"maxVerts", static_cast<int>(g.maxVerts), ini));
-    g.primType        = GetI(kGrass, L"primType", g.primType, ini);
+    g.stride          = static_cast<UINT>(Clamp(static_cast<float>(GetI(kGrass, L"stride", static_cast<int>(g.stride), ini)), 0.0f, 256.0f));
+    g.minVerts        = static_cast<UINT>(Clamp(static_cast<float>(GetI(kGrass, L"minVerts", static_cast<int>(g.minVerts), ini)), 0.0f, 65536.0f));
+    g.maxVerts        = static_cast<UINT>(Clamp(static_cast<float>(GetI(kGrass, L"maxVerts", static_cast<int>(g.maxVerts), ini)), 0.0f, 65536.0f));
+    g.primType        = static_cast<int>(Clamp(static_cast<float>(GetI(kGrass, L"primType", g.primType, ini)), 1.0f, 6.0f));
     g.debug           = GetI(kGrass, L"debug", g.debug, ini);
 
     TimeSettings& tm = s.time;
@@ -909,9 +909,9 @@ void LoadSettings(const wchar_t* ini)
     s.probeKey    = GetI(kGeneral, L"probeKey",    s.probeKey,    ini);
     s.scanKey     = GetI(kGeneral, L"scanKey",     s.scanKey,     ini);
     s.dayNightKey = GetI(kGeneral, L"dayNightKey", s.dayNightKey, ini);
-    s.chainWaitMs = GetI(kGeneral, L"chainWaitMs", s.chainWaitMs, ini);
+    s.chainWaitMs = static_cast<int>(Clamp(static_cast<float>(GetI(kGeneral, L"chainWaitMs", s.chainWaitMs, ini)), 0.0f, 10000.0f));
     s.spellsOnTop = GetB(kGeneral, L"spellsOnTop", s.spellsOnTop, ini);
-    s.minWorldDraws = GetI(kGeneral, L"minWorldDraws", s.minWorldDraws, ini);
+    s.minWorldDraws = static_cast<int>(Clamp(static_cast<float>(GetI(kGeneral, L"minWorldDraws", s.minWorldDraws, ini)), 0.0f, 1000.0f));
 
     // Load redux nature/zone/wind/climate/foliage/land/daylight/water/clouds/fog settings via macros.
     auto wideOf = [](const char* a) {
@@ -942,7 +942,7 @@ void LoadSettings(const wchar_t* ini)
     s.daylight.reach      = Clamp(GetF(L"daylight", L"reach", s.daylight.reach, ini), 0.5f, 2.0f);
     s.daylight.debug      = GetI(L"daylight", L"debug", s.daylight.debug, ini);
 
-    // Mutually-exclusive safeguards: only one spell-fog/layer system active at a time.
+    // Mutually-exclusive safeguards: only one spell-fog/layer system or water-colour mode active at a time.
     if (s.fog.spells && s.spellabove.enabled)
         s.spellabove.enabled = false;
     if (s.water.splitColour && s.zones.water)

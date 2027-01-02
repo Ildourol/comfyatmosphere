@@ -111,6 +111,61 @@ namespace
         { "water.wetSand",       "Wet Sand" },
         { "water.wetSandReach",  "Wet Sand Distance" },
         { "water.zoneSaturation", "Water Saturation" },
+        { "water.splitColour",   "Split Sea / Lake Colours" },
+        { "water.seaColour",     "Sea Colour" },
+        { "water.lakeColour",    "Lake Colour" },
+        { "night.keepSpells",    "Spell Brightness at Night" },
+        { "sky.hideOriginalClouds", "Hide Original Clouds" },
+        { "clouds.useDynamicSun", "Use Dynamic Sun" },
+        { "clouds.dayTransparency", "Day Cloud Transparency" },
+        { "clouds.colorSource",  "Cloud Colour Source" },
+        { "clouds.sky2ShapeWindSpeed", "Sky #2 Shape Wind Speed" },
+        { "clouds.animationSpeed", "Cloud Animation Speed" },
+        { "clouds.sunAzimuth",   "Cloud Sun Azimuth" },
+        { "clouds.sunElevation", "Cloud Sun Elevation" },
+        { "clouds.nightBrightness", "Cloud Night Brightness" },
+        { "clouds.colorGain",    "Cloud Colour Gain" },
+        { "clouds.minLit",       "Cloud Min Lit" },
+        { "clouds.rainCoverage", "Cloud Rain Coverage" },
+        { "clouds.rainOpacity",  "Cloud Rain Opacity" },
+        { "clouds.rainBlendSpeed", "Cloud Rain Blend Speed" },
+        { "clouds.wxIntensityMin", "Weather Intensity Min" },
+        { "cloudsLayer1.scale", "Layer 1 Scale" },
+        { "cloudsLayer1.coverage", "Layer 1 Coverage" },
+        { "cloudsLayer1.opacity", "Layer 1 Opacity" },
+        { "cloudsLayer1.softness", "Layer 1 Softness" },
+        { "cloudsLayer1.horizonFade", "Layer 1 Horizon Fade" },
+        { "cloudsLayer1.dome", "Layer 1 Dome" },
+        { "cloudsLayer1.windX", "Layer 1 Wind X" },
+        { "cloudsLayer1.windY", "Layer 1 Wind Y" },
+        { "cloudsLayer1.timeScale", "Layer 1 Time Scale" },
+        { "cloudsLayer1.bandSoftness", "Layer 1 Band Softness" },
+        { "cloudsLayer2.scale", "Layer 2 Scale" },
+        { "cloudsLayer2.opacity", "Layer 2 Opacity" },
+        { "cloudsLayer2.softness", "Layer 2 Softness" },
+        { "cloudsLayer2.horizonFade", "Layer 2 Horizon Fade" },
+        { "cloudsLayer2.dome", "Layer 2 Dome" },
+        { "cloudsLayer2.windX", "Layer 2 Wind X" },
+        { "cloudsLayer2.windY", "Layer 2 Wind Y" },
+        { "cloudsLayer2.timeScale", "Layer 2 Time Scale" },
+        { "cloudsLayer2.evolve", "Layer 2 Evolve" },
+        { "cloudsLayer2.detail", "Layer 2 Detail" },
+        { "cloudsLayer2.bandSoftness", "Layer 2 Band Softness" },
+        { "cloudsLayer2.rainCoverage", "Layer 2 Rain Coverage" },
+        { "cloudsLayer2.rainOpacity", "Layer 2 Rain Opacity" },
+        { "cloudsLayer3.scale", "Layer 3 Scale" },
+        { "cloudsLayer3.opacity", "Layer 3 Opacity" },
+        { "cloudsLayer3.softness", "Layer 3 Softness" },
+        { "cloudsLayer3.horizonFade", "Layer 3 Horizon Fade" },
+        { "cloudsLayer3.dome", "Layer 3 Dome" },
+        { "cloudsLayer3.windX", "Layer 3 Wind X" },
+        { "cloudsLayer3.windY", "Layer 3 Wind Y" },
+        { "cloudsLayer3.timeScale", "Layer 3 Time Scale" },
+        { "cloudsLayer3.evolve", "Layer 3 Evolve" },
+        { "cloudsLayer3.detail", "Layer 3 Detail" },
+        { "cloudsLayer3.bandSoftness", "Layer 3 Band Softness" },
+        { "cloudsLayer3.rainCoverage", "Layer 3 Rain Coverage" },
+        { "cloudsLayer3.rainOpacity", "Layer 3 Rain Opacity" },
         { "zones.water",         "Zone Water" },
         { "zones.waterStrength", "Zone Water Strength" },
         { "zones.waves",         "Zone Waves" },
@@ -458,11 +513,7 @@ namespace
             return s;
         };
 
-        // The switch Zone Clouds took over must not turn it back on (config.cpp).
-        std::map<std::string, std::string> all = values;
-        const auto clouds = all.find("zones.clouds");
-        if (clouds != all.end() && GetPrivateProfileIntW(L"clouds", L"zonePresets", -1, ConfigIniPath()) != static_cast<UINT>(-1))
-            all["clouds.zonePresets"] = std::string(clouds->second);
+        const std::map<std::string, std::string>& all = values;
 
         for (const auto& kv : all)
         {
@@ -750,6 +801,8 @@ std::vector<std::string> TuneRun(const std::string& command, bool& reloaded)
                 reloaded = true;
                 if (k.section == "time")
                     TimeReload();   // the hour set is shown, also when it equals the last (a test's hour)
+                else if (k.section == "rays")
+                    RaysReload();
                 const int j = Find(name);
                 const std::string now = j >= 0 ? ConfigKeys()[j].value : value;
                 out.push_back(name + " = " + now + " (was " + k.value + "). /atmos save writes it into "
