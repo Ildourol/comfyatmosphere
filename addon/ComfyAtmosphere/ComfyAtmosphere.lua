@@ -3850,22 +3850,33 @@ WindowRefresh = function()
 	end
 
 	local masterOff = HasCVar(WINDOW_MASTER) and GetCVar(WINDOW_MASTER) ~= "1";
+	local optionByCvar = {};
 	for _, control in ipairs(windowControls) do
-		local option = control.option;
-		local enabled = true;
-		local reason = nil;
+		if control.option and control.option.cvar then
+			optionByCvar[control.option.cvar] = control.option;
+		end
+	end
+	local function EvalOption(option, visited)
+		if not option then
+			return true, nil;
+		end
+		if option.cvar and visited[option.cvar] then
+			return true, nil;
+		end
+		if option.cvar then
+			visited[option.cvar] = true;
+		end
 		-- All comfy* controls (except the master toggle itself) require comfyAtmosphere == "1".
 		if masterOff and option.cvar ~= WINDOW_MASTER and option.cvar and string.sub(option.cvar, 1, 5) == "comfy" then
-			enabled = false;
-			reason = "Disabled: Atmosphere Effects is off.";
+			return false, "Disabled: Atmosphere Effects is off.";
 		end
-		-- A dependency is pairs of a CVar and the value it needs; every pair must hold.
-		if enabled and option.dependency then
+		-- A dependency is pairs of a CVar and the value it needs; every pair must hold (and parent must itself be enabled).
+		if option.dependency then
 			for i = 1, table.getn(option.dependency), 2 do
 				local depKey = option.dependency[i];
 				local depVal = option.dependency[i + 1];
 				if not HasCVar(depKey) or GetCVar(depKey) ~= depVal then
-					enabled = false;
+					local reason;
 					if depKey == "comfyVolume" then
 						reason = "Disabled: requires Volumetric Light ON.";
 					elseif depKey == "comfyVolumeQuality" then
@@ -3885,24 +3896,35 @@ WindowRefresh = function()
 					else
 						reason = "Disabled: requires " .. depKey .. " = " .. depVal .. ".";
 					end
-					break;
+					return false, reason;
+				end
+				-- Transitive check: if the parent option itself is disabled or conflicted, grey its children too.
+				local parentOpt = optionByCvar[depKey];
+				if parentOpt then
+					local pEnabled, pReason = EvalOption(parentOpt, visited);
+					if not pEnabled then
+						return false, pReason or ("Disabled: " .. depKey .. " is inactive.");
+					end
 				end
 			end
 		end
 		-- A notDependency is pairs of a CVar and a forbidden value; any match disables it.
-		if enabled and option.notDependency then
+		if option.notDependency then
 			for i = 1, table.getn(option.notDependency), 2 do
-				if GetCVar(option.notDependency[i]) == option.notDependency[i + 1] then
-					enabled = false;
-					reason = "Disabled: overridden by " .. option.notDependency[i] .. ".";
-					break;
+				local ndKey = option.notDependency[i];
+				if HasCVar(ndKey) and GetCVar(ndKey) == option.notDependency[i + 1] then
+					return false, "Disabled: overridden by " .. ndKey .. ".";
 				end
 			end
 		end
-		if enabled and option.isEnabled and not option.isEnabled() then
-			enabled = false;
-			reason = option.disabledText or "Disabled by another setting.";
+		if option.isEnabled and not option.isEnabled() then
+			return false, option.disabledText or "Disabled by another setting.";
 		end
+		return true, nil;
+	end
+	for _, control in ipairs(windowControls) do
+		local option = control.option;
+		local enabled, reason = EvalOption(option, {});
 		control.disabledReason = reason;
 		if control.frame then
 			control.frame.comfyDisabledReason = reason;
@@ -4130,8 +4152,8 @@ local function CloudZoneBuild(parent, y)
 		elapsed = elapsed + arg1;
 		if elapsed >= 0.5 then
 			elapsed = 0;
-			local text = GetCVar("comfyCloudStatus") or "";
-			if string.len(text) ~= 160 then
+			local text = HasCVar("comfyCloudStatus") and (GetCVar("comfyCloudStatus") or "") or "";
+			if HasCVar("comfyCloudStatus") and string.len(text) ~= 160 then
 				SetCVar("comfyCloudStatus", string.rep(" ", 160));
 			elseif string.find(text, "%S") then
 				status:SetText((string.gsub(text, "%s+$", "")));
@@ -4731,7 +4753,7 @@ local function WindowBuild()
 	for _, option in ipairs(ENTRIES) do
 		if option.cvar ~= WINDOW_MASTER and not WINDOW_LEFT_OUT[option.cvar] and (option.type == "button" or HasCVar(option.cvar)) then
 			local t = sectionOf[option.cvar] or others;
-			if not string.find(option.cvar or "", "^comfyCloud") and WINDOW_SECTIONS[t][1] ~= "Night" and WINDOW_SECTIONS[t][1] ~= "Spells" then
+			if WINDOW_SECTIONS[t][1] ~= "Clouds" and WINDOW_SECTIONS[t][1] ~= "Night" and WINDOW_SECTIONS[t][1] ~= "Spells" then
 				heights[t] = Add(option, contents[t], 0, heights[t], CONTENT_WIDTH);
 				windowControls[table.getn(windowControls)].tab = t;
 			end
@@ -4881,7 +4903,7 @@ local function WindowBuild()
 
 			py = py - 4;
 			NightHeader("Weather & Indoors");
-			for _, cvar in ipairs({ "comfyRainDarkness", "comfyNightWeatherCompat", "comfyNightIndoors" }) do
+			for _, cvar in ipairs({ "comfyRainDarkness", "comfyNightWeatherCompat", "comfyNightIndoors", "comfyNightKeepSpells" }) do
 				if entryByCvar[cvar] and HasCVar(cvar) then
 					py = Add(entryByCvar[cvar], parent, 0, py, CONTENT_WIDTH);
 					windowControls[table.getn(windowControls)].tab = t;
@@ -6147,7 +6169,9 @@ frame:RegisterEvent("PLAYER_ENTERING_WORLD");
 frame:RegisterEvent("PLAYER_LOGOUT");
 frame:SetScript("OnEvent", function()
 	if event == "VARIABLES_LOADED" then
-		ComfyAtmosphere_InitPresetDefaults();
+		if ComfyAtmosphere_InitPresetDefaults then
+			ComfyAtmosphere_InitPresetDefaults();
+		end
 	end
 	if not DllLoaded() then
 		return;

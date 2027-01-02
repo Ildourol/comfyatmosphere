@@ -78,7 +78,7 @@ ComfyAtmosphere_Presets = {
             comfySharpen = 0,
             comfySpellAirGlow = 0,
             comfySpellFog = 0,
-            comfySpellIntensity = 75,
+            comfySpellIntensity = 70,
             comfySpellMaxLights = 4,
             comfySpellQuality = 1,
             comfySpellRadius = 90,
@@ -205,7 +205,7 @@ ComfyAtmosphere_Presets = {
             comfySharpen = 15,
             comfySpellAirGlow = 0,
             comfySpellFog = 0,
-            comfySpellIntensity = 80,
+            comfySpellIntensity = 75,
             comfySpellMaxLights = 4,
             comfySpellQuality = 1,
             comfySpellRadius = 90,
@@ -459,7 +459,7 @@ ComfyAtmosphere_Presets = {
             comfySharpen = 25,
             comfySpellAirGlow = 0,
             comfySpellFog = 0,
-            comfySpellIntensity = 80,
+            comfySpellIntensity = 85,
             comfySpellMaxLights = 6,
             comfySpellQuality = 2,
             comfySpellRadius = 100,
@@ -586,7 +586,7 @@ ComfyAtmosphere_Presets = {
             comfySharpen = 30,
             comfySpellAirGlow = 1,
             comfySpellFog = 0,
-            comfySpellIntensity = 70,
+            comfySpellIntensity = 90,
             comfySpellMaxLights = 8,
             comfySpellQuality = 3,
             comfySpellRadius = 100,
@@ -638,3 +638,44 @@ ComfyAtmosphere_Presets = {
         },
     },
 };
+
+function ComfyAtmosphere_InitPresetDefaults()
+    if type(ComfyAtmosphereDB) ~= "table" then
+        ComfyAtmosphereDB = {};
+    end
+    if not ComfyAtmosphereDB.preset then
+        ComfyAtmosphereDB.preset = "custom";
+    end
+end
+
+function ComfyAtmosphere_ApplyPreset(key, onDone)
+    local chosen = nil;
+    for _, p in ipairs(ComfyAtmosphere_Presets or {}) do
+        if p.key == key then
+            chosen = p;
+            break;
+        end
+    end
+    if not chosen then
+        return false;
+    end
+    local applied = 0;
+    for cvar, value in pairs(chosen.cvars or {}) do
+        local ok = pcall(GetCVar, cvar);
+        if ok then
+            pcall(SetCVar, cvar, tostring(value));
+            applied = applied + 1;
+        end
+    end
+    if type(ComfyAtmosphereDB) ~= "table" then
+        ComfyAtmosphereDB = {};
+    end
+    ComfyAtmosphereDB.preset = chosen.key;
+    if onDone then
+        onDone();
+    end
+    if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+        DEFAULT_CHAT_FRAME:AddMessage("|cff88cc88comfyatmosphere|r: applied preset " .. chosen.label .. " (" .. applied .. " settings).");
+    end
+    return true;
+end
